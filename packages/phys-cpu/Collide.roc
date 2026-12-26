@@ -10,7 +10,12 @@ import Mesh
 
 Collide :: [].{
 
-	Contact : { point : Vec3.Vec3, normal : Vec3.Vec3, depth : F32 }
+	## `id`: the feature of the shapes that gives the point, the same from step to step while
+	## the shapes touch in the same way (the contact cache matches points by it). Spheres and
+	## capsules: 0, 1, 2 for the spheres of a capsule. Two boxes: the face axis << 8 | the
+	## point of the clip, or 0x8000 | the edge axis. A mesh: the triangle << 4 | the sphere or
+	## the corner of the box.
+	Contact : { point : Vec3.Vec3, normal : Vec3.Vec3, depth : F32, id : U32 }
 
 	## A gap below this gives a contact, so a resting contact does not come and go.
 	margin : F32
@@ -23,18 +28,18 @@ Collide :: [].{
 		match sa {
 			Sphere(a) =>
 				match sb {
-					Sphere(b) => spheres(out, gap, pa, a.r, pb, b.r)
-					Box(b) => sphere_box(out, gap, pa, a.r, b, pb, qb, False)
+					Sphere(b) => spheres(out, gap, pa, a.r, pb, b.r, 0)
+					Box(b) => sphere_box(out, gap, pa, a.r, b, pb, qb, False, 0)
 					Capsule(b) => {
 						(b0, b1) = ends(pb, qb, b.half)
-						spheres(out, gap, pa, a.r, closest_on_segment(b0, b1, pa), b.r)
+						spheres(out, gap, pa, a.r, closest_on_segment(b0, b1, pa), b.r, 0)
 					}
 					Mesh(id) => with_mesh(out, meshes, gap, id, pb, qb, sa, pa, qa, False)
 					Hull(_) => out
 				}
 			Box(a) =>
 				match sb {
-					Sphere(b) => sphere_box(out, gap, pb, b.r, a, pa, qa, True)
+					Sphere(b) => sphere_box(out, gap, pb, b.r, a, pa, qa, True, 0)
 					Box(b) => boxes(out, gap, a, pa, qa, b, pb, qb)
 					Capsule(b) => capsule_box(out, gap, pb, qb, b.r, b.half, a, pa, qa, True)
 					Mesh(id) => with_mesh(out, meshes, gap, id, pb, qb, sa, pa, qa, False)
@@ -44,14 +49,14 @@ Collide :: [].{
 				match sb {
 					Sphere(b) => {
 						(a0, a1) = ends(pa, qa, a.half)
-						spheres(out, gap, closest_on_segment(a0, a1, pb), a.r, pb, b.r)
+						spheres(out, gap, closest_on_segment(a0, a1, pb), a.r, pb, b.r, 0)
 					}
 					Box(b) => capsule_box(out, gap, pa, qa, a.r, a.half, b, pb, qb, False)
 					Capsule(b) => {
 						(a0, a1) = ends(pa, qa, a.half)
 						(b0, b1) = ends(pb, qb, b.half)
 						(ca, cb) = closest_of_segments(a0, a1, b0, b1)
-						spheres(out, gap, ca, a.r, cb, b.r)
+						spheres(out, gap, ca, a.r, cb, b.r, 0)
 					}
 					Mesh(id) => with_mesh(out, meshes, gap, id, pb, qb, sa, pa, qa, False)
 					Hull(_) => out
@@ -233,12 +238,12 @@ closest_on_triangle = |p, a, b, c| {
 	Vec3.add(a, Vec3.add(Vec3.scale(ab, v), Vec3.scale(ac, w)))
 }
 
-put : List(Collide.Contact), V, V, F32 -> List(Collide.Contact)
-put = |out, point, normal, depth| out.append({ point, normal, depth })
+put : List(Collide.Contact), V, V, F32, U32 -> List(Collide.Contact)
+put = |out, point, normal, depth, id| out.append({ point, normal, depth, id })
 
 ## Two spheres; also the round parts of capsules.
-spheres : List(Collide.Contact), F32, V, F32, V, F32 -> List(Collide.Contact)
-spheres = |out, gap, ca, ra, cb, rb| {
+spheres : List(Collide.Contact), F32, V, F32, V, F32, U32 -> List(Collide.Contact)
+spheres = |out, gap, ca, ra, cb, rb, id| {
 	d = Vec3.sub(cb, ca)
 	reach = ra + rb + gap
 	dist2 = Vec3.dot(d, d)
@@ -248,13 +253,13 @@ spheres = |out, gap, ca, ra, cb, rb| {
 		dist = Math.sqrt(dist2)
 		n = if (dist > 0.0) Vec3.scale(d, 1.0 / dist) else ey
 		depth = ra + rb - dist
-		put(out, Vec3.add(ca, Vec3.scale(n, ra - depth * 0.5)), n, depth)
+		put(out, Vec3.add(ca, Vec3.scale(n, ra - depth * 0.5)), n, depth, id)
 	}
 }
 
 ## A sphere at c and a box. `box_first`: the box is shape a.
-sphere_box : List(Collide.Contact), F32, V, F32, { hx : F32, hy : F32, hz : F32 }, V, Quat.Quat, Bool -> List(Collide.Contact)
-sphere_box = |out, gap, c, r, h, pb, qb, box_first| {
+sphere_box : List(Collide.Contact), F32, V, F32, { hx : F32, hy : F32, hz : F32 }, V, Quat.Quat, Bool, U32 -> List(Collide.Contact)
+sphere_box = |out, gap, c, r, h, pb, qb, box_first, id| {
 	l = Quat.rotate(Vec3.sub(c, pb), Quat.conjugate(qb))
 	inside = l.x.abs() <= h.hx and l.y.abs() <= h.hy and l.z.abs() <= h.hz
 	# (the point on the box, the normal out of the box, the depth)
@@ -288,7 +293,7 @@ sphere_box = |out, gap, c, r, h, pb, qb, box_first| {
 		Found(q, n, depth) => {
 			point = Vec3.add(pb, Quat.rotate(q, qb))
 			out_n = Quat.rotate(n, qb)
-			put(out, point, if (box_first) out_n else Vec3.neg(out_n), depth)
+			put(out, point, if (box_first) out_n else Vec3.neg(out_n), depth, id)
 		}
 	}
 }
@@ -298,9 +303,9 @@ capsule_box : List(Collide.Contact), F32, V, Quat.Quat, F32, F32, { hx : F32, hy
 capsule_box = |out, gap, pc, qc, r, half, h, pb, qb, box_first| {
 	(e0, e1) = ends(pc, qc, half)
 	mid = closest_on_segment(e0, e1, pb)
-	o1 = sphere_box(sphere_box(out, gap, e0, r, h, pb, qb, box_first), gap, e1, r, h, pb, qb, box_first)
+	o1 = sphere_box(sphere_box(out, gap, e0, r, h, pb, qb, box_first, 0), gap, e1, r, h, pb, qb, box_first, 1)
 	far = |p| Vec3.length(Vec3.sub(p, mid)) > r * 0.5
-	if (far(e0) and far(e1)) sphere_box(o1, gap, mid, r, h, pb, qb, box_first) else o1
+	if (far(e0) and far(e1)) sphere_box(o1, gap, mid, r, h, pb, qb, box_first, 2) else o1
 }
 
 ## The radius of a box on an axis.
@@ -364,16 +369,16 @@ boxes = |out, gap, ha, pa, qa, hb, pb, qb| {
 	}
 	n = if (Vec3.dot($axis, t) < 0.0) Vec3.neg($axis) else $axis
 	if $which < 3 {
-		clip_face(out, gap, n, n, { p: pa, a0, a1, a2, h: ha }, $which, { p: pb, a0: b0, a1: b1, a2: b2, h: hb })
+		clip_face(out, gap, n, n, { p: pa, a0, a1, a2, h: ha }, $which, { p: pb, a0: b0, a1: b1, a2: b2, h: hb }, $which.to_u32_wrap().shl_wrap(8))
 	} else if $which < 6 {
-		clip_face(out, gap, n, Vec3.neg(n), { p: pb, a0: b0, a1: b1, a2: b2, h: hb }, $which - 3, { p: pa, a0, a1, a2, h: ha })
+		clip_face(out, gap, n, Vec3.neg(n), { p: pb, a0: b0, a1: b1, a2: b2, h: hb }, $which - 3, { p: pa, a0, a1, a2, h: ha }, $which.to_u32_wrap().shl_wrap(8))
 	} else {
 		i = ($which - 6) // 3
 		j = ($which - 6) % 3
 		(ea0, ea1) = support_edge({ p: pa, a0, a1, a2, h: ha }, n, i)
 		(eb0, eb1) = support_edge({ p: pb, a0: b0, a1: b1, a2: b2, h: hb }, Vec3.neg(n), j)
 		(ca, cb) = closest_of_segments(ea0, ea1, eb0, eb1)
-		put(out, Vec3.scale(Vec3.add(ca, cb), 0.5), n, $best)
+		put(out, Vec3.scale(Vec3.add(ca, cb), 0.5), n, $best, 0x8000.U32.bitwise_or($which.to_u32_wrap()))
 	}
 }
 
@@ -400,8 +405,8 @@ support_edge = |f, dir, k| {
 ## edges cross the sides of the reference face, and the corners of the reference face over
 ## the incident face. Those below the reference face are the contacts, with normal n. No
 ## list is made.
-clip_face : List(Collide.Contact), F32, V, V, Frame, U64, Frame -> List(Collide.Contact)
-clip_face = |out, gap, n, w, ref, k, inc| {
+clip_face : List(Collide.Contact), F32, V, V, Frame, U64, Frame, U32 -> List(Collide.Contact)
+clip_face = |out, gap, n, w, ref, k, inc, base| {
 	# The incident face: the axis of inc most parallel to w, on the side against w.
 	d0 = Vec3.dot(inc.a0, w).abs()
 	d1 = Vec3.dot(inc.a1, w).abs()
@@ -430,9 +435,11 @@ clip_face = |out, gap, n, w, ref, k, inc| {
 		d = Vec3.sub(x, ref.p)
 		Vec3.dot(d, ru).abs() <= hu and Vec3.dot(d, rv).abs() <= hv
 	}
-	keep = |acc, x| {
+	# Point ids: an incident corner c is c, the cross of its edge with side s is 4 + 4c + s,
+	# a reference corner c is 20 + c.
+	keep = |acc, x, clip| {
 		depth = top - Vec3.dot(x, w)
-		if (depth >= -gap) put(acc, x, n, depth) else acc
+		if (depth >= -gap) put(acc, x, n, depth, base.bitwise_or(clip)) else acc
 	}
 	incident = |c| {
 		su = if (c == 0 or c == 3) ihu else -ihu
@@ -444,7 +451,7 @@ clip_face = |out, gap, n, w, ref, k, inc| {
 	while $c < 4 {
 		x = incident($c)
 		if inside(x) {
-			$out = keep($out, x)
+			$out = keep($out, x, $c.to_u32_wrap())
 		}
 		# The edge to the next corner against the four sides.
 		y = incident(($c + 1) % 4)
@@ -461,7 +468,7 @@ clip_face = |out, gap, n, w, ref, k, inc| {
 				d = Vec3.sub(cross, ref.p)
 				other = if ($side < 2) Vec3.dot(d, rv).abs() <= hv else Vec3.dot(d, ru).abs() <= hu
 				if other {
-					$out = keep($out, cross)
+					$out = keep($out, cross, (4 + 4 * $c + $side).to_u32_wrap())
 				}
 			}
 			$side = $side + 1
@@ -476,7 +483,7 @@ clip_face = |out, gap, n, w, ref, k, inc| {
 			on = Vec3.sub(corner_r, Vec3.scale(w, t))
 			e = Vec3.sub(on, centre)
 			if Vec3.dot(e, iu).abs() < ihu and Vec3.dot(e, iv).abs() < ihv {
-				$out = keep($out, on)
+				$out = keep($out, on, (20 + $c).to_u32_wrap())
 			}
 		}
 		$c = $c + 1
@@ -512,7 +519,7 @@ with_mesh = |out, meshes, gap, id, pm, qm, shape, ps, qs, mesh_first|
 					while $t < first + 4 {
 						match d.tris.get($t) {
 							Ok(tri) => {
-								$out = with_tri($out, gap, tri, shape, lp, lq, lo, hi)
+								$out = with_tri($out, gap, tri, $t.to_u32_wrap().shl_wrap(4), shape, lp, lq, lo, hi)
 							}
 							Err(_) => {}
 						}
@@ -525,17 +532,17 @@ with_mesh = |out, meshes, gap, id, pm, qm, shape, ps, qs, mesh_first|
 		}
 	}
 
-with_tri : List(Collide.Contact), F32, Mesh.Tri, Phys.Shape, V, Quat.Quat, V, V -> List(Collide.Contact)
-with_tri = |out, gap, tri, shape, lp, lq, lo, hi|
+with_tri : List(Collide.Contact), F32, Mesh.Tri, U32, Phys.Shape, V, Quat.Quat, V, V -> List(Collide.Contact)
+with_tri = |out, gap, tri, base, shape, lp, lq, lo, hi|
 	if tri.lo.x <= hi.x and tri.hi.x >= lo.x and tri.lo.y <= hi.y and tri.hi.y >= lo.y and tri.lo.z <= hi.z and tri.hi.z >= lo.z {
 		match shape {
-			Sphere(s) => tri_sphere(out, gap, tri, lp, s.r)
+			Sphere(s) => tri_sphere(out, gap, tri, lp, s.r, base)
 			Capsule(c) => {
 				(e0, e1) = ends(lp, lq, c.half)
 				mid = Vec3.scale(Vec3.add(e0, e1), 0.5)
-				tri_sphere(tri_sphere(tri_sphere(out, gap, tri, e0, c.r), gap, tri, e1, c.r), gap, tri, mid, c.r)
+				tri_sphere(tri_sphere(tri_sphere(out, gap, tri, e0, c.r, base), gap, tri, e1, c.r, base + 1), gap, tri, mid, c.r, base + 2)
 			}
-			Box(h) => tri_box(out, gap, tri, lp, lq, h)
+			Box(h) => tri_box(out, gap, tri, lp, lq, h, base)
 			_ => out
 		}
 	} else {
@@ -547,16 +554,16 @@ to_world = |out, start, pm, qm, mesh_first| {
 	var $out = out
 	var $i = start
 	while $i < $out.len() {
-		c = $out.get($i) ?? { point: Vec3.zero, normal: ey, depth: 0.0 }
+		c = $out.get($i) ?? { point: Vec3.zero, normal: ey, depth: 0.0, id: 0 }
 		n = Quat.rotate(c.normal, qm)
-		$out = $out.set($i, { point: Vec3.add(pm, Quat.rotate(c.point, qm)), normal: if (mesh_first) n else Vec3.neg(n), depth: c.depth }) ?? []
+		$out = $out.set($i, { point: Vec3.add(pm, Quat.rotate(c.point, qm)), normal: if (mesh_first) n else Vec3.neg(n), depth: c.depth, id: c.id }) ?? []
 		$i = $i + 1
 	}
 	$out
 }
 
-tri_sphere : List(Collide.Contact), F32, Mesh.Tri, V, F32 -> List(Collide.Contact)
-tri_sphere = |out, gap, tri, c, r| {
+tri_sphere : List(Collide.Contact), F32, Mesh.Tri, V, F32, U32 -> List(Collide.Contact)
+tri_sphere = |out, gap, tri, c, r, id| {
 	q = closest_on_triangle(c, tri.a, tri.b, tri.c)
 	d = Vec3.sub(c, q)
 	dist2 = Vec3.dot(d, d)
@@ -566,13 +573,13 @@ tri_sphere = |out, gap, tri, c, r| {
 	} else {
 		dist = Math.sqrt(dist2)
 		n = if (dist > 0.0) Vec3.scale(d, 1.0 / dist) else tri.n
-		put(out, q, n, r - dist)
+		put(out, q, n, r - dist, id)
 	}
 }
 
 ## The corners of a box that lie on or below the plane of the triangle, over the triangle.
-tri_box : List(Collide.Contact), F32, Mesh.Tri, V, Quat.Quat, { hx : F32, hy : F32, hz : F32 } -> List(Collide.Contact)
-tri_box = |out, gap, tri, p, q, h| {
+tri_box : List(Collide.Contact), F32, Mesh.Tri, V, Quat.Quat, { hx : F32, hy : F32, hz : F32 }, U32 -> List(Collide.Contact)
+tri_box = |out, gap, tri, p, q, h, base| {
 	a0 = Quat.rotate(ex, q)
 	a1 = Quat.rotate(ey, q)
 	a2 = Quat.rotate(ez, q)
@@ -587,7 +594,7 @@ tri_box = |out, gap, tri, p, q, h| {
 			on = Vec3.sub(v, Vec3.scale(n, s))
 			foot = closest_on_triangle(on, tri.a, tri.b, tri.c)
 			if Vec3.length(Vec3.sub(foot, on)) < 0.0001 {
-				$out = put($out, v, n, -s)
+				$out = put($out, v, n, -s, base + $c.to_u32_wrap())
 			}
 		}
 		$c = $c + 1
@@ -790,8 +797,10 @@ with_mesh_all = |out, meshes, gap, id, pm, qm, shape, ps, qs, mesh_first|
 			hi = Vec3.add(hi0, m)
 			start = out.len()
 			var $out = out
+			var $t = 0.U32
 			for tri in d.tris {
-				$out = with_tri($out, gap, tri, shape, lp, lq, lo, hi)
+				$out = with_tri($out, gap, tri, $t.shl_wrap(4), shape, lp, lq, lo, hi)
+				$t = $t + 1
 			}
 			to_world($out, start, pm, qm, mesh_first)
 		}

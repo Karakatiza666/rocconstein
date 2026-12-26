@@ -57,7 +57,12 @@ CpuWorld :: {
 	## step, `temp` for the queries of characters and asks, `tree` of the static bodies with
 	## the bounds `slo`, `shi` (by position in `statics`), and the work lists of a query.
 	## `alo`, `ahi`: the bounds of the poses at the end of a step, for asks.
-	Space : { grid : Broad.Grid, temp : Broad.Grid, tree : Broad.Tree, near : CpuWorld.Near, slo : List(Vec3.Vec3), shi : List(Vec3.Vec3), alo : List(Vec3.Vec3), ahi : List(Vec3.Vec3) }
+	Space : { grid : Broad.Grid, temp : Broad.Grid, tree : Broad.Tree, near : CpuWorld.Near, slo : List(Vec3.Vec3), shi : List(Vec3.Vec3), alo : List(Vec3.Vec3), ahi : List(Vec3.Vec3), cache : List(CpuWorld.Cached), spare : List(CpuWorld.Cached) }
+
+	## A solver point of the step before, for the warm start: the pair key `a << 32 | b`, the
+	## gens of a and b, the point id, the normal impulse and the tangent impulse (world space).
+	## Sorted by key, then in the order of `Collide`.
+	Cached : { key : U64, ga : U32, gb : U32, id : U32, jn : F32, jt : Vec3.Vec3 }
 
 	## The slots that a query found (sorted, with repeats) and the work lists of the query.
 	Near : { found : List(U64), radix : List(U64), counts : List(U64), stack : List(U32) }
@@ -93,6 +98,7 @@ CpuWorld :: {
 		jn : F32,
 		jt1 : F32,
 		jt2 : F32,
+		id : U32,
 	}
 
 	## Two bodies in contact, a below b, for events. `first`, `count`: their solver contacts.
@@ -106,7 +112,7 @@ CpuWorld :: {
 
 	## Counts changes of results; part of a lockstep handshake and of the private block.
 	version : U32
-	version = 1
+	version = 2
 
 	caps : Phys.Caps
 	caps = {
@@ -164,6 +170,8 @@ CpuWorld :: {
 				shi: [],
 				alo: [],
 				ahi: [],
+				cache: [],
+				spare: [],
 			},
 		],
 	}
@@ -231,7 +239,7 @@ CpuWorld :: {
 		{ setup: setup0, meshes, step: _, hot: hot0, cold: cold0, index: index0, drives: drives0, pairs: pairs0, solv: solv0, contacts: contacts0, scratch: scratch0, touch, fresh: fresh0, asks: asks0, kept: kept0, past: past0, space: spaces0 } = world
 		(space0, spaces1) = take_space(spaces0)
 		{ rows: rows0, keys: keys0, radix: radix0, counts: counts0, cuts: cuts0, kicks: kicks0 } = drives0
-		{ grid: grid0, temp: temp0, tree: tree0, near: near0, slo: slo0, shi: shi0, alo: alo0, ahi: ahi0 } = space0
+		{ grid: grid0, temp: temp0, tree: tree0, near: near0, slo: slo0, shi: shi0, alo: alo0, ahi: ahi0, cache: cache0, spare: spare0 } = space0
 		(read, near1) = read_batch({ setup: setup0, hot: hot0, cold: cold0, index: index0, rows: rows0.clear(), kicks: kicks0.clear(), solv: solv0, kept: kept0, past: past0, asks: asks0.clear(), meshes }, grid0, near0, batch, replay)
 		{ setup, hot: hot1, cold: cold1, index: index1, rows, kicks, solv: solv1, kept: kept1, past: past1, asks, ticket } = read
 		grid1 = grid0
@@ -261,7 +269,8 @@ CpuWorld :: {
 		(hot4, cold3, swept) = sweep(hot3, cold2, pairs1, contacts0.clear(), scratch1, fresh0.clear(), meshes, dt)
 		(pairs2, contacts1, scratch2, fresh1) = swept
 		fresh2 = carry(fresh1, touch, hot4.flags, cold3.gen)
-		(solv2, contacts2) = solve(build_solv(solv1, hot4, cold3, alive), contacts1, lock)
+		(solv2, contacts2) = solve(build_solv(solv1, hot4, cold3, alive), warm(contacts1, cache0, cold3.gen), lock)
+		(cache1, spare1) = keep_cache(cache0, spare0, contacts2, hot4.flags, cold3)
 		hot5 = take_velocities(hot4, cold3.kind, alive, solv2)
 		(cuts, near3) = bullets(hot5, cold3, alive, cuts0.clear(), near2b, grid2, tree, meshes, dt)
 		(hot6, cold4) = integrate(hot5, cold3, alive, rows, keys, cuts, dt)
@@ -275,7 +284,7 @@ CpuWorld :: {
 		kept2 = keep_batch(kept1, n, batch)
 		past2 = keep_poses(past1, n, hot6, cold4, alive)
 		drives = { rows, keys, radix, counts, cuts, kicks }
-		space = { grid: grid2, temp: temp2, tree, near: near4, slo, shi, alo, ahi }
+		space = { grid: grid2, temp: temp2, tree, near: near4, slo, shi, alo, ahi, cache: cache1, spare: spare1 }
 		world2 = { setup, meshes, step: n, hot: hot6, cold: cold4, index, drives, pairs: pairs2, solv: solv2, contacts: contacts2, scratch: scratch2, touch: fresh3, fresh: touch, asks, kept: kept2, past: past2, space: spaces1.set(0, space) ?? [] }
 		if ticket != 0 and !replay {
 			snap = CpuWorld.snapshot(world2)
@@ -323,6 +332,16 @@ CpuWorld :: {
 		for t in w.touch {
 			$p = Wire.put(Wire.put(Wire.put(Wire.put($p, t.a), t.ga), t.b), t.gb)
 		}
+		# The contact cache: 36 bytes a point (version 2).
+		cache = match w.space.first() {
+			Ok(sp) => sp.cache
+			Err(_) => []
+		}
+		$p = Wire.put($p, cache.len().to_u32_wrap())
+		for c in cache {
+			$p = Wire.put(Wire.put(Wire.put(Wire.put_u64($p, c.key), c.ga), c.gb), c.id)
+			$p = Wire.put_f32(Wire.put_f32(Wire.put_f32(Wire.put_f32($p, c.jn), c.jt.x), c.jt.y), c.jt.z)
+		}
 		Snapshot.encode({ step: w.step, bodies: $list, private: Private({ backend: CpuWorld.name, version: CpuWorld.version, bytes: $p }) })
 	}
 
@@ -365,6 +384,7 @@ CpuWorld :: {
 			}
 		}
 		var $touch = []
+		var $cache = []
 		match Snapshot.private_for(s, CpuWorld.name, CpuWorld.version) {
 			Ok(p) => {
 				count = Wire.word_at(p, 0).to_u64()
@@ -392,6 +412,21 @@ CpuWorld :: {
 					$touch = $touch.append({ a: Wire.word_at(p, at), ga: Wire.word_at(p, at + 4), b: Wire.word_at(p, at + 8), gb: Wire.word_at(p, at + 12), first: 0, count: 0, impulse: 0.0 })
 					$i = $i + 1
 				}
+				c_at = t_at + 4 + touch_count * 16
+				cache_count = if (c_at + 4 <= p.len()) Wire.word_at(p, c_at).to_u64() else 0
+				$i = 0
+				while $i < cache_count and c_at + 4 + ($i + 1) * 36 <= p.len() {
+					at = c_at + 4 + $i * 36
+					$cache = $cache.append({
+						key: Wire.u64_at(p, at),
+						ga: Wire.word_at(p, at + 8),
+						gb: Wire.word_at(p, at + 12),
+						id: Wire.word_at(p, at + 16),
+						jn: Wire.f32_at(p, at + 20),
+						jt: { x: Wire.f32_at(p, at + 24), y: Wire.f32_at(p, at + 28), z: Wire.f32_at(p, at + 32) },
+					})
+					$i = $i + 1
+				}
 			}
 			Err(_) => {}
 		}
@@ -399,8 +434,8 @@ CpuWorld :: {
 		# the live slots now. The grid holds bounds of another state.
 		index = { ..reindex({ ..index0, dirty: True }, $hot.flags, $cold.kind), dirty: True }
 		(space0, spaces1) = take_space(spaces0)
-		{ grid, temp, tree, near, slo, shi, alo, ahi } = space0
-		space = spaces1.set(0, { grid: { ..grid, ok: False }, temp, tree, near, slo, shi, alo, ahi }) ?? []
+		{ grid, temp, tree, near, slo, shi, alo, ahi, cache: _, spare } = space0
+		space = spaces1.set(0, { grid: { ..grid, ok: False }, temp, tree, near, slo, shi, alo, ahi, cache: $cache, spare }) ?? []
 		Ok({ setup, meshes, step: s.step, hot: $hot, cold: $cold, index, drives, pairs, solv, contacts, scratch, touch: $touch, fresh, asks, kept, past, space })
 	}
 }
@@ -493,7 +528,7 @@ reindex = |index, flags, kind| {
 ## W12 S2: nightly-2026-12-16, seen in the copy check).
 take_space : List(CpuWorld.Space) -> (CpuWorld.Space, List(CpuWorld.Space))
 take_space = |spaces| {
-	none = { grid: Broad.empty_grid, temp: Broad.empty_grid, tree: Broad.empty_tree, near: { found: [], radix: [], counts: [], stack: [] }, slo: [], shi: [], alo: [], ahi: [] }
+	none = { grid: Broad.empty_grid, temp: Broad.empty_grid, tree: Broad.empty_tree, near: { found: [], radix: [], counts: [], stack: [] }, slo: [], shi: [], alo: [], ahi: [], cache: [], spare: [] }
 	match spaces.replace(0, none) {
 		Ok({ list, prev }) => (prev, list)
 		Err(_) => (none, [none])
@@ -1064,7 +1099,7 @@ slide_one = |seen, i, c, j, lo, hi, st, meshes| {
 	if j != i and is_live(seen.flags, j) and c.mask.bitwise_and(o_layer) != 0 and o_mask.bitwise_and(c.layer) != 0 and overlaps(lo, hi, seen.lo.get(j) ?? zero, seen.hi.get(j) ?? zero) {
 		{ p, scratch, ground, roof } = st
 		got = Collide.pair(scratch.clear(), meshes, Collide.margin, c.shape, p, c.q, seen.shape.get(j) ?? Bodies.no_shape, seen.p.get(j) ?? zero, seen.q.get(j) ?? Quat.identity)
-		var $deep = { point: zero, normal: ey, depth: -F32.infinity }
+		var $deep = { point: zero, normal: ey, depth: -F32.infinity, id: 0 }
 		for x in got {
 			if x.depth > $deep.depth {
 				$deep = x
@@ -1279,6 +1314,7 @@ meet = |m, seen, sa, sb, meshes, dt| {
 				jn: 0.0,
 				jt1: 0.0,
 				jt2: 0.0,
+				id: c.id,
 			})
 		}
 	}
@@ -1379,8 +1415,88 @@ apply = |sa, sb, ra, rb, p, lock| {
 	(a, b)
 }
 
-## Sequential impulses: the masses of each contact, then `passes` passes over the contacts
-## in their order.
+## The contacts with the impulses of the same points in the step before: the same pair key and
+## gens and the same point id. The tangent impulse goes onto the tangents of now. Both lists
+## are in key order, so one walk matches them.
+warm : List(CpuWorld.Contact), List(CpuWorld.Cached), List(U32) -> List(CpuWorld.Contact)
+warm = |contacts, cache, gen| {
+	var $contacts = contacts
+	var $at = 0.U64
+	var $k = 0.U64
+	while $k < $contacts.len() {
+		c = $contacts.get($k) ?? no_contact
+		key = c.a.to_u64().shl_wrap(32).bitwise_or(c.b.to_u64())
+		while (cache.get($at) ?? no_cached).key < key and $at < cache.len() {
+			$at = $at + 1
+		}
+		ga = gen.get(c.a.to_u64()) ?? 0
+		gb = gen.get(c.b.to_u64()) ?? 0
+		var $j = $at
+		var $more = True
+		while $more and $j < cache.len() {
+			o = cache.get($j) ?? no_cached
+			if o.key != key {
+				$more = False
+			} else {
+				if o.id == c.id and o.ga == ga and o.gb == gb {
+					$contacts = $contacts.set($k, { ..c, jn: o.jn, jt1: Vec3.dot(o.jt, c.t1), jt2: Vec3.dot(o.jt, c.t2) }) ?? []
+					$more = False
+				}
+				$j = $j + 1
+			}
+		}
+		$k = $k + 1
+	}
+	$contacts
+}
+
+## The cache of the next step: the points of now with their impulses, and the points of the
+## pairs of the cache whose bodies both rest (no pair of them was tested), in key order. A
+## point with a character is not kept.
+## The rows go into `spare` (cleared); the old cache comes back as the next spare.
+keep_cache : List(CpuWorld.Cached), List(CpuWorld.Cached), List(CpuWorld.Contact), List(U8), Bodies.Cold -> (List(CpuWorld.Cached), List(CpuWorld.Cached))
+keep_cache = |cache, spare, contacts, flags, cold| {
+	gen = cold.gen
+	old = cache
+	var $at = 0.U64
+	var $k = 0.U64
+	var $rows = spare.clear()
+	while $k < contacts.len() or $at < old.len() {
+		c = contacts.get($k) ?? no_contact
+		ckey = if ($k < contacts.len()) c.a.to_u64().shl_wrap(32).bitwise_or(c.b.to_u64()) else none_found
+		o = old.get($at) ?? no_cached
+		okey = if ($at < old.len()) o.key else none_found
+		if okey < ckey {
+			a = okey.shr_zf_wrap(32)
+			b = okey.bitwise_and(0xFFFFFFFF)
+			fa = flags.get(a) ?? 0
+			fb = flags.get(b) ?? 0
+			if Bodies.is_on(fa, Bodies.live) and Bodies.is_on(fb, Bodies.live) and !Bodies.is_on(fa, Bodies.act) and !Bodies.is_on(fb, Bodies.act) and (gen.get(a) ?? 0) == o.ga and (gen.get(b) ?? 0) == o.gb {
+				$rows = $rows.append(o)
+			}
+			$at = $at + 1
+		} else {
+			# A pair that was tested: its old points are not carried.
+			while $at < old.len() and (old.get($at) ?? no_cached).key == ckey {
+				$at = $at + 1
+			}
+			# No warm start with a character: slide moves it, and its push against a body held
+			# by another one would grow from step to step.
+			if (cold.kind.get(c.a.to_u64()) ?? 0) != kind_character and (cold.kind.get(c.b.to_u64()) ?? 0) != kind_character {
+				jt = Vec3.add(Vec3.scale(c.t1, c.jt1), Vec3.scale(c.t2, c.jt2))
+				$rows = $rows.append({ key: ckey, ga: gen.get(c.a.to_u64()) ?? 0, gb: gen.get(c.b.to_u64()) ?? 0, id: c.id, jn: c.jn, jt })
+			}
+			$k = $k + 1
+		}
+	}
+	($rows, old)
+}
+
+no_cached : CpuWorld.Cached
+no_cached = { key: none_found, ga: 0, gb: 0, id: 0, jn: 0.0, jt: zero }
+
+## Sequential impulses: the masses of each contact, the warm start, then `passes` passes over
+## the contacts in their order.
 solve : List(CpuWorld.Solv), List(CpuWorld.Contact), Bool -> (List(CpuWorld.Solv), List(CpuWorld.Contact))
 solve = |solv, contacts, lock| {
 	var $contacts = contacts
@@ -1392,7 +1508,21 @@ solve = |solv, contacts, lock| {
 		$contacts = $contacts.set($k, { ..c, mn: mass_along(sa, sb, c.ra, c.rb, c.n), mt1: mass_along(sa, sb, c.ra, c.rb, c.t1), mt2: mass_along(sa, sb, c.ra, c.rb, c.t2) }) ?? []
 		$k = $k + 1
 	}
+	# The warm start: the impulses of the step before (`warm`), once, in point order.
 	var $solv = solv
+	$k = 0
+	while $k < $contacts.len() {
+		c = $contacts.get($k) ?? no_contact
+		if c.jn != 0.0 or c.jt1 != 0.0 or c.jt2 != 0.0 {
+			ia = c.a.to_u64()
+			ib = c.b.to_u64()
+			p = Vec3.add(Vec3.scale(c.n, c.jn), Vec3.add(Vec3.scale(c.t1, c.jt1), Vec3.scale(c.t2, c.jt2)))
+			(sa1, sb1) = apply($solv.get(ia) ?? no_solv, $solv.get(ib) ?? no_solv, c.ra, c.rb, p, lock)
+			$solv = $solv.set(ia, sa1) ?? []
+			$solv = $solv.set(ib, sb1) ?? []
+		}
+		$k = $k + 1
+	}
 	var $pass = 0.U64
 	while $pass < passes {
 		$k = 0
@@ -1423,7 +1553,7 @@ solve = |solv, contacts, lock| {
 }
 
 no_contact : CpuWorld.Contact
-no_contact = { a: 0, b: 0, ra: zero, rb: zero, n: ey, t1: ex, t2: ez, mn: 0.0, mt1: 0.0, mt2: 0.0, vmin: 0.0, jn: 0.0, jt1: 0.0, jt2: 0.0 }
+no_contact = { a: 0, b: 0, ra: zero, rb: zero, n: ey, t1: ex, t2: ez, mn: 0.0, mt1: 0.0, mt2: 0.0, vmin: 0.0, jn: 0.0, jt1: 0.0, jt2: 0.0, id: 0 }
 
 ## The solved velocities back into the moving dynamic bodies.
 take_velocities : Bodies.Hot, List(U32), List(U32), List(CpuWorld.Solv) -> Bodies.Hot
@@ -2842,4 +2972,17 @@ expect {
 		$k = $k + 1
 	}
 	$same and $hits > 50
+}
+
+# The contact cache: a box at rest on the slab keeps its points from step to step, each with
+# its own id and a normal impulse that holds the box up (S5).
+expect {
+	w = world_of(conf, [slab, cube(1.0, 0.0, 1.0, 0.0)], 40)
+	cache =
+		match w.space.first() {
+			Ok(sp) => sp.cache
+			Err(_) => []
+		}
+	ids = cache.map(|c| c.id)
+	cache.len() >= 4 and cache.all(|c| c.key == 1 and c.jn > 0.0) and ids.all(|i| ids.keep_if(|j| j == i).len() == 1)
 }

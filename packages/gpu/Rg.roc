@@ -145,11 +145,14 @@ Rg :: [].{
 	## items are then the first `cap`), then each item; `at` is its byte in the answers.
 	Event : [Overflow({ step : U64, count : U32 }), Item({ step : U64, index : U32, at : U64 })]
 
-	## The methods of a pen that `step` uses: `core.Encoder` has them, so has `Cpu`.
+	## The methods of a pen that `step` uses: `core.Encoder` has them, so has `Cpu`. `padded`
+	## appends the bytes of the `bind_at` entries of one dispatch, which `compile` made: 20
+	## bytes an entry, the handle and then the offset and the size, little-endian.
 	e.GpuPen(b, p) :
 		where [
 			e.dispatch_groups : e, p, { x : U32, y : U32, z : U32 }, U32 -> e,
 			e.bind_at : e, U64, U64, U64 -> e,
+			e.padded : e, List(U8) -> e,
 			e.copy_buffer : e, b, U64, b, U64, U64 -> e,
 			e.clear_buffer : e, b, U64, U64 -> e,
 			e.read_buffer : e, b, U64, U32, { tag : U32, stamp : U64 } -> e,
@@ -313,7 +316,8 @@ Rg :: [].{
 							Err(_) => {}
 						}
 					}
-					$plans = $plans.append({ pipe: pp, groups: groups_of(spec, pass.items, k.gpu.workgroup), n: pass.binds.len().to_u32_wrap(), binds: $binds, repeat: pass.repeat, flips: $flips })
+					mask = $binds.fold(0.U64, |m, w| if (w.side == fixed_side) m else m.bitwise_or(w.bit))
+					$plans = $plans.append({ pipe: pp, groups: groups_of(spec, pass.items, k.gpu.workgroup), n: pass.binds.len().to_u32_wrap(), binds: $binds, repeat: pass.repeat, flips: $flips, mask, variants: variants_of($binds, mask) })
 				}
 				_ => {}
 			}
@@ -423,7 +427,9 @@ Rg :: [].{
 
 	## A graph walked on one store: per pass its pipeline, workgroups and windows.
 	Compiled(p) :: {
-		plans : List({ pipe : p, groups : { x : U32, y : U32, z : U32 }, n : U32, binds : List({ side : U8, bit : U64, a : U64, b : U64, offset : U64, size : U64 }), repeat : U32, flips : U64 }),
+		# `mask`: the parity bits that the windows of a plan depend on. `variants`: the bytes of
+		# its `bind_at` entries for each parity of those bits.
+		plans : List({ pipe : p, groups : { x : U32, y : U32, z : U32 }, n : U32, binds : List({ side : U8, bit : U64, a : U64, b : U64, offset : U64, size : U64 }), repeat : U32, flips : U64, mask : U64, variants : List({ parity : U64, bytes : List(U8) }) }),
 	}.{
 
 		## The dispatch records of one step.
@@ -569,8 +575,19 @@ Rg :: [].{
 				var $r = 0
 				while $r < plan.repeat {
 					$pen = $pen.dispatch_groups(plan.pipe, plan.groups, plan.n)
-					for w in plan.binds {
-						$pen = $pen.bind_at(id_at(w, $parity), w.offset, w.size)
+					key = $parity.bitwise_and(plan.mask)
+					var $ready = Bool.False
+					for v in plan.variants {
+						if v.parity == key {
+							$pen = $pen.padded(v.bytes)
+							$ready = Bool.True
+						}
+					}
+					# A plan of too many doubled streams has no ready bytes.
+					if !$ready {
+						for w in plan.binds {
+							$pen = $pen.bind_at(id_at(w, $parity), w.offset, w.size)
+						}
 					}
 					$parity = $parity.bitwise_xor(plan.flips)
 					$r = $r + 1
@@ -758,6 +775,38 @@ id_at = |w, parity| {
 	} else {
 		w.a
 	}
+}
+
+# The bytes of the `bind_at` entries of a plan, for each parity of the bits in `mask`. With
+# more than 6 doubled streams in one pass there are none, and `step` encodes each entry.
+variants_of : List({ side : U8, bit : U64, a : U64, b : U64, offset : U64, size : U64 }), U64 -> List({ parity : U64, bytes : List(U8) })
+variants_of = |binds, mask| {
+	if mask.count_one_bits() > 6 {
+		return []
+	}
+	var $out = []
+	var $parity = 0.U64
+	var $more = Bool.True
+	while $more {
+		$out = $out.append({ parity: $parity, bytes: bind_bytes(binds, $parity) })
+		# The next subset of the bits of `mask`.
+		$parity = $parity.minus_wrap(mask).bitwise_and(mask)
+		$more = $parity != 0
+	}
+	$out
+}
+
+# The `bind_at` entries of the windows under this parity, as `core.Encoder.bind_at` writes them.
+bind_bytes : List({ side : U8, bit : U64, a : U64, b : U64, offset : U64, size : U64 }), U64 -> List(U8)
+bind_bytes = |binds, parity| {
+	var $out = List.with_capacity(20 * binds.len())
+	for w in binds {
+		# `Err` is only for a count over 8.
+		$out = id_at(w, parity).append_le_bytes_to($out, 4) ?? []
+		$out = w.offset.append_le_bytes_to($out, 8) ?? []
+		$out = w.size.append_le_bytes_to($out, 8) ?? []
+	}
+	$out
 }
 
 event_bytes : Rg.EventSpec -> U64
@@ -1004,6 +1053,17 @@ Rec :: { words : List(U32) }.{
 	bind_at : Rec, U64, U64, U64 -> Rec
 	bind_at = |r, id, offset, size| r.w([id.to_u32_wrap(), offset.to_u32_wrap(), offset.shr_zf_wrap(32).to_u32_wrap(), size.to_u32_wrap(), size.shr_zf_wrap(32).to_u32_wrap()])
 
+	padded : Rec, List(U8) -> Rec
+	padded = |r, b| {
+		var $ws = []
+		var $at = 0.U64
+		while $at + 4 <= b.len() {
+			$ws = $ws.append(U32.from_le_bytes(b, $at) ?? 0)
+			$at = $at + 4
+		}
+		r.w($ws)
+	}
+
 	copy_buffer : Rec, U64, U64, U64, U64, U64 -> Rec
 	copy_buffer = |r, s, so, t, to, n| r.w([0x0009_0206, s.to_u32_wrap(), so.to_u32_wrap(), 0, t.to_u32_wrap(), to.to_u32_wrap(), 0, n.to_u32_wrap(), 0])
 
@@ -1159,6 +1219,28 @@ expect {
 	(s, words) = walk(store_of({ ..spec0, reads: [Records({ role: Cur(0), first: 0, count: 1 })], events: [] }), [{ kernel: 0, binds: [Cur(0), Next(0)], items: Count(1), repeat: 3 }])
 	ids = words.keep_if(|x| x == 10 or x == 11)
 	ids == [10, 11, 11, 10, 10, 11, 11] and s.parity == 1 and (s.current(0) ?? { buf: 0, id: 0 }).id == 11
+}
+
+# The ready bytes of a plan give the words of one `bind_at` per entry, at each parity: two
+# graphs take turns on one store, so that both start at both parities.
+expect {
+	three = { ..spec0, streams: [{ stride: 8, doubled: Bool.True }, { stride: 4, doubled: Bool.True }], events: [], reads: [Records({ role: Cur(0), first: 32, count: 2 })] }
+	one = [pass_of(0, [Cur(0), Next(0)])]
+	two = [{ kernel: 0, binds: [Cur(1), Next(1)], items: Slots, repeat: 3 }, pass_of(1, [Cur(0), Next(1), Next(0)]), pass_of(2, [Range({ stream: 0, first: 64, count: 32 }), Cur(1)])]
+	graphs = [one, two, two, one, two, one, one].map(
+		|passes| {
+			g = graph_of(passes)
+			Rg.compile(store_of(three), g, Rg.default_limits, [100, 101, 102]) ?? crash "compile"
+		},
+	)
+	run = |ready| graphs.fold(
+		(store_of(three), rec),
+		|(s, r), c| {
+			used = if (ready) c else { plans: c.plans.map(|plan| { ..plan, variants: [] }) }
+			s.step(used, r)
+		},
+	).1.words
+	run(Bool.True) == run(Bool.False)
 }
 
 # A pass that only reads a doubled stream does not flip it.

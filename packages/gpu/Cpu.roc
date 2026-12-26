@@ -201,6 +201,19 @@ Cpu :: {
 		if (n == 0) next.run() else next
 	}
 
+	## The entries of `dispatch_groups` as bytes (20 an entry), as `Rg.step` gives them.
+	padded : Cpu, List(U8) -> Cpu
+	padded = |cpu, entries| {
+		var $cpu = cpu
+		var $at = 0.U64
+		while $at + 20 <= entries.len() {
+			id = (U32.from_le_bytes(entries, $at) ?? 0).to_u64()
+			$cpu = $cpu.bind_at(id, U64.from_le_bytes(entries, $at + 4) ?? 0, U64.from_le_bytes(entries, $at + 12) ?? 0)
+			$at = $at + 20
+		}
+		$cpu
+	}
+
 	## An entry of `dispatch_groups`: handle, offset, size in bytes (0: to the end).
 	bind_at : Cpu, U64, U64, U64 -> Cpu
 	bind_at = |cpu, id, offset, size|

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `gpu`: `Rg.compile` encodes the `bind_at` entries of each pass once for each parity, and `Rg.step` appends them with one `padded` call a dispatch. The command bytes are the same. Breaking for a pen of its own: `Rg.GpuPen` needs `padded` (`core.Encoder` and `Cpu` have it); a `where` clause over `Rg.step` adds it.
+- `draw`: `Pen.append` and `Pen.post` copy their bytes with one `concat`, and a word and each pair of words of a `Solid` instance take one bulk append. The command bytes are the same.
+- `examples/cull`: the counts are read back with `WhenReady`, so a step does not wait for them.
+- `examples/crowd`: the walls and goals are written into their own buffer when the maze changes, and `Solid.from_buffer` draws them.
+
 - `gpu-prims`: fewer compute passes, with the same results. The radix sort takes 8 bits a digit
   (at most 4 digits, not 8). `Lbvh` builds with 33 dispatches, not 45, at 20,000 boxes. A grid
   build has 2 passes fewer (no clear, no cursor). `Sort.table_words` is 16 times as large, and a

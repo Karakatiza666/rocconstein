@@ -51,6 +51,18 @@ Rec :: { cpu : Cpu, out : List(Str), wid : U64, woff : U64, wleft : U64, wbytes 
 		{ cpu: cpu.bind_at(id, offset, size), out: out.append("[\"bind\",${id.to_str()},${offset.to_str()},${size.to_str()}]"), wid, woff, wleft, wbytes }
 	}
 
+	padded : Rec, List(U8) -> Rec
+	padded = |t, entries| {
+		var $t = t
+		var $at = 0.U64
+		while $at + 20 <= entries.len() {
+			id = (U32.from_le_bytes(entries, $at) ?? 0).to_u64()
+			$t = $t.bind_at(id, U64.from_le_bytes(entries, $at + 4) ?? 0, U64.from_le_bytes(entries, $at + 12) ?? 0)
+			$at = $at + 20
+		}
+		$t
+	}
+
 	copy_buffer : Rec, Cpu.Buf, U64, Cpu.Buf, U64, U64 -> Rec
 	copy_buffer = |t, s, so, d, to, n| {
 		{ cpu, out, wid, woff, wleft, wbytes } = t

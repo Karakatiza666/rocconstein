@@ -188,6 +188,7 @@ Smoke(b, p) :: {
 			e.u32 : e, U32 -> e,
 			e.dispatch_groups : e, p, { x : U32, y : U32, z : U32 }, U32 -> e,
 			e.bind_at : e, U64, U64, U64 -> e,
+			e.padded : e, List(U8) -> e,
 			e.copy_buffer : e, b, U64, b, U64, U64 -> e,
 			e.clear_buffer : e, b, U64, U64 -> e,
 			e.read_buffer : e, b, U64, U32, { tag : U32, stamp : U64 } -> e,

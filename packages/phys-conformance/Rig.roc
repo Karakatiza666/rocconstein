@@ -182,6 +182,9 @@ Pen :: { cpu : Cpu, posts : List({ port : U32, stamp : U64, bytes : List(U8) }) 
 	bind_at : Pen, U64, U64, U64 -> Pen
 	bind_at = |p, id, offset, size| p.on_cpu(|c| c.bind_at(id, offset, size))
 
+	padded : Pen, List(U8) -> Pen
+	padded = |p, entries| p.on_cpu(|c| c.padded(entries))
+
 	copy_buffer : Pen, Cpu.Buf, U64, Cpu.Buf, U64, U64 -> Pen
 	copy_buffer = |p, from, from_at, to, to_at, size| p.on_cpu(|c| c.copy_buffer(from, from_at, to, to_at, size))
 

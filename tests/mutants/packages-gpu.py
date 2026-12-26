@@ -62,4 +62,6 @@ MUTANTS = [
     ("a broken record is read", "Cpu.roc", "if size < 32 or $at + size > b.len()", "if $at + size > b.len()"),
     # Words.roc
     ("each runs one workgroup", "Words.roc", "width = groups.x * workgroup", "width = workgroup"),
+    ("the ready bytes of a parity are those of parity 0", "Rg.roc", "bytes: bind_bytes(binds, $parity) })", "bytes: bind_bytes(binds, 0) })"),
+    ("the ready bytes drop the offset", "Rg.roc", "w.offset.append_le_bytes_to($out, 8)", "(0.U64).append_le_bytes_to($out, 8)"),
 ]

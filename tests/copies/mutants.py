@@ -47,6 +47,12 @@ MUTANTS = [
         "({ world, out: out.clear(), arrivals: arrivals.clear() }, acc2)",
         "cleared = out.clear()\n\t\t({ world, out: cleared, arrivals: if (src.u32_at(0) == 0xFFFF_FFFF) arrivals else arrivals.clear() }, acc2)",
     ),
+    (
+        "Bodies.remove tests the whole value first, so each removal copies the lists",
+        "packages/phys/Bodies.roc",
+        '\tremove = |bodies, body, step| {\n\t\t{ slots, ring, head, count, used, delay } = bodies\n\t\tslot = body.slot().to_u64()\n\t\tmatch slots.get(slot) {\n\t\t\tOk(e) =>\n\t\t\t\tif slot < used and e.gen == body.gen() and e.died == 0 {\n\t\t\t\t\tslots2 = slots.set(slot, { ..e, died: step }) ?? []\n\t\t\t\t\tring2 = ring.set((head + count) % slots2.len(), body.slot()) ?? []\n\t\t\t\t\t({ slots: slots2, ring: ring2, head, count: count + 1, used, delay }, True)\n\t\t\t\t} else {\n\t\t\t\t\t({ slots, ring, head, count, used, delay }, False)\n\t\t\t\t}\n\t\t\tErr(_) => ({ slots, ring, head, count, used, delay }, False)\n\t\t}\n\t}\n',
+        '\tremove = |bodies, body, step|\n\t\tif !bodies.live(body) {\n\t\t\t(bodies, False)\n\t\t} else {\n\t\t\t{ slots, ring, head, count, used, delay } = bodies\n\t\t\tslot = body.slot().to_u64()\n\t\t\tmatch slots.get(slot) {\n\t\t\t\tOk(e) => {\n\t\t\t\t\tslots2 = slots.set(slot, { ..e, died: step }) ?? []\n\t\t\t\t\tring2 = ring.set((head + count) % slots2.len(), body.slot()) ?? []\n\t\t\t\t\t({ slots: slots2, ring: ring2, head, count: count + 1, used, delay }, True)\n\t\t\t\t}\n\t\t\t\tErr(_) => ({ slots, ring, head, count, used, delay }, False)\n\t\t\t}\n\t\t}\n',
+    ),
 ]
 
 

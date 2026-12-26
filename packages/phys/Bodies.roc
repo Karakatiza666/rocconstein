@@ -69,23 +69,25 @@ Bodies :: {
 		}
 	}
 
-	## Remove a live body; a stale handle does nothing and gives False.
+	## Remove a live body; a stale handle does nothing and gives False. It reads the fields
+	## before the test: `if !bodies.live(body) { (bodies, ..) }` keeps a second reference, so
+	## each removal copied the lists.
 	remove : Bodies, Phys.Body, U64 -> (Bodies, Bool)
-	remove = |bodies, body, step|
-		if !bodies.live(body) {
-			(bodies, False)
-		} else {
-			{ slots, ring, head, count, used, delay } = bodies
-			slot = body.slot().to_u64()
-			match slots.get(slot) {
-				Ok(e) => {
+	remove = |bodies, body, step| {
+		{ slots, ring, head, count, used, delay } = bodies
+		slot = body.slot().to_u64()
+		match slots.get(slot) {
+			Ok(e) =>
+				if slot < used and e.gen == body.gen() and e.died == 0 {
 					slots2 = slots.set(slot, { ..e, died: step }) ?? []
 					ring2 = ring.set((head + count) % slots2.len(), body.slot()) ?? []
 					({ slots: slots2, ring: ring2, head, count: count + 1, used, delay }, True)
+				} else {
+					({ slots, ring, head, count, used, delay }, False)
 				}
-				Err(_) => ({ slots, ring, head, count, used, delay }, False)
-			}
+			Err(_) => ({ slots, ring, head, count, used, delay }, False)
 		}
+	}
 }
 
 ball : Phys.Spec

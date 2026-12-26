@@ -1,5 +1,7 @@
-// The normal of each vertex: the sum of the cross products of the pairs of its grid neighbours,
-// scaled to length 1. A grid with columns toward +x and rows toward -y faces +z.
+// After the last substep: the velocity of a free vertex, as in `advance.wgsl`, into `motion`;
+// then the normal of the vertex from the positions of its grid neighbours: the sum of the cross
+// products of the pairs, scaled to length 1. A grid with columns toward +x and rows toward -y
+// faces +z. The velocity reads the normal of the step before, then the new one replaces it.
 struct Params {
   h : f32,
   gx : f32,
@@ -32,11 +34,13 @@ struct Params {
 // A vertex: its position and its inverse mass (0: pinned).
 struct Vertex { x : f32, y : f32, z : f32, w : f32 };
 
-struct Normal { x : f32, y : f32, z : f32, pad : f32 };
+// Also a normal (x, y, z, 0).
+struct Motion { x : f32, y : f32, z : f32, pad : f32 };
 
 @group(0) @binding(0) var<storage, read> params : Params;
 @group(0) @binding(1) var<storage, read> input : array<Vertex>;
-@group(0) @binding(2) var<storage, read_write> normals : array<Normal>;
+@group(0) @binding(2) var<storage, read_write> motion : array<Motion>;
+@group(0) @binding(3) var<storage, read_write> normals : array<Motion>;
 
 // cross(a - p, b - p).
 fn face(p : Vertex, a : Vertex, b : Vertex) -> vec3<f32> {
@@ -60,6 +64,21 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
     return;
   }
   let p = input[i];
+  let old = motion[i];
+  var vx = 0.0;
+  var vy = 0.0;
+  var vz = 0.0;
+  if (p.w > 0.0) {
+    vx = (p.x - old.x) * params.inv_h * params.damp;
+    vy = (p.y - old.y) * params.inv_h * params.damp;
+    vz = (p.z - old.z) * params.inv_h * params.damp;
+    let n = normals[i];
+    let into = ((params.wx - vx) * n.x + (params.wy - vy) * n.y + (params.wz - vz) * n.z) * params.drag;
+    vx = vx + n.x * into;
+    vy = vy + n.y * into;
+    vz = vz + n.z * into;
+  }
+  motion[i] = Motion(vx, vy, vz, 0.0);
   let c = i % params.cols;
   let r = i / params.cols;
   let right = c + 1u < params.cols;
@@ -81,8 +100,8 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
   }
   let len = sqrt(s.x * s.x + s.y * s.y + s.z * s.z);
   if (len > 0.0) {
-    normals[i] = Normal(s.x / len, s.y / len, s.z / len, 0.0);
+    normals[i] = Motion(s.x / len, s.y / len, s.z / len, 0.0);
   } else {
-    normals[i] = Normal(0.0, 0.0, 0.0, 0.0);
+    normals[i] = Motion(0.0, 0.0, 0.0, 0.0);
   }
 }

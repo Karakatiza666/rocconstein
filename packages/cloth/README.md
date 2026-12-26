@@ -12,6 +12,10 @@ A grid of cloth in GPU streams (XPBD).
 | Collision test | per vertex, not per triangle, so a small or sharp collider can pass between vertices |
 | Game use | nothing is read back |
 
+## Passes
+
+A step of `s` substeps of `i` iterations is `s * (i + 1) + 1` dispatches: 33 with the default config (16 by 1). The params and colliders are written only when they change.
+
 ## Determinism
 
 Cosmetic only. The CPU executor is the test oracle. Results on a GPU can differ between devices (the last bits).

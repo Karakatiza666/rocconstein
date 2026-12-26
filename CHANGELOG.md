@@ -8,6 +8,8 @@
   grid counts stream is now 0 after a build.
 - `phys-gpu`: `GpuBack.bodies` and `GpuBack.body_layout` give the body buffer for draws. `phys-auto`: `Auto.bodies`. `phys`: `Sim.backend_of`.
 - `examples/prophunt3d`: the GPU effects world reads back no pose and draws its debris from the body buffer. One result is 2048 bytes, before 5120.
+- cloth: fewer dispatches per step. The colliders are part of the solve pass, and the velocity is part of the next pass. The default config takes 33 dispatches, not 65. The results are the same. The `Kernels` list changes: `collide`, `velocity` and `normals` are gone; `advance` and `finish` are new.
+- cloth: the params and colliders are written only when they change.
 
 ## 0.1.0 (2026-12-26)
 

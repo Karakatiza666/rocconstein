@@ -19,7 +19,7 @@ import Kernels
 ##
 ## To draw, make an index buffer of `indices` once, and pass `positions`, `normals`,
 ## `index_count` and `mesh_layout` to `Solid.mesh_stream` of `draw` after the step. The
-## buffer of `positions` changes with each step, so take it each frame. `examples/cloth` shows
+## buffer of `positions` can change with a step, so take it each frame. `examples/cloth` shows
 ## this.
 ##
 ## Limits: at most 128 by 128 vertices; no self collision; no tearing; colliders do not give
@@ -32,6 +32,7 @@ Cloth(b, p) :: {
 	buffers : { a : { buf : b, id : U64 }, b : { buf : b, id : U64 } },
 	wind : Vec3.Vec3,
 	colliders : List(U32),
+	sent : Cloth.Sent,
 }.{
 
 	## `pins`: vertices that never move. `compliance`: the softness of the stretch, shear and
@@ -60,6 +61,10 @@ Cloth(b, p) :: {
 		ground : [NoGround, Ground(F32)],
 		colliders : U32,
 	}
+
+	## What the params and collider buffers hold: the step length and wind of the params and
+	## the words of the colliders. `h` is 0 before the first step.
+	Sent : { h : F32, wind : Vec3.Vec3, colliders : List(U32) }
 
 	## A collider in world units. A box has half sizes and a rotation; a capsule goes from `a`
 	## to `b`.
@@ -165,32 +170,29 @@ Cloth(b, p) :: {
 		tag: 2,
 	}
 
-	## The passes of one step: for each substep predict, `iterations` times solve and collide,
-	## then velocity; after the last substep the normals.
+	## The passes of one step: predict; for each substep `iterations` times solve (with the
+	## colliders), then advance (the velocity and the start of the next substep); the last
+	## substep ends with finish (the velocity and the normals). That is
+	## `substeps * (iterations + 1) + 1` dispatches.
 	graph : Cloth.Config -> Rg.Graph
 	graph = |c| {
 		pass = |kernel, binds| { kernel, binds, items: Slots, repeat: 1 }
 		predict = pass(0, [Params(0), Cur(0), Fixed(1), Next(0), Next(2)])
-		solve = pass(1, [Params(0), Cur(0), Next(0), Cur(2), Next(2)])
-		collide = pass(2, [Params(0), Cur(0), Fixed(4), Next(0)])
-		velocity = pass(3, [Params(0), Cur(0), Fixed(1), Fixed(3)])
-		var $substep = [predict]
-		var $i = 0.U32
-		while $i < c.iterations {
-			$substep = $substep.append(solve).append(collide)
-			$i = $i + 1
-		}
-		$substep = $substep.append(velocity)
-		var $passes = []
+		solve = pass(1, [Params(0), Cur(0), Next(0), Cur(2), Next(2), Fixed(4)])
+		onward = pass(2, [Params(0), Cur(0), Fixed(1), Fixed(3), Next(0), Next(2)])
+		finish = pass(3, [Params(0), Cur(0), Fixed(1), Fixed(3)])
+		var $passes = [predict]
 		var $s = 0.U32
 		while $s < c.substeps {
-			$passes = $passes.concat($substep)
+			var $i = 0.U32
+			while $i < c.iterations {
+				$passes = $passes.append(solve)
+				$i = $i + 1
+			}
 			$s = $s + 1
+			$passes = $passes.append(if ($s < c.substeps) onward else finish)
 		}
-		{
-			kernels: [Kernels.predict, Kernels.solve, Kernels.collide, Kernels.velocity, Kernels.normals],
-			passes: $passes.append(pass(4, [Params(0), Cur(0), Fixed(3)])),
-		}
+		{ kernels: [Kernels.predict, Kernels.solve, Kernels.advance, Kernels.finish], passes: $passes }
 	}
 
 	## A cloth on a store and graph made elsewhere. `buffers`: the two vertex buffers.
@@ -202,6 +204,7 @@ Cloth(b, p) :: {
 		buffers: pair,
 		wind: cfg.wind,
 		colliders: List.with_capacity(12 * Cloth.collider_limit(cfg).to_u64()),
+		sent: { h: 0, wind: cfg.wind, colliders: List.with_capacity(12 * Cloth.collider_limit(cfg).to_u64()) },
 	}
 
 	## Load task: the buffers (owner `App`) and pipelines of a cloth. `maker` has
@@ -306,28 +309,28 @@ Cloth(b, p) :: {
 	## The wind of the next steps, in units per second.
 	set_wind : Cloth(b, p), Vec3.Vec3 -> Cloth(b, p)
 	set_wind = |c, wind| {
-		{ store, compiled, cfg, buffers: bufs, wind: _, colliders } = c
-		{ store, compiled, cfg, buffers: bufs, wind, colliders }
+		{ store, compiled, cfg, buffers: bufs, wind: _, colliders, sent } = c
+		{ store, compiled, cfg, buffers: bufs, wind, colliders, sent }
 	}
 
 	## Forget the colliders. They stay for every step until this.
 	clear_colliders : Cloth(b, p) -> Cloth(b, p)
 	clear_colliders = |c| {
-		{ store, compiled, cfg, buffers: bufs, wind, colliders } = c
-		{ store, compiled, cfg, buffers: bufs, wind, colliders: colliders.clear() }
+		{ store, compiled, cfg, buffers: bufs, wind, colliders, sent } = c
+		{ store, compiled, cfg, buffers: bufs, wind, colliders: colliders.clear(), sent }
 	}
 
 	## A collider for the next steps. Past `collider_limit` it is left out.
 	add_collider : Cloth(b, p), Cloth.Collider -> Cloth(b, p)
 	add_collider = |c, collider| {
-		{ store, compiled, cfg, buffers: bufs, wind, colliders } = c
+		{ store, compiled, cfg, buffers: bufs, wind, colliders, sent } = c
 		kept =
 			if colliders.len() < 12 * Cloth.collider_limit(cfg).to_u64() {
 				append_collider(colliders, collider)
 			} else {
 				colliders
 			}
-		{ store, compiled, cfg, buffers: bufs, wind, colliders: kept }
+		{ store, compiled, cfg, buffers: bufs, wind, colliders: kept, sent }
 	}
 
 	## The collider of a body of a physics world, with the shape that it was made with, at its
@@ -357,8 +360,9 @@ Cloth(b, p) :: {
 	mirror_all : Cloth(b, p), Sim(s), List((Phys.Body, Phys.Shape)) -> Cloth(b, p)
 	mirror_all = |c, world, bodies| bodies.fold(c.clear_colliders(), |acc, (body, shape)| acc.mirror(world, body, shape))
 
-	## One step of `dt` seconds: the params and colliders, then the passes. A step of 0 or less
-	## does nothing.
+	## One step of `dt` seconds: the passes, and before them the params and the colliders if
+	## they differ from those of the last step. So the pen of every step must reach the GPU. A
+	## step of 0 or less does nothing.
 	step : Cloth(b, p), e, F32 -> (Cloth(b, p), e)
 		where [
 			e.write_header : e, b, U64, U32 -> e,
@@ -373,7 +377,7 @@ Cloth(b, p) :: {
 		if !(dt > 0) {
 			return (c, pen)
 		}
-		{ store, compiled, cfg, buffers: bufs, wind, colliders } = c
+		{ store, compiled, cfg, buffers: bufs, wind, colliders, sent } = c
 		h = dt / cfg.substeps.to_f32()
 		inv_h = 1 / h
 		h2 = h * h
@@ -385,36 +389,45 @@ Cloth(b, p) :: {
 		count = (colliders.len() // 12).to_u32_wrap()
 		lengths = rests(cfg)
 		damp = 1 - cfg.damping * h
-		p0 = store.params(pen, 0, 104)
-			.u32(h.to_bits())
-			.u32(cfg.gravity.x.to_bits())
-			.u32(cfg.gravity.y.to_bits())
-			.u32(cfg.gravity.z.to_bits())
-			.u32(wind.x.to_bits())
-			.u32(wind.y.to_bits())
-			.u32(wind.z.to_bits())
-			.u32((if (damp > 0) damp else 0).to_bits())
-			.u32((cfg.drag * h).max(0).min(1).to_bits())
-			.u32(cfg.omega.to_bits())
-			.u32((cfg.compliance.stretch / h2).to_bits())
-			.u32((cfg.compliance.shear / h2).to_bits())
-			.u32((cfg.compliance.bend / h2).to_bits())
-			.u32(lengths.u.to_bits())
-			.u32(lengths.v.to_bits())
-			.u32(lengths.d1.to_bits())
-			.u32(lengths.d2.to_bits())
-			.u32(lengths.bu.to_bits())
-			.u32(lengths.bv.to_bits())
-			.u32(ground.to_bits())
-			.u32(has_ground)
-			.u32(cfg.thickness.to_bits())
-			.u32(cfg.cols)
-			.u32(cfg.rows)
-			.u32(count)
-			.u32(inv_h.to_bits())
-		p1 = if (count == 0) p0 else write_words(store.put_range(p0, 4, 0, count), colliders, 0)
+		# Taken apart, so that the copy below writes into the list in place.
+		{ h: last_h, wind: last_wind, colliders: last } = sent
+		new_colliders = colliders != last
+		p0 =
+			if h == last_h and wind == last_wind and !new_colliders {
+				pen
+			} else {
+				store.params(pen, 0, 104)
+					.u32(h.to_bits())
+					.u32(cfg.gravity.x.to_bits())
+					.u32(cfg.gravity.y.to_bits())
+					.u32(cfg.gravity.z.to_bits())
+					.u32(wind.x.to_bits())
+					.u32(wind.y.to_bits())
+					.u32(wind.z.to_bits())
+					.u32((if (damp > 0) damp else 0).to_bits())
+					.u32((cfg.drag * h).max(0).min(1).to_bits())
+					.u32(cfg.omega.to_bits())
+					.u32((cfg.compliance.stretch / h2).to_bits())
+					.u32((cfg.compliance.shear / h2).to_bits())
+					.u32((cfg.compliance.bend / h2).to_bits())
+					.u32(lengths.u.to_bits())
+					.u32(lengths.v.to_bits())
+					.u32(lengths.d1.to_bits())
+					.u32(lengths.d2.to_bits())
+					.u32(lengths.bu.to_bits())
+					.u32(lengths.bv.to_bits())
+					.u32(ground.to_bits())
+					.u32(has_ground)
+					.u32(cfg.thickness.to_bits())
+					.u32(cfg.cols)
+					.u32(cfg.rows)
+					.u32(count)
+					.u32(inv_h.to_bits())
+			}
+		p1 = if (count == 0 or !new_colliders) p0 else write_words(store.put_range(p0, 4, 0, count), colliders, 0)
+		copy = if (new_colliders) copy_words(last.clear(), colliders, 0) else last
 		(stepped, p2) = store.step(compiled, p1)
-		({ store: stepped, compiled, cfg, buffers: bufs, wind, colliders }, p2)
+		({ store: stepped, compiled, cfg, buffers: bufs, wind, colliders, sent: { h, wind, colliders: copy } }, p2)
 	}
 }
 
@@ -453,6 +466,14 @@ write_words = |pen, words, i|
 	match words.get(i) {
 		Ok(w) => write_words(pen.u32(w), words, i + 1)
 		Err(_) => pen
+	}
+
+# `from` appended to `out` word by word, so that neither list is shared and each keeps its room.
+copy_words : List(U32), List(U32), U64 -> List(U32)
+copy_words = |out, from, i|
+	match from.get(i) {
+		Ok(w) => copy_words(out.append(w), from, i + 1)
+		Err(_) => out
 	}
 
 # The 12 words of a collider.
@@ -599,10 +620,10 @@ expect Cloth.collider_limit({ ..Cloth.config(2, 2), colliders: 16 }) == 4 and Cl
 # The largest graph passes the checks at the default limits of WebGPU.
 expect Rg.check(Cloth.spec(Cloth.config(128, 128)), Cloth.graph(Cloth.config(128, 128)), Rg.default_limits).is_ok()
 
-# Each substep is predict, solve and collide for each iteration, velocity; then normals.
+# Predict once; each substep is solve for each iteration, then advance, the last one finish.
 expect {
 	cfg = { ..Cloth.config(4, 4), substeps: 2, iterations: 2 }
-	Cloth.graph(cfg).passes.map(|p| p.kernel) == [0, 1, 2, 1, 2, 3, 0, 1, 2, 1, 2, 3, 4]
+	Cloth.graph(cfg).passes.map(|p| p.kernel) == [0, 1, 1, 2, 1, 1, 3] and Cloth.graph(Cloth.config(4, 4)).passes.len() == 33
 }
 
 # The first places, with the pins pinned.
@@ -729,8 +750,8 @@ collided = |cfg, colliders, at| {
 
 with_omega : Cloth(Cpu.Buf, U32), F32 -> Cloth(Cpu.Buf, U32)
 with_omega = |c, omega| {
-	{ store, compiled, cfg, buffers: bufs, wind, colliders } = c
-	{ store, compiled, cfg: { ..cfg, omega }, buffers: bufs, wind, colliders }
+	{ store, compiled, cfg, buffers: bufs, wind, colliders, sent } = c
+	{ store, compiled, cfg: { ..cfg, omega }, buffers: bufs, wind, colliders, sent }
 }
 
 thick : Cloth.Config
@@ -921,3 +942,31 @@ expect {
 }
 
 expect Cloth.mesh_layout == { position: { stride: 16, offset: 0 }, normal: { stride: 16, offset: 0 } }
+
+# The params and colliders are written only when they change: a mark in each buffer stays over a
+# step with the same input, and goes when the wind, the length or a collider changes.
+expect {
+	ball = |x| Sphere({ at: { x, y: 0, z: 0 }, r: 0.1 })
+	cfg = { ..bare(2, 2), substeps: 2 }
+	r0 = start(cfg)
+	r1 = advance({ ..r0, cloth: r0.cloth.add_collider(ball(5)) }, 0.01, 1)
+	mark = |r| {
+		params = r.cloth.store.params(r.cpu, 0, 4).u32(123)
+		{ ..r, cpu: r.cloth.store.put_range(params, 4, 0, 1).u32(77).u32(0).u32(0).u32(0).u32(0).u32(0).u32(0).u32(0).u32(0).u32(0).u32(0).u32(0) }
+	}
+	first_of = |r| Words.get(r.cpu.bytes_at(8), 0)
+	kind_of = |r|
+		match r.cloth.store.current(4) {
+			Ok(c) => Words.get(r.cpu.bytes_of(c.buf), 0)
+			Err(_) => 0
+		}
+	same = advance(mark(r1), 0.01, 1)
+	again = advance({ ..same, cloth: same.cloth.clear_colliders().add_collider(ball(5)) }, 0.01, 1)
+	windy = advance({ ..again, cloth: again.cloth.set_wind({ x: 1, y: 0, z: 0 }) }, 0.01, 1)
+	shorter = advance(mark(windy), 0.02, 1)
+	moved = advance({ ..mark(shorter), cloth: shorter.cloth.clear_colliders().add_collider(ball(6)) }, 0.02, 1)
+	first_of(same) == 123 and kind_of(same) == 77 and first_of(again) == 123 and kind_of(again) == 77
+		and first_of(windy) == F32.to_bits(0.005) and kind_of(windy) == 77
+		and first_of(shorter) == F32.to_bits(0.01) and kind_of(shorter) == 77
+		and first_of(moved) == F32.to_bits(0.01) and kind_of(moved) == 0 and moved.cpu.faults() == []
+}

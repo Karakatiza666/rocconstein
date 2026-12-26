@@ -3,11 +3,10 @@ import rbgpu.Words
 import math.Math
 import "predict.wgsl" as predict_source : Str
 import "solve.wgsl" as solve_source : Str
-import "collide.wgsl" as collide_source : Str
-import "velocity.wgsl" as velocity_source : Str
-import "normals.wgsl" as normals_source : Str
+import "advance.wgsl" as advance_source : Str
+import "finish.wgsl" as finish_source : Str
 
-## The five kernels of a cloth and their CPU twins. A vertex is 4 words (x, y, z, inverse
+## The four kernels of a cloth and their CPU twins. A vertex is 4 words (x, y, z, inverse
 ## mass; 0 is pinned), a motion or normal record 4 (x, y, z, 0), the lambdas of a vertex 12, a
 ## collider 12 (kind, centre, extent, radius, quaternion), and the params window 26 words (h,
 ## gravity, wind, damp, drag, omega, three compliances over h squared, six rest lengths,
@@ -18,21 +17,20 @@ Kernels :: [].{
 	predict : Rg.Kernel
 	predict = kernel(predict_source, [(Read, 0), (Read, 16), (ReadWrite, 16), (ReadWrite, 16), (ReadWrite, 48)], predict_twin)
 
-	## Binds params, vertices in, vertices out, lambdas in, lambdas out.
+	## Binds params, vertices in, vertices out, lambdas in, lambdas out, colliders. A turn of
+	## the constraints, then the colliders and the ground.
 	solve : Rg.Kernel
-	solve = kernel(solve_source, [(Read, 0), (Read, 16), (ReadWrite, 16), (Read, 48), (ReadWrite, 48)], solve_twin)
+	solve = kernel(solve_source, [(Read, 0), (Read, 16), (ReadWrite, 16), (Read, 48), (ReadWrite, 48), (Read, 48)], solve_twin)
 
-	## Binds params, vertices in, colliders, vertices out.
-	collide : Rg.Kernel
-	collide = kernel(collide_source, [(Read, 0), (Read, 16), (Read, 48), (ReadWrite, 16)], collide_twin)
+	## Binds params, vertices in, motion, normals, vertices out, lambdas out. The velocity of
+	## a substep, then the start of the next one.
+	advance : Rg.Kernel
+	advance = kernel(advance_source, [(Read, 0), (Read, 16), (ReadWrite, 16), (Read, 16), (ReadWrite, 16), (ReadWrite, 48)], advance_twin)
 
-	## Binds params, vertices, motion, normals.
-	velocity : Rg.Kernel
-	velocity = kernel(velocity_source, [(Read, 0), (Read, 16), (ReadWrite, 16), (Read, 16)], velocity_twin)
-
-	## Binds params, vertices, normals.
-	normals : Rg.Kernel
-	normals = kernel(normals_source, [(Read, 0), (Read, 16), (ReadWrite, 16)], normals_twin)
+	## Binds params, vertices, motion, normals. The velocity of the last substep, then the
+	## normals.
+	finish : Rg.Kernel
+	finish = kernel(finish_source, [(Read, 0), (Read, 16), (ReadWrite, 16), (ReadWrite, 16)], finish_twin)
 }
 
 kernel : Str, List(([Read, ReadWrite, Surface], U32)), Rg.Twin -> Rg.Kernel
@@ -157,7 +155,12 @@ solve_twin = |d, windows| {
 	params = win(windows, 0)
 	input = win(windows, 1)
 	lambda_in = win(windows, 3)
+	colliders = win(windows, 5)
 	n = input.len() // 16
+	ground = param(params, 19)
+	has_ground = param_u(params, 20) != 0
+	thickness = param(params, 21)
+	count = param_u(params, 24).min(colliders.len() // 48)
 	omega = param(params, 9)
 	cols = param_u(params, 22)
 	cols_i = cols.to_i64_wrap()
@@ -222,10 +225,21 @@ solve_twin = |d, windows| {
 					$slot = $slot + 1
 				}
 			}
-			{ out: set4(out, i, p.x + $sx, p.y + $sy, p.z + $sz, p.w), lambdas: $lambdas }
+			var $q = { x: p.x + $sx, y: p.y + $sy, z: p.z + $sz }
+			if p.w > 0 {
+				var $m = 0.U64
+				while $m < count {
+					$q = meet($q, colliders, $m, thickness)
+					$m = $m + 1
+				}
+				if has_ground and $q.y < ground + thickness {
+					$q = { ..$q, y: ground + thickness }
+				}
+			}
+			{ out: set4(out, i, $q.x, $q.y, $q.z, p.w), lambdas: $lambdas }
 		},
 	)
-	[params, input, state.out, lambda_in, state.lambdas]
+	[params, input, state.out, lambda_in, state.lambdas, colliders]
 }
 
 # v turned by the unit quaternion (qx, qy, qz, w), as `turn` of collide.wgsl.
@@ -328,79 +342,61 @@ meet = |p, o, m, thickness| {
 	}
 }
 
-collide_twin : Rg.Twin
-collide_twin = |d, windows| {
-	params = win(windows, 0)
-	input = win(windows, 1)
-	colliders = win(windows, 2)
-	n = input.len() // 16
-	ground = param(params, 19)
-	has_ground = param_u(params, 20) != 0
-	thickness = param(params, 21)
-	count = param_u(params, 24).min(colliders.len() // 48)
-	out = Words.each(
-		d.groups,
-		d.workgroup,
-		win(windows, 3),
-		|o, id| {
-			i = id.x.to_u64()
-			if i >= n {
-				return o
-			}
-			v = vertex(input, i)
-			var $p = { x: v.x, y: v.y, z: v.z }
-			if v.w > 0 {
-				var $m = 0.U64
-				while $m < count {
-					$p = meet($p, colliders, $m, thickness)
-					$m = $m + 1
-				}
-				if has_ground and $p.y < ground + thickness {
-					$p = { ..$p, y: ground + thickness }
-				}
-			}
-			set4(o, i, $p.x, $p.y, $p.z, v.w)
-		},
-	)
-	[params, input, colliders, out]
-}
+# The velocity of vertex `i` after a substep that started at `old`: damped, then dragged
+# toward the wind along its normal. A pinned vertex has none.
+speed : List(U8), Vertex, Vertex, Vertex -> Point
+speed = |params, p, old, normal|
+	if p.w > 0 {
+		damp = param(params, 7)
+		inv_h = param(params, 25)
+		vx = (p.x - old.x) * inv_h * damp
+		vy = (p.y - old.y) * inv_h * damp
+		vz = (p.z - old.z) * inv_h * damp
+		into = ((param(params, 4) - vx) * normal.x + (param(params, 5) - vy) * normal.y + (param(params, 6) - vz) * normal.z) * param(params, 8)
+		{ x: vx + normal.x * into, y: vy + normal.y * into, z: vz + normal.z * into }
+	} else {
+		{ x: 0, y: 0, z: 0 }
+	}
 
-velocity_twin : Rg.Twin
-velocity_twin = |d, windows| {
+advance_twin : Rg.Twin
+advance_twin = |d, windows| {
 	params = win(windows, 0)
 	input = win(windows, 1)
 	normals = win(windows, 3)
 	n = input.len() // 16
-	wx = param(params, 4)
-	wy = param(params, 5)
-	wz = param(params, 6)
-	damp = param(params, 7)
-	drag = param(params, 8)
-	inv_h = param(params, 25)
-	motion = Words.each(
+	h = param(params, 0)
+	gx = param(params, 1)
+	gy = param(params, 2)
+	gz = param(params, 3)
+	state = Words.each(
 		d.groups,
 		d.workgroup,
-		win(windows, 2),
-		|m, id| {
+		{ motion: win(windows, 2), out: win(windows, 4), lambdas: win(windows, 5) },
+		|s, id| {
 			i = id.x.to_u64()
 			if i >= n {
-				return m
+				return s
 			}
+			{ motion, out, lambdas } = s
 			p = vertex(input, i)
-			old = vertex(m, i)
-			if p.w > 0 {
-				vx = (p.x - old.x) * inv_h * damp
-				vy = (p.y - old.y) * inv_h * damp
-				vz = (p.z - old.z) * inv_h * damp
-				normal = vertex(normals, i)
-				into = ((wx - vx) * normal.x + (wy - vy) * normal.y + (wz - vz) * normal.z) * drag
-				set4(m, i, vx + normal.x * into, vy + normal.y * into, vz + normal.z * into, 0)
-			} else {
-				set4(m, i, 0, 0, 0, 0)
+			v = speed(params, p, vertex(motion, i), vertex(normals, i))
+			moved = set4(motion, i, p.x, p.y, p.z, 0)
+			next =
+				if p.w > 0 {
+					{ x: p.x + v.x * h + gx * h * h, y: p.y + v.y * h + gy * h * h, z: p.z + v.z * h + gz * h * h, w: p.w }
+				} else {
+					p
+				}
+			var $lambdas = lambdas
+			var $k = 0.U64
+			while $k < 12 {
+				$lambdas = Words.set($lambdas, 48 * i + 4 * $k, 0)
+				$k = $k + 1
 			}
+			{ motion: moved, out: set4(out, i, next.x, next.y, next.z, next.w), lambdas: $lambdas }
 		},
 	)
-	[params, input, motion, normals]
+	[params, input, state.motion, normals, state.out, state.lambdas]
 }
 
 # sum + cross(a - p, b - p).
@@ -415,23 +411,26 @@ face = |sum, p, a, b| {
 	{ x: sum.x + (ay * bz - az * by), y: sum.y + (az * bx - ax * bz), z: sum.z + (ax * by - ay * bx) }
 }
 
-normals_twin : Rg.Twin
-normals_twin = |d, windows| {
+finish_twin : Rg.Twin
+finish_twin = |d, windows| {
 	params = win(windows, 0)
 	input = win(windows, 1)
 	n = input.len() // 16
 	cols = param_u(params, 22)
 	rows = param_u(params, 23)
-	out = Words.each(
+	state = Words.each(
 		d.groups,
 		d.workgroup,
-		win(windows, 2),
-		|o, id| {
+		{ motion: win(windows, 2), normals: win(windows, 3) },
+		|state_, id| {
 			i = id.x.to_u64()
 			if i >= n {
-				return o
+				return state_
 			}
+			{ motion, normals } = state_
 			p = vertex(input, i)
+			v = speed(params, p, vertex(motion, i), vertex(normals, i))
+			moved = set4(motion, i, v.x, v.y, v.z, 0)
 			c = i % cols
 			r = i // cols
 			right = c + 1 < cols
@@ -452,19 +451,21 @@ normals_twin = |d, windows| {
 				$s = face($s, p, vertex(input, i + 1), vertex(input, i - cols))
 			}
 			len = Math.sqrt($s.x * $s.x + $s.y * $s.y + $s.z * $s.z)
-			if len > 0 {
-				set4(o, i, $s.x / len, $s.y / len, $s.z / len, 0)
-			} else {
-				set4(o, i, 0, 0, 0, 0)
-			}
+			facing =
+				if len > 0 {
+					set4(normals, i, $s.x / len, $s.y / len, $s.z / len, 0)
+				} else {
+					set4(normals, i, 0, 0, 0, 0)
+				}
+			{ motion: moved, normals: facing }
 		},
 	)
-	[params, input, out]
+	[params, input, state.motion, state.normals]
 }
 
-expect Kernels.solve.gpu.bindings.len() == 5 and Kernels.predict.gpu.bindings.len() == 5
+expect Kernels.solve.gpu.bindings.len() == 6 and Kernels.predict.gpu.bindings.len() == 5 and Kernels.advance.gpu.bindings.len() == 6
 
-expect Kernels.predict.gpu.source.contains("fn main(") and Kernels.normals.gpu.source.contains("fn main(")
+expect Kernels.predict.gpu.source.contains("fn main(") and Kernels.finish.gpu.source.contains("fn main(")
 
 # Slot k ^ 1 points back.
 expect {

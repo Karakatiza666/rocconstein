@@ -119,7 +119,9 @@ Steer :: [].{
 		scratch = levels.map_with_index(|_, i| Fixed(base + 6 + i.to_u32_wrap()))
 		first = field.graph.kernels.len().to_u32_wrap()
 		own = first + Grid.kernels.len().to_u32_wrap()
-		items = Count(c.agents)
+		# The agent passes run for the agents in use (`params`), with no indirect dispatch for
+		# all of `agents`.
+		items = Indirect({ window: groups_window, most: c.agents })
 		steering = [{ kernel: own, binds: [Params(3), Cur(base), Fixed(keys)], items, repeat: 1 }]
 			.concat(Grid.passes({ kernel: first, params: 2, cells: cells32, keys: Fixed(keys), counts: Fixed(counts), starts: Fixed(starts), sorted: Fixed(sorted), scratch }))
 			.concat([
@@ -128,7 +130,7 @@ Steer :: [].{
 				{ kernel: own + 3, binds: [Params(3), Cur(base), Fixed(want), Fixed(Field.stream_cells), Next(base)], items, repeat: 1 },
 			])
 		Ok({
-			spec: { ..field.spec, capacity, streams, params_windows: 4 },
+			spec: { ..field.spec, capacity, streams, params_windows: groups_window + 1 },
 			graph: { kernels: Steer.kernels, passes: field.graph.passes.concat(steering) },
 			settled: { kernels: Steer.kernels, passes: steering },
 		})
@@ -142,14 +144,16 @@ Steer :: [].{
 			|p, a| p.f32(a.x).f32(a.y).f32(a.vx).f32(a.vy).u32(a.goal).u32(a.look),
 		)
 
-	## Write the params windows of the grid and of the agents, in each step. `count`: the slots in
-	## use (at most `agents`). Write `Field.params` too, when the graph has the field passes.
+	## Write the params windows of the grid and of the agents, and the workgroups of the agent
+	## passes, in each step. `count`: the slots in use (at most `agents`); the agent passes run
+	## for these only. Write `Field.params` too, when the graph has the field passes.
 	params : Rg.Store(b), e, Steer.Config, { count : U32, dt : F32 } -> e where [e.write_header : e, b, U64, U32 -> e, e.u32 : e, U32 -> e, e.f32 : e, F32 -> e]
 	params = |store, pen, c, v| {
 		g = Steer.grid(c)
 		n = v.count.min(c.agents)
 		first = Grid.params(store, pen, 2, { n, cells: g.cols * g.rows })
-		store.params(first, 3, 60)
+		groups = store.groups(first, groups_window, { count: n, most: c.agents, workgroup: 64 })
+		store.params(groups, 3, 60)
 			.f32(v.dt)
 			.f32(c.speed)
 			.f32(c.radius)
@@ -167,6 +171,10 @@ Steer :: [].{
 			.f32(c.cohesion)
 	}
 }
+
+# The params window of the workgroup words of the agent passes.
+groups_window : U32
+groups_window = 4
 
 own_kernels : List(Rg.Kernel)
 own_kernels = [

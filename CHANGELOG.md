@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `gpu`: indirect dispatch. A pass with `items: Indirect({ window, most })` takes its workgroups from params window `window` (`DispatchIndirect`), so its work follows a live count. `Store.groups` writes the words from the CPU, and a pass of `Rg.groups_kernel` (`Rg.groups_pass`) writes them on the GPU from a count word. With `Limits.indirect` false, the pass runs as `Count(most)`. `Rg.new!` gives the params buffer the `Indirect` usage. New problem `IndirectArgs`. Breaking for a pen of its own: `Rg.GpuPen` needs `dispatch_indirect` (`core.Encoder` of roc-boink 0.0.9 and `Cpu` have it); a `where` clause over `Rg.step` adds it.
+- `gpu`: `Cpu.dispatch_indirect`, and `Rg.cpu_limits` has `indirect`.
+- `crowd`: the agent passes of `Steer` run for the agents in use (`Steer.params` `count`), not for all of `agents`. The store has a fifth params window.
 - `gpu`: `Rg.compile` encodes the `bind_at` entries of each pass once for each parity, and `Rg.step` appends them with one `padded` call a dispatch. The command bytes are the same. Breaking for a pen of its own: `Rg.GpuPen` needs `padded` (`core.Encoder` and `Cpu` have it); a `where` clause over `Rg.step` adds it.
 - `draw`: `Pen.append` and `Pen.post` copy their bytes with one `concat`, and a word and each pair of words of a `Solid` instance take one bulk append. The command bytes are the same.
 - `examples/cull`: the counts are read back with `WhenReady`, so a step does not wait for them.

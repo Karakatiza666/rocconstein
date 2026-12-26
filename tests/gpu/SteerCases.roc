@@ -45,11 +45,15 @@ agents = |n, width, height| {
 	$out
 }
 
+# `spare`: slots for more agents than `count`, which the agent passes do not run for.
 steer : Str, U32, U32, U32, F32, F32, U64 -> Str
-steer = |name, width, height, count, align, cohere, steps| {
+steer = |name, width, height, count, align, cohere, steps| steer_spare(name, width, height, count, 0, align, cohere, steps)
+
+steer_spare : Str, U32, U32, U32, U32, F32, F32, U64 -> Str
+steer_spare = |name, width, height, count, spare, align, cohere, steps| {
 	c = {
 		field: { width, height, sets: 2, iterations: 8, count: Bool.True, latency: Fixed(1), max_steps: 4, tag: 9 },
-		agents: count,
+		agents: count + spare,
 		cell: 1,
 		radius: 0.25,
 		near: 1,
@@ -87,5 +91,6 @@ steer = |name, width, height, count, align, cohere, steps| {
 expect {
 	dbg steer("16x10, 40 agents", 16, 10, 40, 0, 0, 40)
 	dbg steer("8x6, 80 agents, flocking", 8, 6, 80, 1, 1, 20)
+	dbg steer_spare("16x10, 40 of 300 agents", 16, 10, 40, 260, 0, 0, 20)
 	Bool.True
 }

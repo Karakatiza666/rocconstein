@@ -64,4 +64,5 @@ MUTANTS = [
     ("plan: a body wider than a cell is taken", "Steer.roc", "c.cell >= body and c.near >= body", "c.near >= body"),
     ("plan: too many neighbour cells", "Steer.roc", "if cells > Steer.max_cells.to_u64() {", "if cells > 1000000 {"),
     ("plan: the neighbour grid stops short", "Steer.roc", "up = if (whole.to_f32() < q) whole + 1 else whole", "up = whole"),
+    ("the agent passes get no workgroups", "Steer.roc", "groups = store.groups(first, groups_window, { count: n, most: c.agents, workgroup: 64 })", "groups = first"),
 ]

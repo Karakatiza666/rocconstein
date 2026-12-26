@@ -24,6 +24,7 @@ import phys.Snapshot
 import phys.Wire
 import Bodies
 import Broad
+import Islands
 import Collide
 import Keys
 import Mesh
@@ -57,7 +58,7 @@ CpuWorld :: {
 	## step, `temp` for the queries of characters and asks, `tree` of the static bodies with
 	## the bounds `slo`, `shi` (by position in `statics`), and the work lists of a query.
 	## `alo`, `ahi`: the bounds of the poses at the end of a step, for asks.
-	Space : { grid : Broad.Grid, temp : Broad.Grid, tree : Broad.Tree, near : CpuWorld.Near, slo : List(Vec3.Vec3), shi : List(Vec3.Vec3), alo : List(Vec3.Vec3), ahi : List(Vec3.Vec3), cache : List(CpuWorld.Cached), spare : List(CpuWorld.Cached) }
+	Space : { grid : Broad.Grid, temp : Broad.Grid, tree : Broad.Tree, near : CpuWorld.Near, slo : List(Vec3.Vec3), shi : List(Vec3.Vec3), alo : List(Vec3.Vec3), ahi : List(Vec3.Vec3), cache : List(CpuWorld.Cached), spare : List(CpuWorld.Cached), isl : Islands.Work }
 
 	## A solver point of the step before, for the warm start: the pair key `a << 32 | b`, the
 	## gens of a and b, the point id, the normal impulse and the tangent impulse (world space).
@@ -172,6 +173,7 @@ CpuWorld :: {
 				ahi: [],
 				cache: [],
 				spare: [],
+				isl: Islands.empty,
 			},
 		],
 	}
@@ -239,7 +241,7 @@ CpuWorld :: {
 		{ setup: setup0, meshes, step: _, hot: hot0, cold: cold0, index: index0, drives: drives0, pairs: pairs0, solv: solv0, contacts: contacts0, scratch: scratch0, touch, fresh: fresh0, asks: asks0, kept: kept0, past: past0, space: spaces0 } = world
 		(space0, spaces1) = take_space(spaces0)
 		{ rows: rows0, keys: keys0, radix: radix0, counts: counts0, cuts: cuts0, kicks: kicks0 } = drives0
-		{ grid: grid0, temp: temp0, tree: tree0, near: near0, slo: slo0, shi: shi0, alo: alo0, ahi: ahi0, cache: cache0, spare: spare0 } = space0
+		{ grid: grid0, temp: temp0, tree: tree0, near: near0, slo: slo0, shi: shi0, alo: alo0, ahi: ahi0, cache: cache0, spare: spare0, isl: isl0 } = space0
 		(read, near1) = read_batch({ setup: setup0, hot: hot0, cold: cold0, index: index0, rows: rows0.clear(), kicks: kicks0.clear(), solv: solv0, kept: kept0, past: past0, asks: asks0.clear(), meshes }, grid0, near0, batch, replay)
 		{ setup, hot: hot1, cold: cold1, index: index1, rows, kicks, solv: solv1, kept: kept1, past: past1, asks, ticket } = read
 		grid1 = grid0
@@ -269,11 +271,14 @@ CpuWorld :: {
 		(hot4, cold3, swept) = sweep(hot3, cold2, pairs1, contacts0.clear(), scratch1, fresh0.clear(), meshes, dt)
 		(pairs2, contacts1, scratch2, fresh1) = swept
 		fresh2 = carry(fresh1, touch, hot4.flags, cold3.gen)
-		(solv2, contacts2) = solve(build_solv(solv1, hot4, cold3, alive), warm(contacts1, cache0, cold3.gen), lock)
+		warmed = warm(contacts1, cache0, cold3.gen)
+		isl1 = islands_of(isl0, warmed, hot4.flags, cold3.kind)
+		(solv2, contacts2) = solve(build_solv(solv1, hot4, cold3, alive), warmed, isl1.order, lock)
 		(cache1, spare1) = keep_cache(cache0, spare0, contacts2, hot4.flags, cold3)
 		hot5 = take_velocities(hot4, cold3.kind, alive, solv2)
 		(cuts, near3) = bullets(hot5, cold3, alive, cuts0.clear(), near2b, grid2, tree, meshes, dt)
-		(hot6, cold4) = integrate(hot5, cold3, alive, rows, keys, cuts, dt)
+		(hot6a, cold4a) = integrate(hot5, cold3, alive, rows, keys, cuts, dt)
+		(hot6, cold4, isl2) = sleep_islands(hot6a, cold4a, alive, isl1)
 		fresh3 = sorted(impulses(fresh2, contacts2))
 		# The result.
 		hash = if (Hash.due(n, setup.hash_every)) hash_of(hot6, cold4.gen, alive) else 0
@@ -284,7 +289,7 @@ CpuWorld :: {
 		kept2 = keep_batch(kept1, n, batch)
 		past2 = keep_poses(past1, n, hot6, cold4, alive)
 		drives = { rows, keys, radix, counts, cuts, kicks }
-		space = { grid: grid2, temp: temp2, tree, near: near4, slo, shi, alo, ahi, cache: cache1, spare: spare1 }
+		space = { grid: grid2, temp: temp2, tree, near: near4, slo, shi, alo, ahi, cache: cache1, spare: spare1, isl: isl2 }
 		world2 = { setup, meshes, step: n, hot: hot6, cold: cold4, index, drives, pairs: pairs2, solv: solv2, contacts: contacts2, scratch: scratch2, touch: fresh3, fresh: touch, asks, kept: kept2, past: past2, space: spaces1.set(0, space) ?? [] }
 		if ticket != 0 and !replay {
 			snap = CpuWorld.snapshot(world2)
@@ -434,8 +439,8 @@ CpuWorld :: {
 		# the live slots now. The grid holds bounds of another state.
 		index = { ..reindex({ ..index0, dirty: True }, $hot.flags, $cold.kind), dirty: True }
 		(space0, spaces1) = take_space(spaces0)
-		{ grid, temp, tree, near, slo, shi, alo, ahi, cache: _, spare } = space0
-		space = spaces1.set(0, { grid: { ..grid, ok: False }, temp, tree, near, slo, shi, alo, ahi, cache: $cache, spare }) ?? []
+		{ grid, temp, tree, near, slo, shi, alo, ahi, cache: _, spare, isl } = space0
+		space = spaces1.set(0, { grid: { ..grid, ok: False }, temp, tree, near, slo, shi, alo, ahi, cache: $cache, spare, isl }) ?? []
 		Ok({ setup, meshes, step: s.step, hot: $hot, cold: $cold, index, drives, pairs, solv, contacts, scratch, touch: $touch, fresh, asks, kept, past, space })
 	}
 }
@@ -528,7 +533,7 @@ reindex = |index, flags, kind| {
 ## W12 S2: nightly-2026-12-16, seen in the copy check).
 take_space : List(CpuWorld.Space) -> (CpuWorld.Space, List(CpuWorld.Space))
 take_space = |spaces| {
-	none = { grid: Broad.empty_grid, temp: Broad.empty_grid, tree: Broad.empty_tree, near: { found: [], radix: [], counts: [], stack: [] }, slo: [], shi: [], alo: [], ahi: [], cache: [], spare: [] }
+	none = { grid: Broad.empty_grid, temp: Broad.empty_grid, tree: Broad.empty_tree, near: { found: [], radix: [], counts: [], stack: [] }, slo: [], shi: [], alo: [], ahi: [], cache: [], spare: [], isl: Islands.empty }
 	match spaces.replace(0, none) {
 		Ok({ list, prev }) => (prev, list)
 		Err(_) => (none, [none])
@@ -1566,9 +1571,10 @@ no_cached : CpuWorld.Cached
 no_cached = { key: none_found, ga: 0, gb: 0, id: 0, jn: 0.0, jt: zero }
 
 ## Sequential impulses: the masses of each contact, the warm start, then `passes` passes over
-## the contacts in their order.
-solve : List(CpuWorld.Solv), List(CpuWorld.Contact), Bool -> (List(CpuWorld.Solv), List(CpuWorld.Contact))
-solve = |solv, contacts, lock| {
+## the contacts in `order` (island by island). Two islands share no body with mass, so the
+## order of the islands does not change the bits of an island.
+solve : List(CpuWorld.Solv), List(CpuWorld.Contact), List(U32), Bool -> (List(CpuWorld.Solv), List(CpuWorld.Contact))
+solve = |solv, contacts, order, lock| {
 	var $contacts = contacts
 	var $k = 0.U64
 	while $k < $contacts.len() {
@@ -1580,9 +1586,8 @@ solve = |solv, contacts, lock| {
 	}
 	# The warm start: the impulses of the step before (`warm`), once, in point order.
 	var $solv = solv
-	$k = 0
-	while $k < $contacts.len() {
-		c = $contacts.get($k) ?? no_contact
+	for at in order {
+		c = $contacts.get(at.to_u64()) ?? no_contact
 		if c.jn != 0.0 or c.jt1 != 0.0 or c.jt2 != 0.0 {
 			ia = c.a.to_u64()
 			ib = c.b.to_u64()
@@ -1591,13 +1596,12 @@ solve = |solv, contacts, lock| {
 			$solv = $solv.set(ia, sa1) ?? []
 			$solv = $solv.set(ib, sb1) ?? []
 		}
-		$k = $k + 1
 	}
 	var $pass = 0.U64
 	while $pass < passes {
-		$k = 0
-		while $k < $contacts.len() {
-			c = $contacts.get($k) ?? no_contact
+		for at in order {
+			k = at.to_u64()
+			c = $contacts.get(k) ?? no_contact
 			ia = c.a.to_u64()
 			ib = c.b.to_u64()
 			sa0 = $solv.get(ia) ?? no_solv
@@ -1614,8 +1618,7 @@ solve = |solv, contacts, lock| {
 			(sa3, sb3) = apply(sa2, sb2, c.ra, c.rb, Vec3.scale(c.t2, jt2 - c.jt2), lock)
 			$solv = $solv.set(ia, sa3) ?? []
 			$solv = $solv.set(ib, sb3) ?? []
-			$contacts = $contacts.set($k, { ..c, jn, jt1, jt2 }) ?? []
-			$k = $k + 1
+			$contacts = $contacts.set(k, { ..c, jn, jt1, jt2 }) ?? []
 		}
 		$pass = $pass + 1
 	}
@@ -1826,6 +1829,72 @@ mesh_overlap = |meshes, id, pm, qm, centre, r|
 		}
 	}
 
+## The islands of this step: the awake dynamic bodies joined by the points between two of
+## them, and the points in island order (a point goes to the island of its awake dynamic
+## body).
+islands_of : Islands.Work, List(CpuWorld.Contact), List(U8), List(U32) -> Islands.Work
+islands_of = |isl, contacts, flags, kind| {
+	cap = flags.len()
+	moving = |s| (kind.get(s) ?? 0) == kind_dynamic and !Bodies.is_on(flags.get(s) ?? 0, Bodies.asleep)
+	w0 = Islands.reset(isl, cap)
+	{ parent: parent0, low, order, counts, roots: roots0 } = w0
+	var $parent = parent0
+	for c in contacts {
+		if moving(c.a.to_u64()) and moving(c.b.to_u64()) {
+			$parent = Islands.join($parent, c.a, c.b)
+		}
+	}
+	var $roots = roots0.clear()
+	for c in contacts {
+		body = if (moving(c.a.to_u64())) c.a else c.b
+		(p, r) = Islands.find($parent, body)
+		$parent = p
+		$roots = $roots.append(r)
+	}
+	Islands.sort_points({ parent: $parent, low, order, counts, roots: $roots }, $roots, cap)
+}
+
+## Sleep by island: an island whose bodies have all been slow for `sleep_steps` steps sleeps
+## as one, in this step. A body alone is an island of one.
+sleep_islands : Bodies.Hot, Bodies.Cold, List(U32), Islands.Work -> (Bodies.Hot, Bodies.Cold, Islands.Work)
+sleep_islands = |hot, cold, alive, isl| {
+	{ p, q, v: v0, w: w0, lo, hi, flags: flags0, layer, mask } = hot
+	{ parent: parent0, low: low0, order, counts, roots } = isl
+	var $parent = parent0
+	var $low = low0.clear()
+	var $i = 0.U64
+	while $i < flags0.len() {
+		$low = $low.append(0xFFFFFFFF)
+		$i = $i + 1
+	}
+	for s in alive {
+		i = s.to_u64()
+		if (cold.kind.get(i) ?? 0) == kind_dynamic and !Bodies.is_on(flags0.get(i) ?? 0, Bodies.asleep) {
+			(pr, r) = Islands.find($parent, s)
+			$parent = pr
+			k = r.to_u64()
+			$low = $low.set(k, ($low.get(k) ?? 0).min(cold.still.get(i) ?? 0)) ?? []
+		}
+	}
+	var $v = v0
+	var $w = w0
+	var $flags = flags0
+	for s in alive {
+		i = s.to_u64()
+		f = $flags.get(i) ?? 0
+		if (cold.kind.get(i) ?? 0) == kind_dynamic and !Bodies.is_on(f, Bodies.asleep) {
+			(pr, r) = Islands.find($parent, s)
+			$parent = pr
+			if ($low.get(r.to_u64()) ?? 0) >= sleep_steps {
+				$v = $v.set(i, zero) ?? []
+				$w = $w.set(i, zero) ?? []
+				$flags = $flags.set(i, Bodies.set_bit(f, Bodies.asleep, True)) ?? []
+			}
+		}
+	}
+	({ p, q, v: $v, w: $w, lo, hi, flags: $flags, layer, mask }, cold, { parent: $parent, low: $low, order, counts, roots })
+}
+
 ## The ray o + t l, t from 0 to `most`, meets the box grown by m. An empty box: False.
 ray_box : Mesh.Aabb, F32, V, V, F32 -> Bool
 ray_box = |b, m, o, l, most| {
@@ -1861,8 +1930,8 @@ box_distance = |b, c| {
 	Math.sqrt(dx * dx + dy * dy + dz * dz)
 }
 
-## Positions from velocities; a placed kinematic body goes to its pose; a dynamic body that
-## stays slow falls asleep.
+## Positions from velocities; a placed kinematic body goes to its pose. Sleep comes after it
+## (`sleep_islands`).
 integrate : Bodies.Hot, Bodies.Cold, List(U32), List(Bodies.Drive), List(U64), List(CpuWorld.Cut), F32 -> (Bodies.Hot, Bodies.Cold)
 integrate = |hot, cold, alive, rows, keys, cuts, dt| {
 	{ p: p0, q: q0, v: v0, w: w0, lo, hi, flags: flags0, layer, mask } = hot
@@ -1900,13 +1969,7 @@ integrate = |hot, cold, alive, rows, keys, cuts, dt| {
 			$p_of = $p_of.set(i, p) ?? []
 			$q_of = $q_of.set(i, q) ?? []
 			$still = $still.set(i, still) ?? []
-			if still >= sleep_steps {
-				$v_of = $v_of.set(i, zero) ?? []
-				$w_of = $w_of.set(i, zero) ?? []
-				$flags = $flags.set(i, Bodies.set_bit(f, Bodies.asleep, True)) ?? []
-			} else {
-				$v_of = $v_of.set(i, v) ?? []
-			}
+			$v_of = $v_of.set(i, v) ?? []
 		} else if k == kind_kinematic {
 			$at = seek(keys, $at, i)
 			match goal_of(rows, keys, $at, i) {
@@ -3074,4 +3137,18 @@ expect {
 	(a, b, c, d) = four(got)
 	picked = [a, b, c, d]
 	a == 4 and b == 0 and picked.all(|i| i < 8) and picked.all(|i| picked.keep_if(|j| j == i).len() == 1) and four(got.take_first(3)) == (0, 1, 2, 3)
+}
+
+# Sleep by island (S7): two boxes at rest under a box that a push slides along the top one
+# are in the island of the moving box, so the lowest box stays awake while the top box moves
+# (alone, it would sleep after 60 slow steps: the pair of two resting boxes is not tested);
+# when the push stops, all three sleep in the same step.
+expect {
+	w0 = world_of(conf, [slab, cube(1.0, 0.0, 1.0, 0.0), cube(0.5, 0.0, 2.5, 0.0), cube(0.25, 0.0, 3.25, 0.0)], 30)
+	m = 1.0 / body_of(w0, 3).inv_m
+	push = |b| Wire.put_drive(b, 3, 0, Push({ fx: 0.55 * 9.81 * m, fy: 0.0, fz: 0.0 }))
+	w1 = walking(w0, 75, push)
+	moving = !body_of(w1, 1).asleep and !body_of(w1, 2).asleep and body_of(w1, 3).v.x > 0.05 and body_of(w1, 3).p.y > 2.9
+	w2 = idle(w1, 200)
+	moving and body_of(w2, 1).asleep and body_of(w2, 2).asleep and body_of(w2, 3).asleep
 }

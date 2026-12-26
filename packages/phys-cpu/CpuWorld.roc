@@ -8,8 +8,8 @@
 ## | bodies | one list for each field (`Bodies`); loops go over the live slots in slot order |
 ## | broad phase | a hashed grid of the moving bodies and a tree of the static bodies (`Broad`); the pairs in key order (lower slot, then higher slot) |
 ## | contacts | `Collide`, with a margin: a gap below it is a contact, so a contact at rest stays |
-## | solver | sequential impulses, 8 passes, friction 0.5, no bounce |
-## | sleep | a dynamic body that is slow for 60 steps; a contact with a moving body wakes it |
+## | solver | sequential impulses with a warm start (a contact cache by point id), 6 passes island by island, at most 4 points a pair, friction 0.5, no bounce |
+## | sleep | an island whose bodies are all slow for 60 steps; a contact with a moving body wakes a body |
 ## | drives | `Push`, `Aim`, `Move` and the `Place` of a kinematic body are rows of one step, sorted by slot; `Kick` and other `Place` act when read |
 ## | `Move` | (dx, dz): the speed of a character in m/s; dy: the speed of a jump from the ground |
 ## | `Mesh` | static: a mesh body never moves, whatever its kind |
@@ -475,7 +475,7 @@ kind_character = Bodies.kind_character
 
 ## Solver passes, friction, and the share of a penetration that one step removes.
 passes : U64
-passes = 8
+passes = 6
 
 friction : F32
 friction = 0.5

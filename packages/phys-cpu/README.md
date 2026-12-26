@@ -10,7 +10,7 @@ The CPU world of `phys` (`CpuWorld`) and the backend that runs it on the main th
 | Dimensions | 3D, with spheres, boxes, capsules and static meshes |
 | `Hull` | not supported: the backend refuses it |
 | History | 64 steps |
-| Solver | sequential impulses, 8 passes, friction 0.5, no bounce |
+| Solver | sequential impulses with a warm start, 6 passes island by island, at most 4 points a pair, friction 0.5, no bounce |
 | Mesh bodies | static only |
 
 ## Determinism

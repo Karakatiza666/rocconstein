@@ -645,18 +645,12 @@ instance = |pen, key, look, at| {
 		_ => 0
 	}
 	pen
-		.put(key, at.x.to_bits())
-		.put(key, at.y.to_bits())
-		.put(key, at.z.to_bits())
-		.put(key, look.colour)
-		.put(key, at.qx.to_bits())
-		.put(key, at.qy.to_bits())
-		.put(key, at.qz.to_bits())
-		.put(key, at.qw.to_bits())
-		.put(key, look.sx.to_bits())
-		.put(key, look.sy.to_bits())
-		.put(key, look.sz.to_bits())
-		.put(key, kind)
+		.put2(key, at.x.to_bits(), at.y.to_bits())
+		.put2(key, at.z.to_bits(), look.colour)
+		.put2(key, at.qx.to_bits(), at.qy.to_bits())
+		.put2(key, at.qz.to_bits(), at.qw.to_bits())
+		.put2(key, look.sx.to_bits(), look.sy.to_bits())
+		.put2(key, look.sz.to_bits(), kind)
 }
 
 # The records of the draws after the batches.

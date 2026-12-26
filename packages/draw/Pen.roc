@@ -143,6 +143,14 @@ Pen :: { bytes : List(U8), open : U64, count : U32, limit : U32, batches : List(
 		{ bytes: bytes |> word(w), open, count, limit, batches }
 	}
 
+	## Engine: two words (for the instances of `Solid`).
+	put2 : Pen, Key, U32, U32 -> Pen
+	put2 = |pen, _key, a, b| {
+		{ bytes, open, count, limit, batches } = pen
+		both = a.to_u64() + b.to_u64() * 4294967296
+		{ bytes: both.append_le_bytes_to(bytes, 8) ?? [], open, count, limit, batches }
+	}
+
 	## Engine: open a `WriteBuffer` (in the long form) at byte `offset` of `buffer`. The words
 	## put after it are its data, until `close_write`.
 	open_write : Pen, Key, U64, U64 -> Pen
@@ -162,13 +170,8 @@ Pen :: { bytes : List(U8), open : U64, count : U32, limit : U32, batches : List(
 	append : Pen, Key, List(U8) -> Pen
 	append = |pen, _key, list| {
 		{ bytes, open, count, limit, batches } = pen
-		var $out = bytes
-		var $i = 4.U64
-		while $i < list.len() {
-			$out = $out.append(list.get($i) ?? 0)
-			$i = $i + 1
-		}
-		{ bytes: $out, open, count, limit, batches }
+		rest = list.sublist({ start: 4, len: list.len() })
+		{ bytes: bytes.concat(rest), open, count, limit, batches }
 	}
 
 	## Engine: close the write that `open_write` opened: patch its length and byte count from
@@ -188,12 +191,7 @@ Pen :: { bytes : List(U8), open : U64, count : U32, limit : U32, batches : List(
 		len = data.len()
 		n = 5 + (len + 3) // 4
 		head = if (n <= 65535) bytes |> word(0x0601 + 65536 * n.to_u32_wrap()) else bytes |> word(0x0601) |> word((n + 1).to_u32_wrap())
-		var $out = head |> word(port) |> word(stamp.to_u32_wrap()) |> word(stamp.shr_zf_wrap(32).to_u32_wrap()) |> word(len.to_u32_wrap())
-		var $i = 0.U64
-		while $i < len {
-			$out = $out.append(data.get($i) ?? 0)
-			$i = $i + 1
-		}
+		var $out = (head |> word(port) |> word(stamp.to_u32_wrap()) |> word(stamp.shr_zf_wrap(32).to_u32_wrap()) |> word(len.to_u32_wrap())).concat(data)
 		while $out.len() % 4 != 0 {
 			$out = $out.append(0)
 		}
@@ -218,11 +216,9 @@ Pen :: { bytes : List(U8), open : U64, count : U32, limit : U32, batches : List(
 # Append a little-endian word.
 word : List(U8), U32 -> List(U8)
 word = |b, w|
-	b
-		.append(w.to_u8_wrap())
-		.append(w.shr_zf_wrap(8).to_u8_wrap())
-		.append(w.shr_zf_wrap(16).to_u8_wrap())
-		.append(w.shr_zf_wrap(24).to_u8_wrap())
+	# One bulk append. The fallback must not name `b`: that keeps a second reference to the
+	# list, and each append copies it. `Err` is only for a count over 8.
+	w.to_u64().append_le_bytes_to(b, 4) ?? []
 
 # Write the word at byte `at` in place.
 patch : List(U8), U64, U32 -> List(U8)
@@ -322,6 +318,49 @@ expect {
 }
 
 expect patch([9, 9, 9, 9, 9], 1, 0x01020304) == [9, 4, 3, 2, 1]
+
+# The bulk appends give the bytes of one `append` a byte.
+byte_word : List(U8), U32 -> List(U8)
+byte_word = |b, w| b.append(w.to_u8_wrap()).append(w.shr_zf_wrap(8).to_u8_wrap()).append(w.shr_zf_wrap(16).to_u8_wrap()).append(w.shr_zf_wrap(24).to_u8_wrap())
+
+samples : List(U32)
+samples = [0, 1, 0xFF, 0x0102_0304, 0x8000_0000, 0xFFFF_FFFF]
+
+expect samples.fold([7], word) == samples.fold([7], byte_word)
+
+expect Pen.new(k, 64).put2(k, 0x0102_0304, 0xFFFF_FFFE).put2(k, 0, 0x8000_0000).commands(k) == [0x0102_0304, 0xFFFF_FFFE, 0, 0x8000_0000].fold(byte_word([], 1), byte_word)
+
+# `append` of 0 to 40 bytes, and `post` with each padding.
+upto : U64 -> List(U8)
+upto = |n| {
+	var $out = []
+	var $i = 0.U64
+	while $i < n {
+		$out = $out.append(($i + 1).to_u8_wrap())
+		$i = $i + 1
+	}
+	$out
+}
+
+expect upto(41).fold_with_index(
+	Bool.True,
+	|ok, _, n| {
+		list = upto(n)
+		ok and Pen.new(k, 64).append(k, list).commands(k) == byte_word([], 1).concat(list.drop_first(4))
+	},
+)
+
+expect upto(9).fold_with_index(
+	Bool.True,
+	|ok, _, n| {
+		data = upto(n)
+		var $want = [1, 0x0601 + 65536 * (5 + (n.to_u32_wrap() + 3) // 4), 7, 2, 1, n.to_u32_wrap()].fold([], byte_word).concat(data)
+		while $want.len() % 4 != 0 {
+			$want = $want.append(0)
+		}
+		ok and Pen.new(k, 64).post(7, 0x1_0000_0002, data).commands(k) == $want
+	},
+)
 
 # The words of core's `Encoder.post`: header, port, stamp, byte count, the bytes, padded.
 expect words(Pen.new(k, 64).post(7, 0x1_0000_0002, [1, 2, 3, 4, 5]).commands(k)) == [1, 0x0007_0601, 7, 2, 1, 5, 0x04030201, 5]

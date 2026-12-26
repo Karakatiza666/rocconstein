@@ -3,6 +3,7 @@ app [Model, main] {
 	cpu: "../../packages/phys-cpu/main.roc",
 	draw: "../../packages/draw/main.roc",
 	game: "../../packages/game/main.roc",
+	hunt: "../../examples/prophunt/hunt/main.roc",
 	math: "../../packages/math/main.roc",
 	pf: platform "platform/main.roc",
 	phys: "../../packages/phys/main.roc",
@@ -20,6 +21,7 @@ import draw.Pen
 import game.Link
 import game.Loop
 import game.Mirror
+import hunt.Hunt
 import math.Math
 import phys.Phys
 import phys.Sim
@@ -44,19 +46,20 @@ import worker.Service
 # | 9 | physi | phys1 with columns of 4 boxes in place of the balls: resting stacks, so the CPU world has islands, contact pairs that go on from step to step and a warm start |
 # | 10 | pile | the examples/pile form (2D): a gameplay world where a ball drops every 15 steps (at most 40, then the oldest drops again), with a kick each 90 steps, and a cosmetic world of 12 chips that mirrors of the balls push. A turn is 100 frames of 1 step: the warm-up (600 steps) drops the 40 balls, and in the counted turns (800 steps) the oldest ball drops again each 15 steps onto a pile that the kicks stir, as in the late turns of the browser check. It does not use the entity count |
 # | 11 | pilerm | pile, but the oldest ball is removed and a new one added in place of the drop again: each drop after the first 40 is a `Sim.remove` in the gameplay world and in the cosmetic world (its mirror) |
+# | 13 | fxcpu | the effects world of examples/prophunt with no WebGPU (the `nogpu` run of its browser check): a cosmetic `Inline` world of 96 bodies (40 debris, 12 decorations, the room) with mirrors of the props of a gameplay world (the arena of `Hunt`). The hunter walks and shoots; each hit puts 8 debris at the hit and kicks them, so the debris pile up at the props. A turn is 150 frames of 1 step. The warm-up (900 steps) has no shot, as the warm-up of the browser check; in the counted turns (1,200 steps, the turns of the browser check) the debris make piles with more solver points than any step before: up to about 400, more than 4 a slot (perf-010: the `nogpu` run failed in some runs with a turn of 3 allocations, the cache of solver points grew). It does not use the entity count |
 # | 12 | physf | physi with no game around it, on a backend that runs `phys-worker`'s `Service` with each step in parts on one lane (`Service.here`: `begin`, the parts, `resume`, as a host with a pool runs them), with bounds that fork both phases: the parts are written into the answers of the step before |
 #
 # The rocks of a wave live 6 to 18 steps, so each turn kills and spawns entities: `sweep`,
 # `spawn` into free slots and the `free` list run in the counted turns.
 
-Model : { rocks : Rocks, phys : Physics, pile : Pile, forked : List(Forked) }
+Model : { rocks : Rocks, phys : Physics, pile : Pile, forked : List(Forked), fxcpu : FxCpu }
 
 main : App(Model)
-main = App.{ cases: 13, init, turn }
+main = App.{ cases: 14, init, turn }
 
 # The fixed steps of each case in one turn.
 steps_of : U64 -> U64
-steps_of = |case| [1, 4, 5, 8, 1, 5, 1, 1, 8, 1, 1, 1, 1].get(case) ?? 1
+steps_of = |case| [1, 4, 5, 8, 1, 5, 1, 1, 8, 1, 1, 1, 1, 1].get(case) ?? 1
 
 init : U64, U64 -> Model
 init = |case, n| {
@@ -65,21 +68,24 @@ init = |case, n| {
 	phys: phys_start(if (case >= 4 and case < 10) n * 2 // 5 else 1, if (case == 6) 4 else 0, if (case == 7) 4 else 0, case == 9),
 	pile: pile_start(case == 11, n),
 	forked: [forked_start(if (case == 12) n * 2 // 5 else 4)],
+	fxcpu: fxcpu_start(n),
 }
 
 # One call of the case's turn, with the other part passed on as it is.
 turn : Model, U64 -> Model
 turn = |m, case| {
-	{ rocks, phys, pile, forked } = m
+	{ rocks, phys, pile, forked, fxcpu } = m
 	k = steps_of(case)
 	if case < 4 {
-		{ rocks: rocks_turn(rocks, k), phys, pile, forked }
+		{ rocks: rocks_turn(rocks, k), phys, pile, forked, fxcpu }
 	} else if case < 10 {
-		{ rocks, phys: phys_turn(phys, k), pile, forked }
+		{ rocks, phys: phys_turn(phys, k), pile, forked, fxcpu }
 	} else if case == 10 or case == 11 {
-		{ rocks, phys, pile: pile_turn(pile, pile_frames), forked }
+		{ rocks, phys, pile: pile_turn(pile, pile_frames), forked, fxcpu }
+	} else if case == 12 {
+		{ rocks, phys, pile, forked: forked_turn(forked), fxcpu }
 	} else {
-		{ rocks, phys, pile, forked: forked_turn(forked) }
+		{ rocks, phys, pile, forked, fxcpu: fxcpu_turn(fxcpu, fx_frames) }
 	}
 }
 
@@ -682,4 +688,206 @@ Here :: { service : Service, lane : CpuWorld.Lane, got : List(U8), arrivals : Li
 		acc2 = arrivals.fold(acc, |a, arrival| f(a, arrival, src))
 		({ service, lane, got: got.take_first(1), arrivals: arrivals.clear() }, acc2)
 	}
+}
+
+# ------------------------------------------------------------ fxcpu (examples/prophunt, nogpu)
+
+# Case 13 (fxcpu): the effects world of examples/prophunt on the CPU of the main thread, with
+# the configs, bodies, mirror rule and bursts of examples/prophunt/app.roc. The gameplay world
+# is the arena of `Hunt` in an `Inline` world, as world a of the local mode (there in a Worker).
+
+hunt_base : Phys.Config
+hunt_base = { ..Phys.config(32), dims: D2, keep: 32, hash_every: 1, events_cap: 64, asks_cap: 8, latency: Fixed(2), out: { poses: All, velocities: True } }
+
+hunt_fx_config : Phys.Config
+hunt_fx_config = { ..Phys.config(96), dims: D2, class: Cosmetic, latency: Fixed(2), events_cap: 64, asks_cap: 4 }
+
+debris_count : U64
+debris_count = 40
+
+decor_count : U64
+decor_count = 12
+
+burst_size : U64
+burst_size = 8
+
+debris_spec : Phys.Spec
+debris_spec = { kind: Dynamic, shape: Box({ hx: 0.1, hy: 0.1, hz: 0.1 }), material: 0, layer: 2, mask: 3, report: True, bullet: False, at: { ..Phys.identity, x: 0.0, y: -30.0 } }
+
+decor_spec : Phys.Spec
+decor_spec = { ..debris_spec, shape: Box({ hx: 0.15, hy: 0.15, hz: 0.15 }), report: False }
+
+hunt_wall : F32, F32, F32, F32 -> Phys.Spec
+hunt_wall = |hx, hy, x, y| { kind: Static, shape: Box({ hx, hy, hz: 1.0 }), material: 0, layer: 1, mask: 3, report: False, bullet: False, at: { ..Phys.identity, x, y } }
+
+hunt_mirror_rule : Mirror.Rule
+hunt_mirror_rule = {
+	layer: 1,
+	mask: 3,
+	report: False,
+	take: |body, shape|
+		body.slot() >= 3 and match shape {
+			Capsule(_) => False
+			_ => True
+		},
+}
+
+hunt_none : Phys.Body
+hunt_none = Phys.Body.make(0, 0xFFFFFFFF)
+
+HuntW : { a : Sim(Inline), fx : Sim(Inline), mirror : Mirror, roles : Hunt.Roles, score : Hunt.Score, filled : Bool, debris : U64, bits : Store(Chip), bursts : U64 }
+
+FxCpu : { loop : Loop.State(HuntW, Bool), now : U64 }
+
+bits_lens : Game.Lens(HuntW, Store(Chip))
+bits_lens = { get: |w| w.bits, over: |w, f| { ..w, bits: f(w.bits) } }
+
+# The pad of the hunter in step `tick`: none in the warm-up (900 steps), then the key script
+# of the browser check at 60 steps a second, in a loop: walk right and fire (54 steps), aim up
+# and fire (30), jump, walk left (42), fire (36), walk left and aim down and fire (30), jump,
+# walk right (24). `face` keeps the side of the last walk, as `key_pad` does.
+hunter_pad : U64 -> Hunt.Pad
+hunter_pad = |tick| {
+	if tick <= 900 {
+		return Hunt.idle
+	}
+	k = (tick - 901) % 218
+	if k < 54 {
+		{ ..Hunt.idle, move: 1, face: 1, fire: True }
+	} else if k < 84 {
+		{ ..Hunt.idle, aim: 1, face: 1, fire: True }
+	} else if k == 84 {
+		{ ..Hunt.idle, face: 1, jump: True }
+	} else if k < 127 {
+		{ ..Hunt.idle, move: -1, face: -1 }
+	} else if k < 163 {
+		{ ..Hunt.idle, face: -1, fire: True }
+	} else if k < 193 {
+		{ ..Hunt.idle, move: -1, aim: -1, face: -1, fire: True }
+	} else if k == 193 {
+		{ ..Hunt.idle, face: -1, jump: True }
+	} else {
+		{ ..Hunt.idle, move: 1, face: 1 }
+	}
+}
+
+hunt_react : HuntW, Game.Ctx(Bool) -> HuntW
+hunt_react = |w, c| {
+	{ a, fx, mirror, roles, score, filled, debris, bits, bursts } = w
+	(a1, score1) = Hunt.play(a, roles, score, hunter_pad(c.tick), Hunt.bot(a.now(), a, roles))
+	{ a: a1, fx, mirror, roles, score: score1, filled, debris, bits: Link.follow(bits, fx), bursts }
+}
+
+hunt_physics : Loop.Physics(HuntW, Bool, {})
+hunt_physics = {
+	turn: |w, kind, mail| {
+		{ a, fx, mirror, roles, score, filled, debris, bits, bursts } = w
+		{ a: Link.turn(a, kind, mail), fx: Link.turn(fx, kind, mail), mirror, roles, score, filled, debris, bits, bursts }
+	},
+	ready: |w| {
+		{ a, fx, mirror, roles, score, filled, debris, bits, bursts } = w
+		(a1, go) = Link.ready(a)
+		({ a: a1, fx, mirror, roles, score, filled, debris, bits, bursts }, go)
+	},
+	gate: |w, events| {
+		{ a, fx, mirror, roles, score, filled, debris, bits, bursts } = w
+		(a1, found, _) = Link.gate(a, events)
+		({ a: a1, fx, mirror, roles, score, filled, debris, bits, bursts }, found)
+	},
+	# As the `seal` of examples/prophunt: the room once, the mirrors, a burst after a hit, the
+	# seal of the gameplay world, then the step of the effects world.
+	seal: |w, pen, mail, events| {
+		{ a, fx, mirror, roles, score, filled, debris, bits, bursts } = w
+		fx1 = if (filled) fx else hunt_fill(fx)
+		(mirror1, fx2) = mirror.update(a, fx1, hunt_mirror_rule)
+		hit = score.burst
+		fx3 = hunt_burst(fx2, score, debris, 0)
+		(a1, pen1) = Link.seal(a, pen, mail)
+		(fx4, pen2, found) = Link.fx(fx3, pen1, mail, events)
+		debris1 = if (hit) (debris + burst_size) % debris_count else debris
+		({ a: a1, fx: fx4, mirror: mirror1, roles, score, filled: True, debris: debris1, bits, bursts: if (hit) bursts + 1 else bursts }, pen2, found)
+	},
+	react_contacts: |w, _, _| w,
+	react_fx: |w, _, _| w,
+	held: |w| w.a.held(),
+}
+
+hunt_fill : Sim(Inline) -> Sim(Inline)
+hunt_fill = |s| {
+	var $s = s
+	var $i = 0.U64
+	while $i < debris_count {
+		(s1, _) = $s.add({ ..debris_spec, at: { ..Phys.identity, x: $i.to_f32() * 0.3 - 6.0, y: -30.0 } })
+		$s = s1
+		$i = $i + 1
+	}
+	$i = 0
+	while $i < decor_count {
+		(s1, _) = $s.add({ ..decor_spec, at: { ..Phys.identity, x: $i.to_f32() * 1.9 - 10.5, y: 0.15 + ($i % 3).to_f32() * 0.3 } })
+		$s = s1
+		$i = $i + 1
+	}
+	(s3, _) = $s.add(hunt_wall(13.0, 1.0, 0.0, -1.0))
+	(s4, _) = s3.add(hunt_wall(1.0, 9.0, -13.0, 8.0))
+	(s5, _) = s4.add(hunt_wall(1.0, 9.0, 13.0, 8.0))
+	s5
+}
+
+hunt_burst : Sim(Inline), Hunt.Score, U64, U64 -> Sim(Inline)
+hunt_burst = |s, score, next, k|
+	if k < burst_size {
+		body = if (score.burst) Phys.Body.make(((next + k) % debris_count).to_u32_wrap(), 0) else hunt_none
+		x = score.hit_x + 0.1 * k.to_f32() - 0.35
+		y = score.hit_y + 0.15
+		s1 = s.drive(body, Place({ ..Phys.identity, x, y })).drive(body, Kick({ ix: (k.to_f32() - 3.5) * 0.03, iy: 0.25, iz: 0.0 }))
+		hunt_burst(s1, score, next, k + 1)
+	} else {
+		s
+	}
+
+hunt_spec : Game.Spec(HuntW, Bool)
+hunt_spec = {
+	step_ns: 16666667,
+	max_steps: 4,
+	stores: [Game.store("bits", bits_lens)],
+	systems: [],
+	huds: [Game.hud("bursts", |w| w.bursts)],
+	react: hunt_react,
+	merge: |a, b| a or b,
+}
+
+fxcpu_start : U64 -> FxCpu
+fxcpu_start = |_n| {
+	(a, roles) = Hunt.arena(start_of(hunt_base, Inline.new([])))
+	fx = start_of(hunt_fx_config, Inline.new([]))
+	var $bits = Store.with_capacity(debris_count + decor_count)
+	var $i = 0.U64
+	while $i < debris_count + decor_count {
+		(b1, _) = $bits.spawn({ at: Phys.Body.make($i.to_u32_wrap(), 0), x: -100, y: -100 })
+		$bits = b1
+		$i = $i + 1
+	}
+	user = { a, fx, mirror: Mirror.new(64), roles, score: Hunt.start_score, filled: False, debris: 0, bits: $bits, bursts: 0 }
+	{ loop: Loop.start(hunt_spec, user, Draw.new(65536 + Draw.instance_bytes([64])).ready(scene)), now: start_ns }
+}
+
+# The frames of one turn of the fxcpu case: 900 steps of warm-up, 1,200 counted steps (the
+# turns of the browser check).
+fx_frames : U64
+fx_frames = 150
+
+fxcpu_turn : FxCpu, U64 -> FxCpu
+fxcpu_turn = |p, frames| {
+	var $p = p
+	var $f = 0.U64
+	while $f < frames {
+		{ loop, now } = $p
+		now2 = now + hunt_spec.step_ns
+		s = Loop.advance(hunt_spec, hunt_physics, loop, { now_ns: now2, turn: Vsync, mail: {}, first: False, later: False, size })
+		{ game, draw, contacts, effects, held } = s
+		d = draw.batch(game.user.bits, Game.alpha(game), 64).finish()
+		$p = { loop: { game, draw: d, contacts, effects, held }, now: now2 }
+		$f = $f + 1
+	}
+	$p
 }

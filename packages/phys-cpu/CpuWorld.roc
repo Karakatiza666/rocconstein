@@ -589,9 +589,12 @@ kind_character = Bodies.kind_character
 
 ## The room of the lists of pairs and points a step: this many for each slot of the world, so
 ## that a pile that grows after the start does not grow those lists in a later step (a turn of
-## the browser checks makes at most 2 allocations).
+## the browser checks makes at most 2 allocations). A box that rests on one box and touches one
+## at each side has 2 pairs of 4 points of its own. With 4, the debris of the effects world of
+## examples/prophunt (96 slots) made a step of about 400 points and the cache of points grew in
+## a counted turn (perf-010; the copy check case fxcpu).
 points_room : U64
-points_room = 4
+points_room = 8
 
 ## The list with room for n items (an allocation only when it has less).
 with_room : List(a), U64 -> List(a)

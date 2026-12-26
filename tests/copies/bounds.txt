@@ -16,3 +16,4 @@ physi 0 0 0
 pile 0 0 0
 pilerm 0 0 0
 physf 0 0 0
+fxcpu 0 0 0

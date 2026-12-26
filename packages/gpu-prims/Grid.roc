@@ -9,7 +9,9 @@ import "grid_scatter.wgsl" as scatter_source : Str
 import "grid_cell_sort.wgsl" as cell_sort_source : Str
 
 ## A uniform grid from one cell key per slot (GPGPU design 4 and 5): count, scan, scatter, then
-## a sort inside each cell. After a step, the slots of cell c are
+## a sort inside each cell. The scatter takes each count down again, so a build leaves every
+## count at 0, and the next build needs no clear pass. The counts stream is for the grid only:
+## it must be 0 when the first build runs (a new stream is), and nothing else may write it. After a step, the slots of cell c are
 ## `sorted[starts[c]]` to `sorted[starts[c + 1] - 1]`, in slot order, and `starts[cells]` is the
 ## number of slots in the grid. A slot at or above `n`, or with a key at or above `cells` (a
 ## dead slot: use 0xFFFF_FFFF), is in no cell. Words of `sorted` past `starts[cells]` are stale.
@@ -31,13 +33,14 @@ Grid :: [].{
 		}
 
 	## The kernels of the passes: five of the grid, then `Scan.kernels`. Put them at index
-	## `kernel` of the graph.
+	## `kernel` of the graph. The passes use no clear and no cursor kernel (0 and 2); they keep
+	## their places, so that the numbers of the other kernels do not move.
 	kernels : List(Rg.Kernel)
 	kernels = [
 		kernel_of(clear_source, 64, [(Read, 0), (ReadWrite, 4)], clear_twin),
 		kernel_of(count_source, 64, [(Read, 0), (Read, 4), (ReadWrite, 4)], count_twin),
 		kernel_of(cursor_source, 64, [(Read, 0), (Read, 4), (ReadWrite, 4)], cursor_twin),
-		kernel_of(scatter_source, 64, [(Read, 0), (Read, 4), (ReadWrite, 4), (ReadWrite, 4)], scatter_twin),
+		kernel_of(scatter_source, 64, [(Read, 0), (Read, 4), (Read, 4), (ReadWrite, 4), (ReadWrite, 4)], scatter_twin),
 		kernel_of(cell_sort_source, 64, [(Read, 0), (Read, 4), (ReadWrite, 4)], cell_sort_twin),
 	].concat(Scan.kernels)
 
@@ -46,14 +49,10 @@ Grid :: [].{
 	passes : { kernel : U32, params : U32, cells : U32, keys : Rg.Role, counts : Rg.Role, starts : Rg.Role, sorted : Rg.Role, scratch : List(Rg.Role) } -> List(Rg.Pass)
 	passes = |g| {
 		p = Params(g.params)
-		[
-			{ kernel: g.kernel, binds: [p, g.counts], items: Count(g.cells), repeat: 1 },
-			{ kernel: g.kernel + 1, binds: [p, g.keys, g.counts], items: Slots, repeat: 1 },
-		]
+		[{ kernel: g.kernel + 1, binds: [p, g.keys, g.counts], items: Slots, repeat: 1 }]
 			.concat(Scan.passes_on({ at: g.kernel + 5, input: g.counts, len: g.cells + 1, scratch: g.scratch, out: g.starts }))
 			.concat([
-				{ kernel: g.kernel + 2, binds: [p, g.starts, g.counts], items: Count(g.cells), repeat: 1 },
-				{ kernel: g.kernel + 3, binds: [p, g.keys, g.counts, g.sorted], items: Slots, repeat: 1 },
+				{ kernel: g.kernel + 3, binds: [p, g.keys, g.starts, g.counts, g.sorted], items: Slots, repeat: 1 },
 				{ kernel: g.kernel + 4, binds: [p, g.starts, g.sorted], items: Count(g.cells), repeat: 1 },
 			])
 	}
@@ -138,21 +137,23 @@ scatter_twin : Rg.Twin
 scatter_twin = |_, windows| {
 	params = win(windows, 0)
 	keys = win(windows, 1)
+	starts = win(windows, 2)
 	cells = word(params, 1)
 	n = used(params, keys)
-	var $cursor = win(windows, 2)
-	var $sorted = win(windows, 3)
+	var $counts = win(windows, 3)
+	var $sorted = win(windows, 4)
 	var $i = 0.U64
 	while $i < n {
 		key = word(keys, $i)
 		if key < cells {
-			at = word($cursor, key.to_u64())
-			$cursor = put($cursor, key.to_u64(), at + 1)
+			left = word($counts, key.to_u64())
+			at = word(starts, key.to_u64() + 1) - left
+			$counts = put($counts, key.to_u64(), left - 1)
 			$sorted = put($sorted, at.to_u64(), $i.to_u32_wrap())
 		}
 		$i = $i + 1
 	}
-	[params, keys, $cursor, $sorted]
+	[params, keys, starts, $counts, $sorted]
 }
 
 cell_sort_twin : Rg.Twin
@@ -257,7 +258,7 @@ expect {
 # Dead slots and keys past the last cell are in no cell. The key at `cells` is not counted.
 expect {
 	r = build(6, 2, 5, [0xFFFF_FFFF, 1, 0, 1, 2, 0])
-	starts_of(r, 2) == [0, 1, 3] and sorted_of(r, 3) == [2, 1, 3] and words_at(r, 1, 3) == [1, 3, 0]
+	starts_of(r, 2) == [0, 1, 3] and sorted_of(r, 3) == [2, 1, 3] and words_at(r, 1, 3) == [0, 0, 0]
 }
 
 # All in one cell, a run longer than a short sort, and more cells than slots.
@@ -265,6 +266,12 @@ expect {
 	r = build(40, 90, 40, List.repeat(77, 40))
 	starts = starts_of(r, 90)
 	starts.take_first(78) == List.repeat(0, 78) and starts.drop_first(78) == List.repeat(40, 13) and sorted_of(r, 40) == upto(40) and r.cpu.faults() == []
+}
+
+# A build leaves every count at 0: the next one needs no clear.
+expect {
+	r = build(6, 4, 6, [3, 1, 3, 0, 1, 3])
+	starts_of(r, 4) == [0, 1, 3, 3, 6] and sorted_of(r, 6) == [3, 1, 4, 0, 2, 5] and words_at(r, 1, 5) == [0, 0, 0, 0, 0]
 }
 
 # A second build over new keys leaves no count of the first one, past the first workgroup of
@@ -279,11 +286,11 @@ expect {
 	starts.take_first(2) == [0, 2] and starts.drop_first(90) == [2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3] and sorted_of(again, 3) == [0, 2, 1]
 }
 
-# The clear, the cursor and the cell sort run once per cell, the count and the scatter once per
-# slot (the twins do not see the dispatch size).
+# The cell sort runs once per cell, the count and the scatter once per slot (the twins do not
+# see the dispatch size). Four passes and no more, with a short scan.
 expect {
 	passes = Grid.passes({ kernel: 0, params: 0, cells: 30, keys: Fixed(0), counts: Fixed(1), starts: Fixed(2), sorted: Fixed(3), scratch: [] })
-	passes.map(|p| p.items) == [Count(30), Slots, Count(1), Count(30), Slots, Count(30)]
+	passes.map(|p| p.items) == [Slots, Count(1), Slots, Count(30)]
 }
 
 # The graph passes the checks of a WebGPU device with the default limits.

@@ -1,5 +1,6 @@
-// Counts, per block of 256 items, the items of each 4-bit digit. One workgroup per block, one
-// invocation per digit. table[digit * blocks + block], with blocks = ceil(n / 256).
+// Counts, per block of 256 items, the items of each 8-bit digit. One workgroup per block: each
+// invocation adds its item to a count in workgroup memory, then writes the count of its own
+// digit. table[digit * blocks + block], with blocks = ceil(n / 256).
 struct Params { n : u32, shift : u32 }
 struct Pair { key : u32, value : u32 }
 
@@ -7,18 +8,19 @@ struct Pair { key : u32, value : u32 }
 @group(0) @binding(1) var<storage, read> in_pairs : array<Pair>;
 @group(0) @binding(2) var<storage, read_write> table : array<u32>;
 
-@compute @workgroup_size(16)
-fn main(@builtin(local_invocation_index) digit : u32, @builtin(workgroup_id) group : vec3<u32>) {
+var<workgroup> counts : array<atomic<u32>, 256>;
+
+@compute @workgroup_size(256)
+fn main(@builtin(local_invocation_index) lane : u32, @builtin(workgroup_id) group : vec3<u32>) {
 	let blocks = (params.n + 255u) / 256u;
 	if (group.x >= blocks) {
 		return;
 	}
-	let first = group.x * 256u;
-	var count = 0u;
-	for (var i = first; i < min(first + 256u, params.n); i++) {
-		if (((in_pairs[i].key >> params.shift) & 15u) == digit) {
-			count += 1u;
-		}
+	// Workgroup memory starts at zero in each workgroup.
+	let i = group.x * 256u + lane;
+	if (i < params.n) {
+		atomicAdd(&counts[(in_pairs[i].key >> params.shift) & 255u], 1u);
 	}
-	table[digit * blocks + group.x] = count;
+	workgroupBarrier();
+	table[lane * blocks + group.x] = atomicLoad(&counts[lane]);
 }

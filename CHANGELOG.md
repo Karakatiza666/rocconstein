@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `gpu-prims`: fewer compute passes, with the same results. The radix sort takes 8 bits a digit
+  (at most 4 digits, not 8). `Lbvh` builds with 33 dispatches, not 45, at 20,000 boxes. A grid
+  build has 2 passes fewer (no clear, no cursor). `Sort.table_words` is 16 times as large, and a
+  grid counts stream is now 0 after a build.
+
 ## 0.1.0 (2026-12-26)
 
 The first release of rocconstein: a game engine for Roc as a set of pure packages. It needs the

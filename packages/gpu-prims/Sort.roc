@@ -14,8 +14,8 @@ import "sort_radix_scatter.wgsl" as scatter_source : Str
 ## as the value, the sort is stable. One pass and one params window per stage,
 ## log m (log m + 1) / 2 stages for m the power of two at or above the capacity.
 ##
-## `radix_passes`: stable by key, 4 bits per digit, one params window per digit: a count, the
-## passes of `Scan` and a scatter. It needs two more streams of `table_words` words (the table
+## `radix_passes`: stable by key, 8 bits per digit (at most 4 digits for a 32-bit key), one
+## params window per digit: a count, the passes of `Scan` and a scatter. It needs two more streams of `table_words` words (the table
 ## and the offsets) and one scratch stream per word count of `Scan.levels(table_words)`, none
 ## doubled (`Grid.stride` gives their strides).
 Sort :: [].{
@@ -52,18 +52,18 @@ Sort :: [].{
 	## The kernels of `radix_passes`: the count, the scatter, then `Scan.kernels`.
 	radix_kernels : List(Rg.Kernel)
 	radix_kernels = [
-		kernel_of(count_source, 16, [(Read, 0), (Read, 8), (ReadWrite, 4)], count_twin),
+		kernel_of(count_source, 256, [(Read, 0), (Read, 8), (ReadWrite, 4)], count_twin),
 		kernel_of(scatter_source, 256, [(Read, 0), (Read, 8), (Read, 4), (ReadWrite, 8)], scatter_twin),
 	].concat(Scan.kernels)
 
 	## The digits of keys that are below `2^bits`: also the params windows that `radix_passes`
-	## takes. At least 1, at most 8.
+	## takes. At least 1, at most 4.
 	radix_digits : U32 -> U32
-	radix_digits = |bits| if (bits == 0) 1 else if (bits >= 32) 8 else (bits + 3) // 4
+	radix_digits = |bits| if (bits == 0) 1 else if (bits >= 32) 4 else (bits + 7) // 8
 
 	## The words of the digit table of a capacity.
 	table_words : U32 -> U32
-	table_words = |capacity| 16 * ((capacity + 255) // 256)
+	table_words = |capacity| 256 * ((capacity + 255) // 256)
 
 	## `kernel`: the index of `radix_kernels` in the graph. `params`: the first of `radix_digits`
 	## windows. `stream`: the pairs.
@@ -90,7 +90,7 @@ Sort :: [].{
 		var $pen = pen
 		var $d = 0.U32
 		while $d < Sort.radix_digits(bits) {
-			$pen = store.params($pen, first + $d, 8).u32(n).u32(4 * $d)
+			$pen = store.params($pen, first + $d, 8).u32(n).u32(8 * $d)
 			$d = $d + 1
 		}
 		$pen
@@ -162,7 +162,7 @@ bitonic_twin = |_, windows| {
 }
 
 digit_of : U32, U32 -> U32
-digit_of = |key, shift| key.shr_zf_wrap(shift.to_u8_wrap()).bitwise_and(15)
+digit_of = |key, shift| key.shr_zf_wrap(shift.to_u8_wrap()).bitwise_and(255)
 
 # `list` with `v` at `i`; past the end it is left out. `list.set(i, v) ?? list` would keep a
 # second reference to the list, so that every write copied the whole list.
@@ -184,7 +184,7 @@ count_twin = |_, windows| {
 	var $table = win(windows, 2)
 	var $b = 0.U64
 	while $b < blocks {
-		var $counts = List.repeat(0.U32, 16)
+		var $counts = List.repeat(0.U32, 256)
 		var $i = 256 * $b
 		while $i < n.min(256 * $b + 256) {
 			d = digit_of(word(src, 2 * $i), shift).to_u64()
@@ -211,11 +211,11 @@ scatter_twin = |_, windows| {
 	shift = word(params, 1)
 	blocks = (n + 255) // 256
 	var $out = win(windows, 3)
-	var $next = List.repeat(0.U32, 16)
+	var $next = List.repeat(0.U32, 256)
 	var $i = 0.U64
 	while $i < n {
 		if $i % 256 == 0 {
-			$next = List.repeat(0.U32, 16)
+			$next = List.repeat(0.U32, 256)
 		}
 		d = digit_of(word(src, 2 * $i), shift).to_u64()
 		rank = $next.get(d) ?? 0
@@ -316,9 +316,9 @@ both = |capacity, pairs, bits| {
 
 expect Sort.bitonic_stages(1) == 0 and Sort.bitonic_stages(2) == 1 and Sort.bitonic_stages(5) == 6 and Sort.bitonic_stages(8) == 6 and masks(8) == [1, 3, 1, 7, 2, 1]
 
-expect Sort.radix_digits(0) == 1 and Sort.radix_digits(4) == 1 and Sort.radix_digits(5) == 2 and Sort.radix_digits(32) == 8 and Sort.radix_digits(99) == 8
+expect Sort.radix_digits(0) == 1 and Sort.radix_digits(8) == 1 and Sort.radix_digits(9) == 2 and Sort.radix_digits(30) == 4 and Sort.radix_digits(32) == 4 and Sort.radix_digits(99) == 4
 
-expect Sort.table_words(1) == 16 and Sort.table_words(256) == 16 and Sort.table_words(257) == 32
+expect Sort.table_words(1) == 256 and Sort.table_words(256) == 256 and Sort.table_words(257) == 512
 
 # Empty.
 expect {
@@ -354,14 +354,17 @@ expect {
 	pairs_of(sorted(5, 3, pairs, 0), 3) == want and pairs_of(sorted(5, 3, pairs, 8), 3) == want
 }
 
+# Digits of 8 bits: keys that differ only above bit 7, and keys with every digit in use.
+expect both(9, [(0x300, 0), (0x100, 1), (0x200, 2), (0x100, 3), (0, 4)], 10) and both(300, sample(300, 0x0101_0101), 32)
+
 # Three blocks of the radix table.
 expect both(600, sample(600, 3), 8)
 
-# Five blocks: a table of 80 words, so the scan takes a level of scratch.
+# Five blocks: a table of 1280 words.
 expect {
 	pairs = sample(1030, 3)
 	run = sorted(1100, 1030, pairs, 8)
-	Scan.levels(Sort.table_words(1100)) == [2] and pairs_of(run, 1030) == stable(pairs) and run.cpu.faults() == []
+	Scan.levels(Sort.table_words(1100)) == [20] and pairs_of(run, 1030) == stable(pairs) and run.cpu.faults() == []
 }
 
 # The key is compared before the value.
@@ -374,5 +377,5 @@ expect {
 expect {
 	bitonic = sort_of(1000, 0)
 	radix = sort_of(5000, 32)
-	Sort.bitonic_stages(1000) == 55 and radix.graph.passes.len() == 40 and Rg.check(bitonic.spec, bitonic.graph, Rg.default_limits) == Ok({}) and Rg.check(radix.spec, radix.graph, Rg.default_limits) == Ok({})
+	Sort.bitonic_stages(1000) == 55 and radix.graph.passes.len() == 28 and Rg.check(bitonic.spec, bitonic.graph, Rg.default_limits) == Ok({}) and Rg.check(radix.spec, radix.graph, Rg.default_limits) == Ok({})
 }

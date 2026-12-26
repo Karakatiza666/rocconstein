@@ -19,7 +19,7 @@ import "lbvh_overlap.wgsl" as overlap_source : Str
 ## | --- | --- | --- |
 ## | bounds | `bounds_clear`, `bounds` | the bounds of the box centres: a fold of 256 per workgroup, then atomic min and max of order keys |
 ## | codes | `morton` | the 30-bit Morton code of each centre, with the slot, into the sort stream |
-## | sort | `Sort` radix | stable by code (8 digits), so equal codes keep the slot order |
+## | sort | `Sort` radix | stable by code (4 digits), so equal codes keep the slot order |
 ## | build | `build` | one invocation per item: the leaf, and for internal node i its range, split and children; parent links (one writer each) and ropes |
 ## | boxes | `refit` | each leaf walks up; an atomic flag per node lets the second arrival write the union |
 ## | queries | `ray`, `overlap` | a walk by `left` and rope links: no stack, no allocation, at most 2 n steps |
@@ -882,5 +882,5 @@ expect {
 expect {
 	big = spec_of(262144, 8)
 	graph = build_graph(262144)
-	Rg.check(big, graph, Rg.default_limits) == Ok({}) and graph.passes.len() == 3 + 8 * 7 + 2 + 2 and Rg.check(spec_of(1, 1), build_graph(1), Rg.default_limits) == Ok({})
+	Rg.check(big, graph, Rg.default_limits) == Ok({}) and graph.passes.len() == 3 + 4 * 7 + 2 + 2 and Rg.check(spec_of(1, 1), build_graph(1), Rg.default_limits) == Ok({})
 }

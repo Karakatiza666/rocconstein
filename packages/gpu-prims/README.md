@@ -9,7 +9,9 @@ Reduce, exclusive sum, compaction, uniform grid, sorts and a linear BVH (`Lbvh`)
 | Block size | 64 words |
 | Sums | wrap at 32 bits |
 | Grid cells | a slot with a key at or above `cells` is in no cell; one long cell is sorted by one invocation |
-| Radix sort | stable; bitonic sort orders by key, then value |
+| Radix sort | stable, 8 bits a digit; the digit table has one word per slot, rounded up to 256 |
+| Bitonic sort | orders by key, then value |
+| Grid counts | a build leaves them 0; the stream is for the grid only and starts at 0 |
 | `Lbvh` inputs | `n`, `rays` and `queries` are not above the capacity; boxes with NaN are not ordered; ray direction components are at most 1e30 in size |
 | `Lbvh` queries | at most `cap` slots per box query |
 

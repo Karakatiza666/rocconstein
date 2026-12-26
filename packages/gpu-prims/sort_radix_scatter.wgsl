@@ -13,10 +13,10 @@ var<workgroup> digits : array<u32, 256>;
 @compute @workgroup_size(256)
 fn main(@builtin(local_invocation_index) lane : u32, @builtin(workgroup_id) group : vec3<u32>) {
 	let i = group.x * 256u + lane;
-	// 16 is no digit: a lane past the end counts for none.
-	var digit = 16u;
+	// 256 is no digit: a lane past the end counts for none.
+	var digit = 256u;
 	if (i < params.n) {
-		digit = (in_pairs[i].key >> params.shift) & 15u;
+		digit = (in_pairs[i].key >> params.shift) & 255u;
 	}
 	digits[lane] = digit;
 	workgroupBarrier();

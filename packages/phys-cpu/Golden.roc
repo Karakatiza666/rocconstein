@@ -173,9 +173,10 @@ expect {
 	got.len() == 6 and got.all(|h| h != 0) and got.get(0) != got.get(5)
 }
 
-# The golden hashes of the small scene, the same words as in tests/determinism/golden.txt (steps
-# 30, 60 and 90). A change of the results of the world changes them.
+# The golden hashes of the small scene (steps 30, 60 and 90). A change of the results of the
+# world changes them. Stage 1 of perf-010 W12 changes them in steps S4 to S8;
+# tests/determinism/golden.txt has the words of the start of stage 1 until S9.
 expect {
 	got = Golden.hashes(Golden.small, 0)
-	[got.get(29), got.get(59), got.get(89)] == [Ok(0x43C3F3882084A816), Ok(0x19C2C9F0629C78B4), Ok(0x921BB011EDFC0755)]
+	[got.get(29), got.get(59), got.get(89)] == [Ok(0x03CB8E766C3AE883), Ok(0xF0B0ACF3C7A3D8B4), Ok(0xA1FCBDDC4D7A4985)]
 }

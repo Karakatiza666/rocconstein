@@ -157,6 +157,67 @@ Broad :: [].{
 		}
 	}
 
+	## Append the keys `a << 32 | b` (a below b) of the pairs of slots of the build whose
+	## bounds (grown by `grow`, as in the build) touch: a pair comes from the bucket of the cell
+	## of the low corner of the overlap of its bounds, so it comes once (twice or more only when
+	## that cell's bucket holds the pair for other cells too). A big body pairs with each slot
+	## of `slots` whose bounds touch its bounds. The caller sorts the keys and drops repeats.
+	pairs : Broad.Grid, List(U32), List(Vec3.Vec3), List(Vec3.Vec3), F32, List(U64) -> List(U64)
+	pairs = |grid, slots, lo, hi, grow, out| {
+		var $out = out
+		buckets = grid.mask + 1
+		g = { x: grow, y: grow, z: grow }
+		if grid.counts.len().to_u64() > buckets {
+			var $b = 0.U64
+			while $b < buckets {
+				start = (grid.counts.get($b) ?? 0).to_u64()
+				stop = (grid.counts.get($b + 1) ?? 0).to_u64()
+				var $i = start
+				while $i < stop {
+					a = grid.cells.get($i) ?? 0
+					lo_a = Vec3.sub(lo.get(a.to_u64()) ?? Vec3.zero, g)
+					hi_a = Vec3.add(hi.get(a.to_u64()) ?? Vec3.zero, g)
+					var $j = $i + 1
+					while $j < stop {
+						c = grid.cells.get($j) ?? 0
+						if a != c {
+							lo_c = Vec3.sub(lo.get(c.to_u64()) ?? Vec3.zero, g)
+							hi_c = Vec3.add(hi.get(c.to_u64()) ?? Vec3.zero, g)
+							if touches(lo_a, hi_a, lo_c, hi_c) {
+								corner = high(lo_a, lo_c)
+								home =
+									match (cell(corner.x, grid.size), cell(corner.y, grid.size), cell(corner.z, grid.size)) {
+										(Ok(x), Ok(y), Ok(z)) => bucket(x, y, z, grid.mask)
+										_ => $b
+									}
+								if home == $b {
+									$out = $out.append(Broad.key(a, c))
+								}
+							}
+						}
+						$j = $j + 1
+					}
+					$i = $i + 1
+				}
+				$b = $b + 1
+			}
+		}
+		for s in grid.big {
+			lo_s = Vec3.sub(lo.get(s.to_u64()) ?? Vec3.zero, g)
+			hi_s = Vec3.add(hi.get(s.to_u64()) ?? Vec3.zero, g)
+			for t in slots {
+				if t != s and touches(lo_s, hi_s, Vec3.sub(lo.get(t.to_u64()) ?? Vec3.zero, g), Vec3.add(hi.get(t.to_u64()) ?? Vec3.zero, g)) {
+					$out = $out.append(Broad.key(s, t))
+				}
+			}
+		}
+		$out
+	}
+
+	## The key of a pair: the lower slot in the high 32 bits.
+	key : U32, U32 -> U64
+	key = |a, b| if (a < b) a.to_u64().shl_wrap(32).bitwise_or(b.to_u64()) else b.to_u64().shl_wrap(32).bitwise_or(a.to_u64())
+
 	## The tree of `slots` (ascending) with the bounds `lo`, `hi` (by position in `slots`).
 	## Leaves of at most 4 slots in the order of the Morton code of their centres (then slot);
 	## each level above joins two neighbours.
@@ -452,3 +513,30 @@ expect {
 
 expect power_at_least(0.3) == 0.5 and power_at_least(1.0) == 1.0 and power_at_least(5.0) == 8.0
 expect Broad.build_tree(Broad.empty_tree, [], [], []).nodes == [] and Broad.query_tree(Broad.empty_tree, [], Vec3.zero, Vec3.zero, []).1 == []
+
+# Grid pairs: every pair whose bounds touch is found, for 300 boxes with big ones, and only
+# slots of the build.
+expect {
+	(lo, hi) = boxes_of(300, 88172645463325252)
+	slots = List.repeat(0, 300).map_with_index(|_, i| i.to_u32_wrap()).keep_if(|s| s % 5 != 3)
+	grid = Broad.build(Broad.empty_grid, slots, lo, hi, 0.0)
+	raw = Broad.pairs(grid, slots, lo, hi, 0.0, [])
+	found = unique(raw)
+	var $want = []
+	for a in slots {
+		for b in slots {
+			if a < b and touches(lo.get(a.to_u64()) ?? Vec3.zero, hi.get(a.to_u64()) ?? Vec3.zero, lo.get(b.to_u64()) ?? Vec3.zero, hi.get(b.to_u64()) ?? Vec3.zero) {
+				$want = $want.append(Broad.key(a, b))
+			}
+		}
+	}
+	got = found.keep_if(|k| {
+		a = k.shr_zf_wrap(32)
+		b = k.bitwise_and(0xFFFFFFFF)
+		touches(lo.get(a) ?? Vec3.zero, hi.get(a) ?? Vec3.zero, lo.get(b) ?? Vec3.zero, hi.get(b) ?? Vec3.zero)
+	})
+	got == $want and raw.len() < 2 * found.len() and !grid.big.is_empty() and found.all(|k| k.bitwise_and(0xFFFFFFFF) % 5 != 3 and k.shr_zf_wrap(32) % 5 != 3)
+}
+
+expect Broad.key(7, 3) == 0x300000007 and Broad.key(3, 7) == 0x300000007
+expect Broad.pairs(Broad.empty_grid, [], [], [], 0.0, []) == []

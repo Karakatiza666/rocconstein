@@ -1585,24 +1585,41 @@ mesh_ray = |meshes, id, pm, qm, origin, dir, len|
 			var $best = len
 			var $normal = zero
 			var $found = False
-			for tri in d.tris {
-				e1 = Vec3.sub(tri.b, tri.a)
-				e2 = Vec3.sub(tri.c, tri.a)
-				h = Vec3.cross(l, e2)
-				det = Vec3.dot(e1, h)
-				if det.abs() > 0.0000001 {
-					f = 1.0 / det
-					s = Vec3.sub(o, tri.a)
-					u = f * Vec3.dot(s, h)
-					qv = Vec3.cross(s, e1)
-					v = f * Vec3.dot(l, qv)
-					t = f * Vec3.dot(e2, qv)
-					if u >= 0.0 and v >= 0.0 and u + v <= 1.0 and t >= 0.0 and t <= $best {
-						$best = t
-						$normal = if (Vec3.dot(tri.n, l) > 0.0) Vec3.neg(tri.n) else tri.n
-						$found = True
+			# The mid phase: leaves in index order whose box, grown by the margin, the ray meets
+			# before `$best`. A triangle that the ray meets before `$best` is in such a leaf.
+			var $i = 1.U64
+			while $i != 0 {
+				hit = ray_box(Mesh.node(d, $i), d.margin, o, l, $best)
+				if hit and $i >= d.leaves {
+					first = 4 * ($i - d.leaves)
+					var $t = first
+					while $t < first + 4 {
+						match d.tris.get($t) {
+							Ok(tri) => {
+								e1 = Vec3.sub(tri.b, tri.a)
+								e2 = Vec3.sub(tri.c, tri.a)
+								h = Vec3.cross(l, e2)
+								det = Vec3.dot(e1, h)
+								if det.abs() > 0.0000001 {
+									f = 1.0 / det
+									s = Vec3.sub(o, tri.a)
+									u = f * Vec3.dot(s, h)
+									qv = Vec3.cross(s, e1)
+									v = f * Vec3.dot(l, qv)
+									t = f * Vec3.dot(e2, qv)
+									if u >= 0.0 and v >= 0.0 and u + v <= 1.0 and t >= 0.0 and t <= $best {
+										$best = t
+										$normal = if (Vec3.dot(tri.n, l) > 0.0) Vec3.neg(tri.n) else tri.n
+										$found = True
+									}
+								}
+							}
+							Err(_) => {}
+						}
+						$t = $t + 1
 					}
 				}
+				$i = Mesh.next(d, $i, hit)
 			}
 			if $found {
 				Hit({ t: $best, point: Vec3.add(origin, Vec3.scale(dir, $best)), normal: Quat.rotate($normal, qm) })
@@ -1622,14 +1639,32 @@ mesh_overlap = |meshes, id, pm, qm, centre, r|
 			var $best = F32.infinity
 			var $point = zero
 			var $normal = zero
-			for tri in d.tris {
-				q = Collide.on_triangle(c, tri.a, tri.b, tri.c)
-				dist = Vec3.length(Vec3.sub(c, q))
-				if dist < $best {
-					$best = dist
-					$point = q
-					$normal = if (dist > 0.0) Vec3.scale(Vec3.sub(c, q), 1.0 / dist) else tri.n
+			# The mid phase: leaves in index order whose box is not farther than `$best` and r
+			# (with the margin). A farther triangle is not the answer: it is not nearer than
+			# `$best`, and when it is nearest the answer is Miss.
+			var $i = 1.U64
+			while $i != 0 {
+				hit = box_distance(Mesh.node(d, $i), c) <= $best.min(r) + d.margin
+				if hit and $i >= d.leaves {
+					first = 4 * ($i - d.leaves)
+					var $t = first
+					while $t < first + 4 {
+						match d.tris.get($t) {
+							Ok(tri) => {
+								q = Collide.on_triangle(c, tri.a, tri.b, tri.c)
+								dist = Vec3.length(Vec3.sub(c, q))
+								if dist < $best {
+									$best = dist
+									$point = q
+									$normal = if (dist > 0.0) Vec3.scale(Vec3.sub(c, q), 1.0 / dist) else tri.n
+								}
+							}
+							Err(_) => {}
+						}
+						$t = $t + 1
+					}
 				}
+				$i = Mesh.next(d, $i, hit)
 			}
 			if $best <= r {
 				Hit({ t: $best, point: Vec3.add(pm, Quat.rotate($point, qm)), normal: Quat.rotate($normal, qm) })
@@ -1638,6 +1673,41 @@ mesh_overlap = |meshes, id, pm, qm, centre, r|
 			}
 		}
 	}
+
+## The ray o + t l, t from 0 to `most`, meets the box grown by m. An empty box: False.
+ray_box : Mesh.Aabb, F32, V, V, F32 -> Bool
+ray_box = |b, m, o, l, most| {
+	if b.lo.x > b.hi.x {
+		return False
+	}
+	(a0, a1) = on_slab(b.lo.x - m, b.hi.x + m, o.x, l.x, 0.0, most)
+	(b0, b1) = on_slab(b.lo.y - m, b.hi.y + m, o.y, l.y, a0, a1)
+	(c0, c1) = on_slab(b.lo.z - m, b.hi.z + m, o.z, l.z, b0, b1)
+	c0 <= c1
+}
+
+# The part of [t0, t1] in which o + t l is between lo and hi on one axis.
+on_slab : F32, F32, F32, F32, F32, F32 -> (F32, F32)
+on_slab = |lo, hi, o, l, t0, t1|
+	if l.abs() < 0.000000001 {
+		if o >= lo and o <= hi (t0, t1) else (1.0, 0.0)
+	} else {
+		u = (lo - o) / l
+		w = (hi - o) / l
+		(t0.max(u.min(w)), t1.min(u.max(w)))
+	}
+
+## The distance from c to the box (0 inside). An empty box: infinity.
+box_distance : Mesh.Aabb, V -> F32
+box_distance = |b, c| {
+	if b.lo.x > b.hi.x {
+		return F32.infinity
+	}
+	dx = (b.lo.x - c.x).max(c.x - b.hi.x).max(0.0)
+	dy = (b.lo.y - c.y).max(c.y - b.hi.y).max(0.0)
+	dz = (b.lo.z - c.z).max(c.z - b.hi.z).max(0.0)
+	Math.sqrt(dx * dx + dy * dy + dz * dz)
+}
 
 ## Positions from velocities; a placed kinematic body goes to its pose; a dynamic body that
 ## stays slow falls asleep.
@@ -2671,4 +2741,153 @@ expect {
 expect {
 	w = walking(world_of(conf, [slab, hunter(0.0, 0.9, 0.0), cube(1.0, 2.0, 1.0, 0.0)], 30), 60, walk(2.0, 0.0, 0.0, False))
 	body_of(w, 2).p.x > 2.5
+}
+
+# The mid phase of a mesh gives the same answers as a walk over all triangles (S3).
+
+hill_mesh : Mesh.Table
+hill_mesh = {
+	n = 12.U64
+	var $points = []
+	var $z = 0.U64
+	while $z <= n {
+		var $x = 0.U64
+		while $x <= n {
+			h = 0.3 * ((($x * 7 + $z * 13) % 5).to_f32() - 2.0)
+			$points = $points.append({ x: $x.to_f32() - 6.0, y: h, z: $z.to_f32() - 6.0 })
+			$x = $x + 1
+		}
+		$z = $z + 1
+	}
+	var $tris = []
+	$z = 0
+	while $z < n {
+		var $x = 0.U64
+		while $x < n {
+			a = ($z * (n + 1) + $x).to_u32_wrap()
+			c = a + (n + 1).to_u32_wrap()
+			$tris = $tris.concat([a, c, a + 1, a + 1, c, c + 1])
+			$x = $x + 1
+		}
+		$z = $z + 1
+	}
+	Mesh.table([{ id: 5, points: $points, triangles: $tris }])
+}
+
+ray_all : Mesh.Table, U32, V, Q, V, V, F32 -> Cast.Hit
+ray_all = |meshes, id, pm, qm, origin, dir, len|
+	match Mesh.find(meshes, id) {
+		Err(_) => Miss
+		Ok(d) => {
+			back = Quat.conjugate(qm)
+			o = Quat.rotate(Vec3.sub(origin, pm), back)
+			l = Quat.rotate(dir, back)
+			var $best = len
+			var $normal = zero
+			var $found = False
+			for tri in d.tris {
+				e1 = Vec3.sub(tri.b, tri.a)
+				e2 = Vec3.sub(tri.c, tri.a)
+				h = Vec3.cross(l, e2)
+				det = Vec3.dot(e1, h)
+				if det.abs() > 0.0000001 {
+					f = 1.0 / det
+					s = Vec3.sub(o, tri.a)
+					u = f * Vec3.dot(s, h)
+					qv = Vec3.cross(s, e1)
+					v = f * Vec3.dot(l, qv)
+					t = f * Vec3.dot(e2, qv)
+					if u >= 0.0 and v >= 0.0 and u + v <= 1.0 and t >= 0.0 and t <= $best {
+						$best = t
+						$normal = if (Vec3.dot(tri.n, l) > 0.0) Vec3.neg(tri.n) else tri.n
+						$found = True
+					}
+				}
+			}
+			if $found {
+				Hit({ t: $best, point: Vec3.add(origin, Vec3.scale(dir, $best)), normal: Quat.rotate($normal, qm) })
+			} else {
+				Miss
+			}
+		}
+	}
+
+overlap_all : Mesh.Table, U32, V, Q, V, F32 -> Cast.Hit
+overlap_all = |meshes, id, pm, qm, centre, r|
+	match Mesh.find(meshes, id) {
+		Err(_) => Miss
+		Ok(d) => {
+			c = Quat.rotate(Vec3.sub(centre, pm), Quat.conjugate(qm))
+			var $best = F32.infinity
+			var $point = zero
+			var $normal = zero
+			for tri in d.tris {
+				q = Collide.on_triangle(c, tri.a, tri.b, tri.c)
+				dist = Vec3.length(Vec3.sub(c, q))
+				if dist < $best {
+					$best = dist
+					$point = q
+					$normal = if (dist > 0.0) Vec3.scale(Vec3.sub(c, q), 1.0 / dist) else tri.n
+				}
+			}
+			if $best <= r {
+				Hit({ t: $best, point: Vec3.add(pm, Quat.rotate($point, qm)), normal: Quat.rotate($normal, qm) })
+			} else {
+				Miss
+			}
+		}
+	}
+
+# Points over and in the hills, from a small hash.
+probe : U64 -> V
+probe = |k| {
+	f = |m, d| ((k * m + d) % 1000).to_f32() / 1000.0
+	{ x: 16.0 * f(7919, 13) - 8.0, y: 4.0 * f(104729, 7) - 1.5, z: 16.0 * f(15485863, 3) - 8.0 }
+}
+
+expect {
+	pm = { x: 1.0, y: -0.5, z: 2.0 }
+	qm = Quat.from_axis_angle({ x: 0.0, y: 1.0, z: 0.0 }, 0.4)
+	var $same = True
+	var $hits = 0.U64
+	var $k = 0.U64
+	while $k < 300 {
+		o = probe($k)
+		toward = probe($k + 1000)
+		dir0 = Vec3.sub(toward, o)
+		dir = if ($k % 3 == 0) { x: 0.0, y: -1.0, z: 0.0 } else dir0
+		len = if ($k % 2 == 0) 3.0 else 20.0
+		a = mesh_ray(hill_mesh, 5, pm, qm, o, dir, len)
+		b = ray_all(hill_mesh, 5, pm, qm, o, dir, len)
+		if a != b {
+			$same = False
+		}
+		if a != Miss {
+			$hits = $hits + 1
+		}
+		$k = $k + 1
+	}
+	$same and $hits > 30
+}
+
+expect {
+	pm = { x: -1.0, y: 0.5, z: 0.5 }
+	qm = Quat.from_axis_angle({ x: 1.0, y: 0.0, z: 0.0 }, 0.2)
+	var $same = True
+	var $hits = 0.U64
+	var $k = 0.U64
+	while $k < 300 {
+		c = probe($k)
+		r = if ($k % 2 == 0) 0.5 else 3.0
+		a = mesh_overlap(hill_mesh, 5, pm, qm, c, r)
+		b = overlap_all(hill_mesh, 5, pm, qm, c, r)
+		if a != b {
+			$same = False
+		}
+		if a != Miss {
+			$hits = $hits + 1
+		}
+		$k = $k + 1
+	}
+	$same and $hits > 50
 }

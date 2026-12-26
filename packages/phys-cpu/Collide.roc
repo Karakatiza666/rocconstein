@@ -498,25 +498,48 @@ with_mesh = |out, meshes, gap, id, pm, qm, shape, ps, qs, mesh_first|
 			lo = Vec3.sub(lo0, m)
 			hi = Vec3.add(hi0, m)
 			# Contacts in mesh space, normal from the mesh to the shape; then to the world.
+			# The mid phase walks the leaves that meet the box in index order, so the triangles
+			# come in the same order as in a walk over all of them.
 			start = out.len()
 			var $out = out
-			for tri in d.tris {
-				if tri.lo.x <= hi.x and tri.hi.x >= lo.x and tri.lo.y <= hi.y and tri.hi.y >= lo.y and tri.lo.z <= hi.z and tri.hi.z >= lo.z {
-					$out =
-						match shape {
-							Sphere(s) => tri_sphere($out, gap, tri, lp, s.r)
-							Capsule(c) => {
-								(e0, e1) = ends(lp, lq, c.half)
-								mid = Vec3.scale(Vec3.add(e0, e1), 0.5)
-								tri_sphere(tri_sphere(tri_sphere($out, gap, tri, e0, c.r), gap, tri, e1, c.r), gap, tri, mid, c.r)
+			var $i = 1.U64
+			while $i != 0 {
+				b = Mesh.node(d, $i)
+				hit = b.lo.x <= hi.x and b.hi.x >= lo.x and b.lo.y <= hi.y and b.hi.y >= lo.y and b.lo.z <= hi.z and b.hi.z >= lo.z
+				if hit and $i >= d.leaves {
+					first = 4 * ($i - d.leaves)
+					var $t = first
+					while $t < first + 4 {
+						match d.tris.get($t) {
+							Ok(tri) => {
+								$out = with_tri($out, gap, tri, shape, lp, lq, lo, hi)
 							}
-							Box(h) => tri_box($out, gap, tri, lp, lq, h)
-							_ => $out
+							Err(_) => {}
 						}
+						$t = $t + 1
+					}
 				}
+				$i = Mesh.next(d, $i, hit)
 			}
 			to_world($out, start, pm, qm, mesh_first)
 		}
+	}
+
+with_tri : List(Collide.Contact), F32, Mesh.Tri, Phys.Shape, V, Quat.Quat, V, V -> List(Collide.Contact)
+with_tri = |out, gap, tri, shape, lp, lq, lo, hi|
+	if tri.lo.x <= hi.x and tri.hi.x >= lo.x and tri.lo.y <= hi.y and tri.hi.y >= lo.y and tri.lo.z <= hi.z and tri.hi.z >= lo.z {
+		match shape {
+			Sphere(s) => tri_sphere(out, gap, tri, lp, s.r)
+			Capsule(c) => {
+				(e0, e1) = ends(lp, lq, c.half)
+				mid = Vec3.scale(Vec3.add(e0, e1), 0.5)
+				tri_sphere(tri_sphere(tri_sphere(out, gap, tri, e0, c.r), gap, tri, e1, c.r), gap, tri, mid, c.r)
+			}
+			Box(h) => tri_box(out, gap, tri, lp, lq, h)
+			_ => out
+		}
+	} else {
+		out
 	}
 
 to_world : List(Collide.Contact), U64, V, Quat.Quat, Bool -> List(Collide.Contact)
@@ -749,3 +772,79 @@ expect deep(depths(cs(cube, at(0.0, 0.0, 0.0), none, cube, at(0.0, -1.9, 0.0), n
 
 # A sphere with its centre inside a box: the depth is the radius plus the distance to the face.
 expect deep(depths(cs(Sphere({ r: 0.5 }), at(0.8, 0.0, 0.0), none, cube, at(0.0, 0.0, 0.0), none), Vec3.neg(ex)), [0.7])
+
+# The mid phase of a mesh gives the same contacts, in the same order, as a walk over all
+# triangles (S3).
+
+with_mesh_all : List(Collide.Contact), Mesh.Table, F32, U32, V, Quat.Quat, Phys.Shape, V, Quat.Quat, Bool -> List(Collide.Contact)
+with_mesh_all = |out, meshes, gap, id, pm, qm, shape, ps, qs, mesh_first|
+	match Mesh.find(meshes, id) {
+		Err(_) => out
+		Ok(d) => {
+			back = Quat.conjugate(qm)
+			lp = Quat.rotate(Vec3.sub(ps, pm), back)
+			lq = Quat.mul(back, qs)
+			(lo0, hi0) = Collide.bounds(meshes, shape, lp, lq)
+			m = { x: gap, y: gap, z: gap }
+			lo = Vec3.sub(lo0, m)
+			hi = Vec3.add(hi0, m)
+			start = out.len()
+			var $out = out
+			for tri in d.tris {
+				$out = with_tri($out, gap, tri, shape, lp, lq, lo, hi)
+			}
+			to_world($out, start, pm, qm, mesh_first)
+		}
+	}
+
+hills : Mesh.Table
+hills = {
+	n = 12.U64
+	var $points = []
+	var $z = 0.U64
+	while $z <= n {
+		var $x = 0.U64
+		while $x <= n {
+			h = 0.3 * ((($x * 7 + $z * 13) % 5).to_f32() - 2.0)
+			$points = $points.append({ x: $x.to_f32() - 6.0, y: h, z: $z.to_f32() - 6.0 })
+			$x = $x + 1
+		}
+		$z = $z + 1
+	}
+	var $tris = []
+	$z = 0
+	while $z < n {
+		var $x = 0.U64
+		while $x < n {
+			a = ($z * (n + 1) + $x).to_u32_wrap()
+			c = a + (n + 1).to_u32_wrap()
+			$tris = $tris.concat([a, c, a + 1, a + 1, c, c + 1])
+			$x = $x + 1
+		}
+		$z = $z + 1
+	}
+	Mesh.table([{ id: 5, points: $points, triangles: $tris }])
+}
+
+expect {
+	pm = at(0.5, -0.2, -0.5)
+	qm = Quat.from_axis_angle(ey, 0.3)
+	shapes = [Sphere({ r: 0.6 }), Capsule({ r: 0.3, half: 0.7 }), Box({ hx: 0.5, hy: 0.4, hz: 0.8 })]
+	var $same = True
+	var $found = 0.U64
+	var $k = 0.U64
+	while $k < 240 {
+		f = |m, d| ((($k * m + d) % 1000).to_f32()) / 1000.0
+		ps = at(14.0 * f(7919, 13) - 7.0, 2.0 * f(104729, 7) - 1.0, 14.0 * f(15485863, 3) - 7.0)
+		qs = Quat.from_axis_angle(Vec3.normalize(at(f(31, 1) + 0.1, f(37, 2), f(41, 3))), 6.0 * f(43, 4))
+		shape = shapes.get($k % 3) ?? Sphere({ r: 0.5 })
+		a = with_mesh([], hills, Collide.margin, 5, pm, qm, shape, ps, qs, $k % 2 == 0)
+		b = with_mesh_all([], hills, Collide.margin, 5, pm, qm, shape, ps, qs, $k % 2 == 0)
+		if a != b {
+			$same = False
+		}
+		$found = $found + a.len()
+		$k = $k + 1
+	}
+	$same and $found > 100
+}

@@ -13,6 +13,7 @@
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { copyProbe, copyChecks, catchUp, BOUNDS } from '../copies/web.mjs';
 
 const [boink, wasm] = process.argv.slice(2, 4).map((f) => path.resolve(f));
 const FRAMES = Number(process.argv[4] ?? 10000);
@@ -94,6 +95,7 @@ page.on('pageerror', (e) => errors.push(e.message));
 page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
 await page.addInitScript(present);
 await page.addInitScript(probe);
+await page.addInitScript(copyProbe);
 await page.goto(url);
 const hud = async () => Object.fromEntries(((await page.evaluate(() => document.getElementById('hud')?.textContent ?? '')).match(/(wave|rocks|shots) (\d+)/g) ?? []).map((s) => s.split(' ')).map(([k, v]) => [k, Number(v)]));
 const turns = () => page.evaluate(() => window.probe.turns);
@@ -190,6 +192,9 @@ if (!DEV) {
 }
 check(s.moved === 0 && s.shared === 0 && c.places.length === 1, `the command list keeps its pointer and capacity (moved ${s.moved}, shared ${s.shared}, places ${c.places.length})`);
 check(errors.length === 0, `no page error: no captured part, no stale hole (${errors.slice(0, 3).join('; ')})`);
+// T2: the bytes of the counted frames. T3: a frame after a stall of 60 ms (7 steps owed, 4 run).
+await copyChecks(page, check, 'b0', { log: DEV });
+await catchUp(page, check, 'b0', 60, { log: DEV });
 
 // The wrong spawn form: each frame that starts a wave allocates more, the others do not.
 if (!DEV) {
@@ -199,6 +204,7 @@ if (!DEV) {
   at = await turns();
   await until(async () => (await turns()) >= at + 60);
   await take();
+  await page.evaluate(() => window.copyProbe.take());
   await page.evaluate(() => (window.probe.on = true));
   const w0 = (await hud()).wave;
   check(await until(async () => (await hud()).wave >= w0 + 2, 60000), `two more waves (${w0} to ${(await hud()).wave})`);
@@ -211,6 +217,9 @@ if (!DEV) {
   // The copied lists have no spare capacity, so they grow again in the frames after: those
   // allocations are logged, not checked.
   check(waveFrames.length >= 1 && waveFrames.every(([d]) => d >= 6), `the wrong form shows as a store copy (6 lists or more) in each frame that starts a wave (${JSON.stringify(waveFrames)})`);
+  // T8 of the byte bound: the copy of the rocks store is far above it.
+  const copied = (await page.evaluate(() => window.copyProbe.take())).reduce((m, t) => Math.max(m, t.bytes), 0);
+  check(copied > 10 * BOUNDS.b0.bytes, `the byte counter sees the store copy of the wrong form (${copied} bytes in one frame, bound ${BOUNDS.b0.bytes})`);
 }
 
 await browser.close();

@@ -9,6 +9,7 @@
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { copyProbe, copyChecks } from '../copies/web.mjs';
 const [boink, wasm] = process.argv.slice(2, 4).map((f) => path.resolve(f));
 const FRAMES = Number(process.argv[4] ?? 600);
 const { browserEnv } = await import(path.join(boink, 'scripts/browser-env.mjs'));
@@ -73,6 +74,7 @@ page.on('pageerror', (e) => errors.push(e.message));
 page.on('console', (m) => (m.type() === 'error' || m.type() === 'warning') && errors.push(m.text()));
 await page.addInitScript(present);
 await page.addInitScript(probe);
+await page.addInitScript(copyProbe);
 await page.goto(`http://127.0.0.1:${server.address().port}/`);
 const turns = () => page.evaluate(() => window.probe.turns);
 const until = async (n, ms = 200000) => { for (const end = Date.now() + ms; Date.now() < end; ) { if ((await turns().catch(() => 0)) >= n) return true; await sleep(100); } return false; };
@@ -122,6 +124,9 @@ check(changed > 500, `the curtain moves (${changed} pixels change)`);
 check(green > 200, `the ball shows (${green} green pixels)`);
 check(r.note === '', `no note ("${r.note}")`);
 check(errors.length === 0, `no page error (${errors.slice(0, 3).join('; ')})`);
+
+// T2: the bytes of the counted turns (tests/copies/web.mjs).
+await copyChecks(page, check, 'cloth');
 
 await browser.close();
 server.close();

@@ -20,6 +20,7 @@
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { copyProbe, copyChecks } from '../copies/web.mjs';
 
 const [boink, wasm] = process.argv.slice(2, 4).map((f) => path.resolve(f));
 const RUN = process.argv[4] ?? 'local';
@@ -123,6 +124,7 @@ page.on('worker', () => workers++);
 if (RUN === 'nogpu') await page.addInitScript(noGpu);
 else await page.addInitScript(present);
 await page.addInitScript(probe);
+await page.addInitScript(copyProbe);
 await page.goto(url);
 const text = (id) => page.evaluate((id) => document.getElementById(id)?.textContent ?? '', id);
 const hud = async () => Object.fromEntries(((await text('hud')).match(/[a-z]+ \d+/g) ?? []).map((s) => s.split(' ')).map(([k, v]) => [k, Number(v)]));
@@ -304,6 +306,9 @@ if (MODE === 'lockstep') check(delta('compared') > TURNS / 3 && after.different 
 if (RUN === 'nogpu') check(drawing.length === 0 && /no GPU/.test(await text('note')), `with no WebGPU nothing is drawn and the note says so (${drawing.length} drawing turns)`);
 else check(drawing.length > TURNS / 4 && drawing.every((t) => t.draws === 10 || t.draws === 11), `10 indexed draws in each drawing turn (room, props, marker, three thirds of the debris, two curtains), 11 in third person (${JSON.stringify(counts(drawing.map((t) => t.draws)))})`);
 if (RUN !== 'nogpu') check(drawing.length > 0 && drawing.every((t) => t.curtain === 2), `both curtains are drawn in each drawing turn (${JSON.stringify(counts(drawing.map((t) => t.curtain)))} curtain draws per turn)`);
+
+// T2: the bytes of the counted turns (tests/copies/web.mjs).
+await copyChecks(page, check, 'prophunt3d', { largest: MODE !== 'server' });
 
 await browser.close();
 server.close();

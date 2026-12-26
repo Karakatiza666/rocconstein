@@ -1,8 +1,8 @@
 # roc check, roc test and the mutants (tests/mutants/, run by tests/mutants.py) of each package on
 # the pinned Roc nightly (.roc-version), one matrix entry per package; the checks of the whole
 # repository; the GPU twin check (tests/gpu); one browser check per entry of the web matrix on a
-# web host built from the pinned roc-boink commit (.roc-boink-version); and naga on every
-# committed .wgsl file.
+# web host built from the pinned roc-boink commit (.roc-boink-version); the copy check
+# (tests/copies) and its mutants; and naga on every committed .wgsl file.
 name: ci
 on:
   push:
@@ -70,7 +70,7 @@ jobs:
         run: |
           set -euo pipefail
           pin=$(cat .roc-version)
-          for f in packages/*/main.roc examples/prophunt/hunt/main.roc examples/prophunt3d/hunt3/main.roc examples/rays/field/main.roc tests/gpu/main.roc tests/interop/main.roc tests/determinism/platform/main.roc tests/determinism/app.roc; do
+          for f in packages/*/main.roc examples/prophunt/hunt/main.roc examples/prophunt3d/hunt3/main.roc examples/rays/field/main.roc tests/gpu/main.roc tests/interop/main.roc tests/determinism/platform/main.roc tests/determinism/app.roc tests/copies/platform/main.roc tests/copies/app.roc; do
             grep -qF "roc: \"$pin\"" "$f" || { echo "$f does not pin $pin" >&2; exit 1; }
           done
       - name: Fetch roc-boink at its pin
@@ -103,6 +103,26 @@ jobs:
           cat .tmp/interop.log
           # rocco-engine's Pose.roc has shadowing warnings, so roc test exits 2 with every test passing
           grep -q "^All ([0-9]*) tests passed" .tmp/interop.log || { echo "interop: tests failed (exit $status)" >&2; exit 1; }
+  # Game state is updated in place: tests/copies (the allocations of each turn) and its mutants.
+  copies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch Roc
+        run: scripts/fetch-roc.sh
+      - name: Fetch Zig
+        run: |
+          set -euo pipefail
+          mkdir -p .tmp
+          curl -sSfL -o .tmp/zig.tar.xz "https://ziglang.org/download/$ZIG_VERSION/zig-x86_64-linux-$ZIG_VERSION.tar.xz"
+          echo "$ZIG_SHA256  .tmp/zig.tar.xz" | sha256sum -c -
+          mkdir -p .tmp/zig
+          tar -xJf .tmp/zig.tar.xz -C .tmp/zig --strip-components=1
+      - name: A turn copies no game state, on x86_64 and wasm32
+        run: ZIG="$PWD/.tmp/zig/zig" timeout 590 tests/copies/run.sh x64 wasm32
+      - name: Each copy mutant fails the copy check
+        run: timeout 1200 python3 -I tests/copies/mutants.py --roc tools/roc/roc --zig .tmp/zig/zig
   gpu-twin:
     runs-on: ubuntu-latest
     timeout-minutes: 30

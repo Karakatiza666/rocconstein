@@ -9,6 +9,7 @@
 import http from 'node:http';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { copyProbe, copyChecks } from '../copies/web.mjs';
 const [boink, wasm] = process.argv.slice(2, 4).map((f) => path.resolve(f));
 const FRAMES = Number(process.argv[4] ?? 450);
 const { browserEnv } = await import(path.join(boink, 'scripts/browser-env.mjs'));
@@ -94,6 +95,7 @@ page.on('pageerror', (e) => errors.push(e.message));
 page.on('console', (m) => (m.type() === 'error' || m.type() === 'warning') && errors.push(m.text()));
 await page.addInitScript(present);
 await page.addInitScript(probe);
+await page.addInitScript(copyProbe);
 await page.addInitScript(pace);
 await page.addInitScript(([w, h]) => addEventListener('DOMContentLoaded', () => {
   const style = document.createElement('style');
@@ -221,6 +223,9 @@ console.log(`cell (8, 34): ${open0}, with a wall ${wall}, then ${open1}`);
 check(wall[1] > open0[1] + 40 && Math.abs(open1[1] - open0[1]) < 20, `a right click puts a wall and takes it away (${open0}; ${wall}; ${open1})`);
 check(await page.evaluate(() => document.getElementById('note')?.textContent ?? '') === '', 'no note');
 check(errors.length === 0, `no page error (${errors.slice(0, 3).join('; ')})`);
+
+// T2: the bytes of the counted turns (tests/copies/web.mjs).
+await copyChecks(page, check, 'crowd');
 
 await browser.close();
 server.close();

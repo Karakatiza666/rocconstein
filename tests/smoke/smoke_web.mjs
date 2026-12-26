@@ -10,6 +10,7 @@
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { copyProbe, copyChecks } from '../copies/web.mjs';
 
 const [boink, wasm] = process.argv.slice(2, 4).map((f) => path.resolve(f));
 const FRAMES = Number(process.argv[4] ?? 2000);
@@ -103,6 +104,7 @@ page.on('pageerror', (e) => errors.push(e.message));
 page.on('console', (m) => (m.type() === 'error' || /CommandInvalid|PassInvalid/.test(m.text())) && errors.push(m.text()));
 await page.addInitScript(present);
 await page.addInitScript(probe);
+await page.addInitScript(copyProbe);
 await page.addInitScript(pace);
 await page.goto(url);
 const text = (id) => page.evaluate((id) => document.getElementById(id)?.textContent ?? '', id);
@@ -173,6 +175,9 @@ await more(60);
 const [after] = await jets();
 check(light(after) > back + 60, `the smoke is drawn after the resize (${after})`);
 check(errors.length === 0, `no page error (${errors.slice(0, 3).join('; ')})`);
+
+// T2: the bytes of the counted turns (tests/copies/web.mjs).
+await copyChecks(page, check, 'smoke');
 
 await browser.close();
 server.close();

@@ -225,9 +225,16 @@ that are its own: its pipelines, buffers and GPU stores.
 | --- | --- |
 | `package` | a matrix with one entry per package (the list is made from the folders): `roc check`, `roc test` on the Roc nightly in `.roc-version`, and `python3 -I tests/mutants.py packages/<name>` (each edit listed in `tests/mutants/packages-<name>.py` must fail a test of its package) |
 | `repo` | one pin of Roc in every header; `roc test` of the adapter copy `.tmp/rocco` against these packages; `scripts/package-toml.py`; `python3 -I tests/docs.py` (limits of each package, README rows, "Use", `CHANGELOG.md`); `python3 -I tests/p5/run.py` (a user package cannot call the engine methods of `Pen`); `tests/determinism/run.sh x64 wasm32`. |
+| `copies` | `tests/copies/run.sh x64 wasm32` (a turn copies no game state) and `python3 -I tests/copies/mutants.py` (each copy it lists must fail it) |
 | `gpu-twin` | `tests/gpu/run.sh`: each WGSL kernel of a case gives the buffers of its Roc twin |
 | `web` | a matrix with one entry per browser check, on a web host built from the pinned roc-boink checkout: `b0` (the pass criteria of `examples/rocks`), `prophunt`, `prophunt3d`, `solid` (the depth test of `examples/solid`), `phys`, `pile`, `sparks`, `fluid`, `smoke`, `cloth`, `crowd`, `rays`, `cull` (the indirect draws of `cull`) |
 | `naga` | `naga` on every committed `.wgsl` file |
+
+Each browser check except `phys` also runs the copy checks of `tests/copies/web.mjs`: the bytes of
+each turn with at most 2 allocations are below a bound of the check, and so is the largest single
+request (on a roc-boink host with the frame counter `largest`, after 0.0.9; else it is skipped).
+`b0`, `pile` and `prophunt` also move the time on by 60 to 100 ms once: that turn owes 5 steps or
+more, runs `max_steps` and must allocate as a turn of one step.
 
 Run `scripts/fetch-roc-boink.sh` before the checks on your machine. For the browser checks and
 `tests/gpu/run.sh`, run `scripts/fetch-tools.sh` in the checkout first. The browser checks also
@@ -251,6 +258,21 @@ GPU and compares each buffer after each step: a word is equal, or two F32 are wi
 x86_64, aarch64 and wasm32: it builds one scene program for each target and compares the state hash
 of every step with `tests/determinism/golden.txt`. It needs Zig 0.17.0, Node, and `qemu-aarch64`
 for arm64 on another host. CI runs x64 and wasm32.
+
+`tests/copies/run.sh [x64] [wasm32]` checks that game state is updated in place. Its host
+(`tests/copies/platform/host/host.zig`) keeps the model in a box and calls one turn at a time, as a
+roc-boink host does, and counts the Roc allocations of each turn less the new box. Each case of
+`tests/copies/app.roc` (the B0 game with 1 to 8 steps a turn; a `Loop` with an `Inline` world, a
+cosmetic world, mirrors and a store that follows the bodies, with 1, 5 and 8 steps a turn) runs
+with two entity counts, 10 times apart. After the warm-up, the counts must be at most the bounds of
+`tests/copies/bounds.txt` and the same for both entity counts. A row with `known:` is a copy that
+is there today: it may grow with the entity count, and the check fails when it is gone, so that its
+row becomes 0 0 0.
+
+| To add | Change |
+| --- | --- |
+| a copy case | a part of `Model` and a case in `tests/copies/app.roc`, and its row in `tests/copies/bounds.txt` |
+| a copy mutant | one entry in `tests/copies/mutants.py` |
 
 ## License
 

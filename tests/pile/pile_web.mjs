@@ -12,6 +12,7 @@
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { copyProbe, copyChecks, catchUp } from '../copies/web.mjs';
 
 const [boink, wasm] = process.argv.slice(2, 4).map((f) => path.resolve(f));
 const FRAMES = Number(process.argv[4] ?? 2000);
@@ -95,6 +96,7 @@ page.on('console', (m) => (m.type() === 'error' || /CommandInvalid|ServiceLost/.
 page.on('worker', () => workers++);
 await page.addInitScript(present);
 await page.addInitScript(probe);
+await page.addInitScript(copyProbe);
 await page.goto(url);
 const text = (id) => page.evaluate((id) => document.getElementById(id)?.textContent ?? '', id);
 const hud = async () => Object.fromEntries(((await text('hud')).match(/[a-z]+ \d+/g) ?? []).map((s) => s.split(' ')).map(([k, v]) => [k, Number(v)]));
@@ -136,6 +138,11 @@ check(c.list.every((t) => t.allocs >= 0 && t.allocs <= 2), `at most 2 allocation
 check(stats.moved === 0 && stats.shared === 0 && c.places.length === 1, `the command list keeps its pointer and capacity (moved ${stats.moved}, shared ${stats.shared}, places ${c.places.length})`);
 check(workers > 0, `a Web Worker ran (${workers})`);
 check(errors.length === 0, `no page error (${errors.slice(0, 3).join('; ')})`);
+
+// T2: the bytes of the counted turns (tests/copies/web.mjs).
+await copyChecks(page, check, 'pile');
+// T3: a turn after a stall of 100 ms (6 steps owed, 4 run).
+await catchUp(page, check, 'pile', 100);
 
 await browser.close();
 server.close();

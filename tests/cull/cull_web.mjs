@@ -9,6 +9,7 @@
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { copyProbe, copyChecks } from '../copies/web.mjs';
 
 const [boink, wasm] = process.argv.slice(2, 4).map((f) => path.resolve(f));
 const RUN = process.argv[4] ?? 'gpu';
@@ -112,6 +113,7 @@ page.on('pageerror', (e) => errors.push(e.message));
 page.on('console', (m) => (m.type() === 'error' || /CommandInvalid|PassInvalid/.test(m.text())) && errors.push(m.text()));
 await page.addInitScript(RUN === 'nogpu' ? noGpu : present);
 await page.addInitScript(probe);
+await page.addInitScript(copyProbe);
 await page.addInitScript(pace);
 await page.goto(url);
 const text = (id) => page.evaluate((id) => document.getElementById(id)?.textContent ?? '', id);
@@ -135,6 +137,7 @@ async function record(n) {
   const stats = await page.evaluate(() => ({ moved: window.probeStats(26), shared: window.probeStats(27) }));
   console.log(`allocations per turn ${JSON.stringify(counts(c.list.map((t) => t.allocs)).slice(0, 8))}; counters ${JSON.stringify(stats)}, list places ${c.places.length}`);
   check(c.list.every((t) => t.allocs >= 0 && t.allocs <= 2), 'at most 2 allocations a turn');
+  await copyChecks(page, check, 'cull');
   return { ...c, stats };
 }
 

@@ -15,6 +15,7 @@
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { copyProbe, copyChecks, catchUp } from '../copies/web.mjs';
 
 const [boink, wasm] = process.argv.slice(2, 4).map((f) => path.resolve(f));
 const RUN = process.argv[4] ?? 'local';
@@ -113,6 +114,7 @@ page.on('worker', () => workers++);
 if (RUN === 'nogpu') await page.addInitScript(noGpu);
 else await page.addInitScript(present);
 await page.addInitScript(probe);
+await page.addInitScript(copyProbe);
 await page.goto(url);
 const text = (id) => page.evaluate((id) => document.getElementById(id)?.textContent ?? '', id);
 const hud = async () => Object.fromEntries(((await text('hud')).match(/[a-z]+ \d+/g) ?? []).map((s) => s.split(' ')).map(([k, v]) => [k, Number(v)]));
@@ -207,6 +209,11 @@ if (MODE === 'server') {
   check(two === n, `every turn allocates at most 2 times, also a turn of more steps${RUN === 'nogpu' ? ' and with the effects world on the CPU' : ''}: ${base} (${two} of ${n}; ${JSON.stringify(counts(c.list.map((t) => t.allocs)).slice(0, 4))})`);
 }
 if (MODE === 'lockstep') check(delta('compared') > TURNS / 3 && after.different === 0, `the hashes of the two peers are equal in every step (compared ${delta('compared')}, different ${after.different})`);
+
+// T2: the bytes of the counted turns (tests/copies/web.mjs).
+await copyChecks(page, check, 'prophunt', { largest: MODE !== 'server' });
+// T3: a turn after a stall of 100 ms (6 steps owed, 4 run).
+await catchUp(page, check, 'prophunt', 100);
 
 await browser.close();
 server.close();

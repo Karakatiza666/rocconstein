@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- examples/prophunt: the effects world is gated before the mirrors are placed, and a step where it holds (a late GPU result) places no mirror. Before, the places of each held step stayed in its batch, and a long hold grew the batch past its 4 KB room: the local and lockstep browser checks failed in some runs with a turn of 3 allocations and a request of 9,220 bytes (perf-010).
 - `phys-cpu`: the lists of pairs and solver points of a step (pair keys, contacts, touches, the cache of points, island roots) get room for 8 points a slot of the world, not 4. With 4, the debris of the effects world of examples/prophunt (96 slots, on the CPU with no WebGPU) made steps of about 400 points: the cache of points grew in a late turn, and the `nogpu` browser check failed in some runs with 2 turns of 3 allocations and a request of 23,048 bytes. The results are the same. `tests/copies` has a case `fxcpu` (that effects world with the key script of the browser check), 0 allocations a turn (perf-010).
 - `tests/mutants/packages-phys-cpu.py`: the mutants that the stage 1 edits left stale make the same faults in the new code (Bodies, Narrow, Solve, Keys, Broad); "a Place stops the Kick before it" compiles again. All 83 apply and are killed.
 - `phys-cpu`: the bodies are lists by field (`Bodies`), loops go over the live slots, and the drives of a step are rows sorted by slot (no 13 drive fields to clear on each body). The results are the same (perf-010 W12 S1).

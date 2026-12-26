@@ -672,20 +672,34 @@ serve = |b, at, roles, score, pad, frame, net| {
 }
 
 # Mirrors, the gameplay seals, then the effects world: its room once, debris after a hit, its step.
+# The effects world is gated first: while it holds (a GPU result is late), the mirrors are not
+# placed. Else the places of each held step stay in its batch until it runs again, and a long
+# hold grew the batch past its room in a late turn (perf-010: a lockstep run with a turn of 3
+# allocations, a request of 9,220 bytes). The next step that runs places them at the pose of then.
 seal : W, Draw, Mail, List(Phys.Event) -> (W, Draw, List(Phys.Event))
 seal = |w, pen, mail, events| {
 	{ phys, game: g, stats, things: t, bits: bt } = w
 	{ ports, armed, a, b, fx, mirror, filled, serving, debris, list } = phys
 	fx1 = if (filled) fx else fill(fx)
-	(mirror1, fx2) = mirror.update(a, fx1, mirror_rule)
+	(gated, got) = fx1.gate()
+	held = got == Hold
+	(mirror1, fx2) = if (held) (mirror, gated) else mirror.update(a, gated, mirror_rule)
 	hit = g.score_a.burst
 	fx3 = burst(fx2, g.score_a, debris, 0)
 	(a1, list1) = Link.seal(a, list, mail.mail)
 	(b1, list2) = if (g.mode == Lockstep or serving) Link.seal(b, list1, mail.mail) else (b, list1)
-	(fx4, list3, found) = Link.fx(fx3, list2, mail.readbacks, events)
+	(fx4, list3, found) = if (held) (fx3, list2, events) else fx_step(fx3, list2, mail.readbacks, events)
 	debris1 = if (hit) (debris + burst_size) % debris_count else debris
 	stats1 = { ..stats, bursts: if (hit) stats.bursts + 1 else stats.bursts, mirrors: mirror1.count(), fx_gpu: if (fx4.caps().determinism == Device) 1 else 0, fx_steps: fx4.now() }
 	({ phys: { ports, armed, a: a1, b: b1, fx: fx4, mirror: mirror1, filled: True, serving, debris: debris1, list: list3 }, game: g, stats: stats1, things: t, bits: bt }, pen, found)
+}
+
+# The step of a gated effects world: its events, then its seal (`Link.fx` after the gate).
+fx_step : Sim(Fx), Encoder, Frame.Arrivals, List(Phys.Event) -> (Sim(Fx), Encoder, List(Phys.Event))
+fx_step = |s, list, readbacks, events| {
+	found = s.fold_events(events, |l, e| l.append(e))
+	(sealed, list1) = Link.seal(s, list, readbacks)
+	(sealed, list1, found)
 }
 
 # The effects world's bodies: debris first (they report, so they take the low slots), decoration, room.

@@ -32,7 +32,7 @@ import rocco.RoccoGpu
 # GPU frustum culling with indirect draws (README.md of this folder): 262,144 shapes in a field,
 # culled by `cull` against the camera frustum, with one LOD by distance (spheres near,
 # cylinders, then cubes). The culling writes the arguments of one indirect draw for each LOD;
-# the CPU never names the count in a draw. The counts are read back one step late for the page.
+# the CPU never names the count in a draw. The counts are read back later for the page.
 
 count : U32
 count = 262144
@@ -47,7 +47,8 @@ lod2 : F32
 lod2 = 70
 
 config : Cull.Config
-config = { capacity: count, counts: Bool.True, latency: Fixed(1), max_steps: 1, stall_frames: 30, tag: 1 }
+# `WhenReady`: a step does not wait for the counts of the step before it.
+config = { capacity: count, counts: Bool.True, latency: WhenReady({ max: 4 }), max_steps: 1, stall_frames: 30, tag: 1 }
 
 # The eye and the look of the fly camera.
 Fly : { x : F32, y : F32, z : F32, yaw : F32, pitch : F32 }

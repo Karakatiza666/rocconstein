@@ -2,7 +2,8 @@
 
 Two crowds of 4,092 agents cross a maze to their goals, the demo of `crowd`. The flow field
 and the steering run on the GPU. `Solid.stream_below` of `draw` draws the agents from their
-stream, and the maze is one store of boxes.
+stream. The boxes of the maze are written into one buffer when the maze changes, and
+`Solid.from_buffer` draws them.
 
 | Input | Effect |
 | --- | --- |

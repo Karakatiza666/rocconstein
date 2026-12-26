@@ -144,31 +144,15 @@ first_agents = |{}| {
 	$out
 }
 
-# A wall or a goal of the maze, a box in its cell. Open cells have no entity: the floor is
-# one box under all cells.
-Tile := { index : U32, look : Solid.Look, z : F32, live : Bool }.{
-	pose3 : Tile -> Store.Pose3
-	pose3 = |t| {
-		x = (t.index % cols).to_f32() + 0.5
-		y = (t.index // cols).to_f32() + 0.5
-		{ x, y, z: t.z, qx: 0, qy: 0, qz: 0, qw: 1 }
-	}
-
-	alive : Tile -> Bool
-	alive = |t| t.live
-
-	look : Tile -> Solid.Look
-	look = |t| t.look
-}
-
-# The box of a cell word, if it has one: a tall grey wall or a flat goal plate.
-tile_of : U32, U32 -> [Box(Tile), Open]
-tile_of = |index, word| {
+# A wall or a goal of the maze is a box in its cell: a tall grey wall or a flat goal plate.
+# Open cells have no box: the floor is one box under all cells.
+tile_of : U32 -> [Tile({ colour : U32, half : F32, high : F32, z : F32 }), Open]
+tile_of = |word| {
 	goals = word.shr_zf_wrap(8)
 	half = 0.5 * scale.to_f32()
-	plate = |colour| Box({ index, look: { mesh: Cube, colour, sx: half, sy: half, sz: 0.1 }, z: -0.4, live: True })
+	plate = |colour| Tile({ colour, half, high: 0.1, z: -0.4 })
 	if word.bitwise_and(255) == Field.wall {
-		Box({ index, look: { mesh: Cube, colour: 0xFF90_8070, sx: 0.5, sy: 0.5, sz: 0.5 }, z: 0, live: True })
+		Tile({ colour: 0xFF90_8070, half: 0.5, high: 0.5, z: 0 })
 	} else if goals.bitwise_and(1) != 0 {
 		plate(0xFFC0_00C0)
 	} else if goals.bitwise_and(2) != 0 {
@@ -178,21 +162,35 @@ tile_of = |index, word| {
 	}
 }
 
-# The boxes of the walls and goals of `cells`, in the store that had the boxes before.
-tiles_of : Store(Tile), List(U32) -> Store(Tile)
-tiles_of = |tiles, cells| {
-	var $store = tiles.each({}, |t, _| { ..t, live: False }).sweep()
-	var $i = 0.U64
-	while $i < cells.len() {
-		match tile_of($i.to_u32_wrap(), cells.get($i) ?? 0) {
-			Box(tile) => {
-				$store = $store.spawn3(tile).0
+# Write the boxes of `cells` into `buffer` as cube instances in the 48-byte layout of `Solid`
+# (position, colour, rotation, sizes, kind 0), and give their number. The buffer changes only
+# with the cells, so a frame does not upload them again (`Solid.from_buffer` draws them).
+put_tiles : Encoder, GpuDevice.Buffer, List(U32) -> (Encoder, U32)
+put_tiles = |pen, buffer, cells| {
+	count = cells.fold(
+		0.U32,
+		|n, word|
+			match tile_of(word) {
+				Tile(_) => n + 1
+				Open => n
+			},
+	)
+	var $pen = pen.write_header(buffer, 0, 48 * count)
+	var $i = 0.U32
+	while $i < cols * rows {
+		match tile_of(cells.get($i.to_u64()) ?? 0) {
+			Tile(t) => {
+				x = ($i % cols).to_f32() + 0.5
+				y = ($i // cols).to_f32() + 0.5
+				$pen = $pen.f32(x).f32(y).f32(t.z).u32(t.colour)
+					.f32(0).f32(0).f32(0).f32(1)
+					.f32(t.half).f32(t.half).f32(t.high).u32(0)
 			}
 			Open => {}
 		}
 		$i = $i + 1
 	}
-	$store
+	($pen, count)
 }
 
 # The floor under all cells.
@@ -246,6 +244,8 @@ Crowd : {
 	agents_at : U32,
 	agents : U64,
 	stream_pipeline : U64,
+	# The instances of the walls and goals.
+	tiles : GpuDevice.Buffer,
 }
 
 Gpu_state : [Loading, On(Crowd)]
@@ -254,7 +254,8 @@ Play : {
 	clock : Frame.Clock,
 	solid : Solid,
 	list : Encoder,
-	tiles : Store(Tile),
+	# The boxes that the `tiles` buffer holds.
+	walls : U32,
 	floor : Store(Floor),
 	cells : List(U32),
 	boot : List(Steer.Agent),
@@ -280,9 +281,9 @@ init! = |_flags, ctx| {
 	{
 		play: {
 			clock: Frame.clock(step_ns, 2),
-			solid: Solid.new(65536 + Solid.instance_bytes([cols * rows, 1, 2])),
+			solid: Solid.new(65536 + Solid.instance_bytes([1, 2])),
 			list: Encoder.new({}),
-			tiles: tiles_of(Store.with_capacity3((cols * rows).to_u64()), cells),
+			walls: 0,
 			floor: Store.with_capacity3(1).spawn3({}).0,
 			cells,
 			boot: first_agents({}),
@@ -429,24 +430,24 @@ run_steps = |{ store, pen, settle }, full, steer, steps| {
 # One frame: a click edits the maze, then the fixed steps of the crowd, then the 3D pass.
 frame_step : Play, Frame.Input -> Play
 frame_step = |play, i| {
-	{ clock, solid, list, tiles, floor, cells, boot, settle, gpu, dirty, restarts, settled, changed: _ } = play
+	{ clock, solid, list, walls, floor, cells, boot, settle, gpu, dirty, restarts, settled, changed: _ } = play
 	empty = list.reset()
 	match gpu {
-		Loading => { clock, solid, list: empty, tiles, floor, cells, boot, settle, gpu: Loading, dirty, restarts, settled, changed: 0 }
+		Loading => { clock, solid, list: empty, walls, floor, cells, boot, settle, gpu: Loading, dirty, restarts, settled, changed: 0 }
 		On(on) => {
-			{ store, full, steer, agents_at, agents, stream_pipeline } = on
+			{ store, full, steer, agents_at, agents, stream_pipeline, tiles } = on
 			(cells2, edited) = apply(cells, edit_of(i.controls, i.surface))
-			tiles2 = if edited tiles_of(tiles, cells2) else tiles
 			ticked = Frame.advance(clock, i.now_ns)
 			taken = store.turn(Vsync).take(i.readbacks)
 			# The first frame writes the agents and the cells.
 			first = if (boot.is_empty()) empty else Steer.put_agents(taken, empty, config, 0, boot)
 			upload = dirty or edited
-			(cells_in, settle_in, restarts2) =
+			(cells_in, walls2, settle_in, restarts2) =
 				if upload {
-					(Field.put_cells(taken, first, cells2), settle.touch(), restarts + 1)
+					(with_tiles, count) = put_tiles(Field.put_cells(taken, first, cells2), tiles, cells2)
+					(with_tiles, count, settle.touch(), restarts + 1)
 				} else {
-					(first, settle, restarts)
+					(first, walls, settle, restarts)
 				}
 			ran = run_steps({ store: taken, pen: cells_in, settle: settle_in }, full, steer, ticked.steps)
 			position = match ran.store.current(agents_at) {
@@ -457,7 +458,7 @@ frame_step = |play, i| {
 			drawn =
 				solid.begin(camera, { width: i.surface.width, height: i.surface.height }, light)
 					.batch(floor, 1, 1)
-					.batch(tiles2, 1, cols * rows)
+					.from_buffer({ buffer: tiles.id, mesh: Cube, first: 0, count: walls2 })
 					.stream_below({ pipeline: stream_pipeline, buffer: position, offset: 0, count: half, look: agent_look(colour0) }, sets)
 					.stream_below({ pipeline: stream_pipeline, buffer: position, offset: 24 * half.to_u64(), count: agents.to_u32_wrap() - half, look: agent_look(colour1) }, sets)
 					.finish()
@@ -475,12 +476,12 @@ frame_step = |play, i| {
 				clock: ticked.clock,
 				solid: drawn,
 				list: padded,
-				tiles: tiles2,
+				walls: walls2,
 				floor,
 				cells: cells2,
 				boot: [],
 				settle: ran.settle,
-				gpu: On({ store: ran.store, full, steer, agents_at, agents, stream_pipeline }),
+				gpu: On({ store: ran.store, full, steer, agents_at, agents, stream_pipeline, tiles }),
 				dirty: False,
 				restarts: restarts2,
 				settled: done,
@@ -495,8 +496,8 @@ out = |play| RoccoFrame.out(play.list.bytes(), play.changed, False)
 
 retarget : Play, U64, U64 -> Play
 retarget = |play, target, depth| {
-	{ clock, solid, list, tiles, floor, cells, boot, settle, gpu, dirty, restarts, settled, changed } = play
-	{ clock, solid: solid.retarget(target, depth), list, tiles, floor, cells, boot, settle, gpu, dirty, restarts, settled, changed }
+	{ clock, solid, list, walls, floor, cells, boot, settle, gpu, dirty, restarts, settled, changed } = play
+	{ clock, solid: solid.retarget(target, depth), list, walls, floor, cells, boot, settle, gpu, dirty, restarts, settled, changed }
 }
 
 # The GPU objects, then a new target and depth texture at each resize.
@@ -504,7 +505,7 @@ scene! : Io(Model) => Try({}, GpuDevice.Error)
 scene! = |io| {
 	screen = RoccoGpu.open!(io, "board")?
 	{ device, render, surface: _, size: _ } = screen
-	{ scene, camera: _ } = RoccoGpu.solid!(screen, { limits: [cols * rows, 1, 2], clear: { r: 0.02, g: 0.02, b: 0.05, a: 1 } })?
+	{ scene, camera: _ } = RoccoGpu.solid!(screen, { limits: [1, 2], clear: { r: 0.02, g: 0.02, b: 0.05, a: 1 } })?
 	stream_pipeline = render.pipeline!(Solid.stream_shape_below(Screen, layout, goal_byte))?
 	gpu = Gpu.on(device)
 	plan = Steer.plan(config) ?? crash "crowd: bad config"
@@ -523,7 +524,8 @@ scene! = |io| {
 		Err(Failed(e)) => return Err(e)
 		Err(Refused(_)) => return refuse!(io, "crowd graph refused")
 	}
-	crowd = { store, full, steer, agents_at: Steer.agents_stream(config), agents: config.agents.to_u64(), stream_pipeline: stream_pipeline.id }
+	tiles = device.buffer!({ size: 48 * (cols * rows).to_u64(), usage: [Vertex, CopyDst], owner: App })?
+	crowd = { tiles, store, full, steer, agents_at: Steer.agents_stream(config), agents: config.agents.to_u64(), stream_pipeline: stream_pipeline.id }
 	io.write!(|m| { ..m, play: { ..m.play, solid: m.play.solid.ready(scene), gpu: On(crowd) } })
 	RoccoGpu.follow_solid!(io, screen, scene, |m, t| { ..m, play: retarget(m.play, t.target, t.depth) })
 }

@@ -6,7 +6,7 @@ PACKAGE = "packages/game"
 MUTANTS = [
     # Loop.roc
     ("no turn of the worlds", "Loop.roc", "(physics.turn)(user, turn, mail)", "user"),
-    ("contacts skip the first", "Loop.roc", "ctx, found, 0)\n\t(w3, { physics, mail, draw, contacts", "ctx, found, 1)\n\t(w3, { physics, mail, draw, contacts"),
+    ("contacts skip the first", "Loop.roc", "ctx, found, 0)\n\t(w3, { draw, contacts", "ctx, found, 1)\n\t(w3, { draw, contacts"),
     ("no react_contacts", "Loop.roc", "react_all(w2, physics.react_contacts, ctx, found, 0)", "w2"),
     ("no react_fx", "Loop.roc", "react_all(w2, physics.react_fx, ctx, found, 0)", "w2"),
     ("the contacts buffer is not cleared", "Loop.roc", "contacts.clear()", "contacts"),

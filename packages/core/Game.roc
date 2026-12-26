@@ -156,6 +156,9 @@ Game :: [].{
 	## `ready`: before a step; `False` holds it and the later steps of this frame. Their time
 	## stays owed. `before`: after the start poses are kept, before the systems. `after`: after
 	## `react`, before the sweep.
+	##
+	## Keep functions out of `s`: let the hooks capture them. On nightly-2026-12-16 a record of
+	## functions in `s` can make each step after the first copy the lists of `w` and `s` (P21).
 	Hooks(w, i, s) : {
 		ready : w, s -> (w, s, Bool),
 		before : w, s, Game.Ctx(i) -> (w, s),
@@ -229,8 +232,8 @@ nothing : w, s, Game.Ctx(i) -> (w, s)
 nothing = |w, s, _| (w, s)
 
 # The owed steps of a frame. Steps 1 to 4 are each a function of its own, and the steps after
-# them are a recursion: a second call of the same function in a frame (a loop over `var $w`, a
-# recursion, a sequence of calls) copies each list of `w` that a step writes (PHINP2).
+# them are a recursion. The recursion copies nothing when `s` holds no functions (P21: the
+# copy check runs 8 steps a frame with Loop hooks, tests/copies).
 step_1 : Game.Spec(w, i), w, s, Game.Hooks(w, i, s), { dt : F32, done : U64, n : U64, first : i, later : i } -> (w, s, U64)
 step_1 = |spec, w, s, hooks, at|
 	if at.n < 1 {

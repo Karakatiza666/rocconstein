@@ -11,4 +11,4 @@ phys1 0 0 0
 phys5 0 0 0
 physh 1 24 24 known: a gameplay world with history > 0 allocates one block of 24 bytes (x64; 20 on wasm32) in each step; it does not grow with the body count
 fxh 1 176024 176024 known: a cosmetic world (Mirror.update, Link.fx) with history > 0 allocates one list of 44 bytes a body (x64; 4,000 bodies here) in each step
-phys8 300 27656088 1470312 known: P21, a catch-up frame of more than 5 steps with Loop hooks copies the worlds in each step past the 4 unrolled ones (x64 count at 4,000 bodies). Expected to fail; make it 0 0 0 when Game.step_with no longer recurses
+phys8 0 0 0

@@ -80,9 +80,16 @@ Loop :: [].{
 		{ now_ns, turn, mail, first, later, size } = input
 		{ user, engine } = game
 		turned = { user: (physics.turn)(user, turn, mail), engine }
-		extra = { physics, mail, draw: draw.begin(size), contacts, effects }
-		(next, after_steps) = Game.step_with(spec, turned, { now_ns, first, later }, extra, { ready, before, after })
-		{ physics: _, mail: _, draw: drawn, contacts: c, effects: e } = after_steps
+		# The hooks capture `physics` and `mail`; the state of the steps holds lists only. A record
+		# of functions in it made each step after the first copy the worlds (P21).
+		extra = { draw: draw.begin(size), contacts, effects }
+		hooks = {
+			ready: |w, x| ready(physics, w, x),
+			before: |w, x, ctx| before(physics, w, x, ctx),
+			after: |w, x, ctx| after(physics, mail, w, x, ctx),
+		}
+		(next, after_steps) = Game.step_with(spec, turned, { now_ns, first, later }, extra, hooks)
+		{ draw: drawn, contacts: c, effects: e } = after_steps
 		held = (physics.held)(next.user)
 		{ game: next, draw: drawn.quiet(turn != Vsync), contacts: c, effects: e, held }
 	}
@@ -97,37 +104,35 @@ Loop :: [].{
 	}
 }
 
-# What the hooks of a turn carry.
-Extra(w, i, m) : {
-	physics : Loop.Physics(w, i, m),
-	mail : m,
+# What the steps of a turn carry from hook to hook.
+Extra : {
 	draw : Draw,
 	contacts : List(Phys.Event),
 	effects : List(Phys.Event),
 }
 
-ready : w, Extra(w, i, m) -> (w, Extra(w, i, m), Bool)
-ready = |w, x| {
-	(w2, go) = (x.physics.ready)(w)
+ready : Loop.Physics(w, i, m), w, Extra -> (w, Extra, Bool)
+ready = |physics, w, x| {
+	(w2, go) = (physics.ready)(w)
 	(w2, x, go)
 }
 
 # The gate, then `react_contacts` for each event.
-before : w, Extra(w, i, m), Game.Ctx(i) -> (w, Extra(w, i, m))
-before = |w, x, ctx| {
-	{ physics, mail, draw, contacts, effects } = x
+before : Loop.Physics(w, i, m), w, Extra, Game.Ctx(i) -> (w, Extra)
+before = |physics, w, x, ctx| {
+	{ draw, contacts, effects } = x
 	(w2, found) = (physics.gate)(w, contacts.clear())
 	w3 = react_all(w2, physics.react_contacts, ctx, found, 0)
-	(w3, { physics, mail, draw, contacts: found, effects })
+	(w3, { draw, contacts: found, effects })
 }
 
 # Mirrors, the seals and the cosmetic worlds, then `react_fx` for each of their events.
-after : w, Extra(w, i, m), Game.Ctx(i) -> (w, Extra(w, i, m))
-after = |w, x, ctx| {
-	{ physics, mail, draw, contacts, effects } = x
+after : Loop.Physics(w, i, m), m, w, Extra, Game.Ctx(i) -> (w, Extra)
+after = |physics, mail, w, x, ctx| {
+	{ draw, contacts, effects } = x
 	(w2, drawn, found) = (physics.seal)(w, draw, mail, effects.clear())
 	w3 = react_all(w2, physics.react_fx, ctx, found, 0)
-	(w3, { physics, mail, draw: drawn, contacts, effects: found })
+	(w3, { draw: drawn, contacts, effects: found })
 }
 
 react_all : w, (w, Game.Ctx(i), Phys.Event -> w), Game.Ctx(i), List(Phys.Event), U64 -> w

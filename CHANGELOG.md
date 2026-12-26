@@ -21,6 +21,7 @@
 - fluid `Sph`: fewer dispatches per step. The move is part of the force pass, and it writes the keys of the next substep. The default config takes 41 dispatches (with the new grid build of `gpu-prims`), not 60. `SphKernels.integrate` is gone. After a step, `side` is now always `A`.
 - fluid `Smoke`: a pressure pass does two Jacobi turns in 8 by 8 tiles. The default config takes 24 dispatches, not 44.
 - fluid: the params and colliders are written only when they change. The results are the same.
+- `game` `Loop`: a turn of more than 5 steps no longer copies the worlds (P21). The hooks of `Game.step_with` capture the physics functions, so the state of the steps holds lists only. The copy check case `phys8` is now 0 allocations a turn.
 | Change | Detail |
 | --- | --- |
 | copy check `tests/copies` | a native host (x64 and wasm32) counts the Roc allocations of each turn of the B0 game and of a physics `Loop` with 1,000 and 10,000 entities; a turn must copy no store or world (CI job `copies`) |

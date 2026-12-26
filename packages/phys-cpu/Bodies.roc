@@ -201,21 +201,34 @@ Bodies :: [].{
 	velocity_of : Vec3.Vec3, Vec3.Vec3 -> Phys.Velocity
 	velocity_of = |v, w| { vx: v.x, vy: v.y, vz: v.z, wx: w.x, wy: w.y, wz: w.z }
 
-	## The live slots in ascending order, and the live characters, from the flags.
-	index : List(U8), List(U32), List(U32), List(U32) -> (List(U32), List(U32))
-	index = |flags, kind, alive, chars| {
+	## The live slots in ascending order, the live characters, the live static bodies and the
+	## other live bodies, from the flags.
+	index : List(U8), List(U32), Bodies.Index -> Bodies.Index
+	index = |flags, kind, lists| {
+		{ alive, chars, statics, moving } = lists
 		var $alive = alive.clear()
 		var $chars = chars.clear()
+		var $statics = statics.clear()
+		var $moving = moving.clear()
 		var $i = 0.U64
 		while $i < flags.len() {
 			if Bodies.is_on(flags.get($i) ?? 0, Bodies.live) {
-				$alive = $alive.append($i.to_u32_wrap())
-				if (kind.get($i) ?? 0) == Bodies.kind_character {
-					$chars = $chars.append($i.to_u32_wrap())
+				s = $i.to_u32_wrap()
+				k = kind.get($i) ?? 0
+				$alive = $alive.append(s)
+				if k == Bodies.kind_static {
+					$statics = $statics.append(s)
+				} else {
+					$moving = $moving.append(s)
+				}
+				if k == Bodies.kind_character {
+					$chars = $chars.append(s)
 				}
 			}
 			$i = $i + 1
 		}
-		($alive, $chars)
+		{ alive: $alive, chars: $chars, statics: $statics, moving: $moving }
 	}
+
+	Index : { alive : List(U32), chars : List(U32), statics : List(U32), moving : List(U32) }
 }

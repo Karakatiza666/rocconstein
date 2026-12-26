@@ -9,6 +9,9 @@ Keys :: [].{
 		if n < 2 {
 			return (keys, scratch, counts)
 		}
+		if n <= 32 {
+			return (insertion(keys), scratch, counts)
+		}
 		var $src = keys
 		var $dst = scratch.clear()
 		var $i = 0.U64
@@ -64,6 +67,32 @@ Keys :: [].{
 	}
 }
 
+## In place; for short lists.
+insertion : List(U64) -> List(U64)
+insertion = |keys| {
+	var $list = keys
+	var $i = 1.U64
+	while $i < $list.len() {
+		e = $list.get($i) ?? 0
+		var $j = $i
+		var $moving = True
+		while $moving and $j > 0 {
+			prev = $list.get($j - 1) ?? 0
+			if e < prev {
+				$list = $list.set($j, prev) ?? []
+				$j = $j - 1
+			} else {
+				$moving = False
+			}
+		}
+		if $j != $i {
+			$list = $list.set($j, e) ?? []
+		}
+		$i = $i + 1
+	}
+	$list
+}
+
 digit : U64, U8 -> U64
 digit = |k, shift| k.shr_zf_wrap(shift).bitwise_and(255)
 
@@ -96,3 +125,7 @@ expect {
 }
 expect Keys.sort([], [], []).0 == [] and Keys.sort([5], [], []).0 == [5]
 expect Keys.sort([3, 1, 2, 1], [9, 9], []).0 == [1, 1, 2, 3]
+expect {
+	ks = keys_of(30, 99)
+	Keys.sort(ks, [], []).0 == ks.sort_with(by_value)
+}

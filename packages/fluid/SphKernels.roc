@@ -4,9 +4,8 @@ import math.Math
 import "sph_keys.wgsl" as keys_source : Str
 import "sph_density.wgsl" as density_source : Str
 import "sph_force.wgsl" as force_source : Str
-import "sph_integrate.wgsl" as integrate_source : Str
 
-## The four kernels of an SPH fluid and their CPU twins. A particle is 8 words (x, y, z, vx, vy,
+## The three kernels of an SPH fluid and their CPU twins. A particle is 8 words (x, y, z, vx, vy,
 ## vz, rho, p) and is live when rho is above 0. A collider is 10 words (kind, x, y, z, ex, ey,
 ## ez, vx, vy, vz): kind 0 is a sphere of radius ex, else a box of half sizes. The params window
 ## is 24 words: dt, gx, gy, gz, width, height, depth, bounce, radius, h, mass, rho0, stiffness,
@@ -26,13 +25,10 @@ SphKernels :: [].{
 	density : Rg.Kernel
 	density = kernel(density_source, [(Read, 0), (Read, 32), (Read, 4), (Read, 4), (ReadWrite, 32)], density_twin)
 
-	## Binds params, particles in, starts, sorted, particles out.
+	## Binds params, particles in, starts, sorted, particles out, colliders, keys. The forces,
+	## then the move and the key of the new cell.
 	force : Rg.Kernel
-	force = kernel(force_source, [(Read, 0), (Read, 32), (Read, 4), (Read, 4), (ReadWrite, 32)], force_twin)
-
-	## Binds params, particles in, colliders, particles out.
-	integrate : Rg.Kernel
-	integrate = kernel(integrate_source, [(Read, 0), (Read, 32), (Read, 40), (ReadWrite, 32)], integrate_twin)
+	force = kernel(force_source, [(Read, 0), (Read, 32), (Read, 4), (Read, 4), (ReadWrite, 32), (Read, 40), (ReadWrite, 4)], force_twin)
 }
 
 kernel : Str, List(([Read, ReadWrite, Surface], U32)), Rg.Twin -> Rg.Kernel
@@ -153,18 +149,21 @@ keys_twin = |d, windows| {
 			if i >= n {
 				o
 			} else {
-				p = body_at(input, i)
-				if p.rho > 0 {
-					key = (index_of(p.z, s.cell, s.deps) * s.rows + index_of(p.y, s.cell, s.rows)) * s.cols + index_of(p.x, s.cell, s.cols)
-					Words.set(o, 4 * i, key)
-				} else {
-					Words.set(o, 4 * i, 0xFFFF_FFFF)
-				}
+				Words.set(o, 4 * i, key_of(s, body_at(input, i)))
 			}
 		},
 	)
 	[params, input, out]
 }
+
+# The cell of a live particle, else 0xFFFF_FFFF.
+key_of : Params, Body -> U32
+key_of = |s, p|
+	if p.rho > 0 {
+		(index_of(p.z, s.cell, s.deps) * s.rows + index_of(p.y, s.cell, s.rows)) * s.cols + index_of(p.x, s.cell, s.cols)
+	} else {
+		0xFFFF_FFFF
+	}
 
 low : U32 -> U32
 low = |c| if (c == 0) 0 else c - 1
@@ -260,17 +259,20 @@ force_twin = |d, windows| {
 	input = win(windows, 1)
 	starts = win(windows, 2)
 	sorted = win(windows, 3)
+	colliders = win(windows, 5)
 	s = params_of(params)
 	n = input.len() // 32
-	out = Words.each(
+	count = s.colliders.to_u64().min(colliders.len() // 40)
+	state = Words.each(
 		d.groups,
 		d.workgroup,
-		win(windows, 4),
-		|o, id| {
+		{ out: win(windows, 4), keys: win(windows, 6) },
+		|state_, id| {
 			i = id.x.to_u64()
 			if i >= n {
-				return o
+				return state_
 			}
+			{ out, keys } = state_
 			p = body_at(input, i)
 			if p.rho > 0 {
 				h = s.h
@@ -311,13 +313,15 @@ force_twin = |d, windows| {
 						}
 					},
 				)
-				put_body(o, i, { ..p, vx: p.vx + (ax + s.gx) * s.dt, vy: p.vy + (ay + s.gy) * s.dt, vz: p.vz + (az + s.gz) * s.dt })
+				pushed = { ..p, vx: p.vx + (ax + s.gx) * s.dt, vy: p.vy + (ay + s.gy) * s.dt, vz: p.vz + (az + s.gz) * s.dt }
+				next = moved(s, pushed, colliders, count)
+				{ out: put_body(out, i, next), keys: Words.set(keys, 4 * i, key_of(s, next)) }
 			} else {
-				put_body(o, i, p)
+				{ out: put_body(out, i, p), keys: Words.set(keys, 4 * i, 0xFFFF_FFFF) }
 			}
 		},
 	)
-	[params, input, starts, sorted, out]
+	[params, input, starts, sorted, state.out, colliders, state.keys]
 }
 
 abs : F32 -> F32
@@ -391,7 +395,7 @@ wall = |s, x, v, size|
 		(x, v)
 	}
 
-# One live particle of the integrate pass.
+# The move of one live particle after its forces.
 moved : Params, Body, List(U8), U64 -> Body
 moved = |s, p0, colliders, count| {
 	flat = if (s.flat_z != 0) { ..p0, vz: 0 } else p0
@@ -419,28 +423,4 @@ moved = |s, p0, colliders, count| {
 	} else {
 		walled
 	}
-}
-
-integrate_twin : Rg.Twin
-integrate_twin = |d, windows| {
-	params = win(windows, 0)
-	input = win(windows, 1)
-	colliders = win(windows, 2)
-	s = params_of(params)
-	n = input.len() // 32
-	count = s.colliders.to_u64().min(colliders.len() // 40)
-	out = Words.each(
-		d.groups,
-		d.workgroup,
-		win(windows, 3),
-		|o, id| {
-			i = id.x.to_u64()
-			if i >= n {
-				return o
-			}
-			p = body_at(input, i)
-			put_body(o, i, if (p.rho > 0) moved(s, p, colliders, count) else p)
-		},
-	)
-	[params, input, colliders, out]
 }

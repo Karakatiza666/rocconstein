@@ -13,6 +13,15 @@
 | Draw | the package has none; use `Solid.stream` or `Field` of `draw` |
 | Game use | nothing is read back |
 
+## Passes
+
+| Fluid | Dispatches per step | Default config |
+| --- | --- | --- |
+| `Sph` | `1 + substeps * (grid passes + 2)`; 8 grid passes for up to 4,095 cells | 51 |
+| `Smoke` | advect, diffusion turns, divergence, `ceil(iterations / 2)` pressure passes, project, dye | 24 |
+
+The params and colliders are written only when they change.
+
 ## Determinism
 
 Cosmetic only. The CPU executor is the test oracle. Results on a GPU can differ between devices.

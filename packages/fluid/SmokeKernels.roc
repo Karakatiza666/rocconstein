@@ -6,8 +6,9 @@ import "smoke_divergence.wgsl" as divergence_source : Str
 import "smoke_pressure.wgsl" as pressure_source : Str
 import "smoke_project.wgsl" as project_source : Str
 import "smoke_dye.wgsl" as dye_source : Str
+import "smoke_pressure2.wgsl" as pressure_twice_source : Str
 
-## The six kernels of a stable-fluids grid of `width` by `height` cells and their CPU twins. The
+## The seven kernels of a stable-fluids grid of `width` by `height` cells and their CPU twins. The
 ## velocity of cell (i, j) is the x velocity of its left face and the y velocity of its top face
 ## (a staggered grid); a face on a wall is 0. A dye cell is r, g, b and an unused word. The
 ## params window is 8 words: dt, width, height, splats, viscosity times dt, damping, fade, 0. A
@@ -30,6 +31,11 @@ SmokeKernels :: [].{
 	## Binds params, pressure in, divergence, pressure out.
 	pressure : Rg.Kernel
 	pressure = kernel(pressure_source, [(Read, 0), (Read, 4), (Read, 4), (ReadWrite, 4)], pressure_twin)
+
+	## As `pressure`, two turns in one dispatch: a workgroup is a tile of 8 by 8 cells that
+	## reads two cells past its sides. Give it a `Grid` of 64 items per tile.
+	pressure_twice : Rg.Kernel
+	pressure_twice = kernel(pressure_twice_source, [(Read, 0), (Read, 4), (Read, 4), (ReadWrite, 4)], pressure_twice_twin)
 
 	## Binds params, velocity in, pressure, velocity out.
 	project : Rg.Kernel
@@ -250,17 +256,14 @@ divergence_twin = |d, windows| {
 	[params, vel, out]
 }
 
-pressure_twin : Rg.Twin
-pressure_twin = |d, windows| {
-	params = win(windows, 0)
-	p = win(windows, 1)
-	div = win(windows, 2)
-	s = params_of(params)
+# One weighted Jacobi turn of the pressure `p` into `out`.
+jacobi : Rg.Dispatch, Params, List(U8), List(U8), List(U8) -> List(U8)
+jacobi = |d, s, p, div, out| {
 	w = s.w.to_u64()
-	out = cells(
+	cells(
 		d,
 		s,
-		win(windows, 3),
+		out,
 		|o, c, i, j| {
 			var $sum = 0.F32
 			var $n = 0.F32
@@ -285,6 +288,27 @@ pressure_twin = |d, windows| {
 			Words.set_f32(o, 4 * c, next)
 		},
 	)
+}
+
+pressure_twin : Rg.Twin
+pressure_twin = |d, windows| {
+	params = win(windows, 0)
+	p = win(windows, 1)
+	div = win(windows, 2)
+	out = jacobi(d, params_of(params), p, div, win(windows, 3))
+	[params, p, div, out]
+}
+
+# The GPU kernel takes tiles; here the two turns walk every cell of the grid.
+pressure_twice_twin : Rg.Twin
+pressure_twice_twin = |_, windows| {
+	params = win(windows, 0)
+	p = win(windows, 1)
+	div = win(windows, 2)
+	s = params_of(params)
+	every = { groups: { x: (s.w * s.h + 63) // 64, y: 1, z: 1 }, workgroup: 64 }
+	once = jacobi(every, s, p, div, List.repeat(0, p.len()))
+	out = jacobi(every, s, once, div, win(windows, 3))
 	[params, p, div, out]
 }
 

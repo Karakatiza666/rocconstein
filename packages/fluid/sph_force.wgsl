@@ -1,5 +1,8 @@
-// The new speed of each live particle: the pressure force (spiky gradient), the viscosity
-// (its Laplacian) and gravity. Each pair gets equal and opposite forces.
+// One dispatch for the end of a substep. The new speed of each live particle: the pressure
+// force (spiky gradient), the viscosity (its Laplacian) and gravity; each pair gets equal and
+// opposite forces. Then the particle moves by that speed (at most max_speed), is pushed out of
+// the colliders (spheres and axis aligned boxes, which may move) and is kept inside the walls.
+// The key of its new cell is written for the grid of the next substep (as `sph_keys.wgsl`).
 struct Params {
   dt : f32,
   gx : f32,
@@ -35,11 +38,84 @@ struct Particle { x : f32, y : f32, z : f32, vx : f32, vy : f32, vz : f32, rho :
 @group(0) @binding(3) var<storage, read> sorted : array<u32>;
 @group(0) @binding(4) var<storage, read_write> output : array<Particle>;
 
+// kind 0: a sphere of radius ex. Else a box of half sizes (ex, ey, ez).
+struct Collider { kind : u32, x : f32, y : f32, z : f32, ex : f32, ey : f32, ez : f32, vx : f32, vy : f32, vz : f32 };
+
+@group(0) @binding(5) var<storage, read> colliders : array<Collider>;
+@group(0) @binding(6) var<storage, read_write> keys : array<u32>;
+
 // Particles of one cell beyond this count are not seen as neighbours.
 const PER_CELL : u32 = 64u;
 
 fn index_of(v : f32, count : u32) -> u32 {
   return u32(clamp(v / params.cell, 0.0, f32(count - 1u)));
+}
+
+// The speed along a unit normal (s) after a bounce off a surface that moves at u along it.
+fn bounced(v : f32, u : f32) -> f32 {
+  return min(v - u, 0.0) * (1.0 + params.bounce);
+}
+
+fn meet(p0 : Particle, c : Collider) -> Particle {
+  var p = p0;
+  let dx = p.x - c.x;
+  let dy = p.y - c.y;
+  let dz = p.z - c.z;
+  if (c.kind == 0u) {
+    let reach = c.ex + params.radius;
+    let d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 < reach * reach) {
+      let d = sqrt(d2);
+      var nx = 0.0;
+      var ny = 1.0;
+      var nz = 0.0;
+      if (d > 0.0) {
+        nx = dx / d;
+        ny = dy / d;
+        nz = dz / d;
+      }
+      p.x = c.x + nx * reach;
+      p.y = c.y + ny * reach;
+      p.z = c.z + nz * reach;
+      let into = min((p.vx - c.vx) * nx + (p.vy - c.vy) * ny + (p.vz - c.vz) * nz, 0.0) * (1.0 + params.bounce);
+      p.vx = p.vx - into * nx;
+      p.vy = p.vy - into * ny;
+      p.vz = p.vz - into * nz;
+    }
+    return p;
+  }
+  let ox = c.ex + params.radius - abs(dx);
+  let oy = c.ey + params.radius - abs(dy);
+  let oz = c.ez + params.radius - abs(dz);
+  if (ox <= 0.0 || oy <= 0.0 || oz <= 0.0) {
+    return p;
+  }
+  // Out through the nearest face. A flat fluid never leaves through a z face.
+  if (ox <= oy && (ox <= oz || params.flat_z != 0u)) {
+    let s = select(-1.0, 1.0, dx >= 0.0);
+    p.x = c.x + s * (c.ex + params.radius);
+    p.vx = p.vx - s * bounced(s * p.vx, s * c.vx);
+  } else if (oy <= oz || params.flat_z != 0u) {
+    let s = select(-1.0, 1.0, dy >= 0.0);
+    p.y = c.y + s * (c.ey + params.radius);
+    p.vy = p.vy - s * bounced(s * p.vy, s * c.vy);
+  } else {
+    let s = select(-1.0, 1.0, dz >= 0.0);
+    p.z = c.z + s * (c.ez + params.radius);
+    p.vz = p.vz - s * bounced(s * p.vz, s * c.vz);
+  }
+  return p;
+}
+
+// A position and speed kept between radius and size - radius.
+fn wall(x : f32, v : f32, size : f32) -> vec2<f32> {
+  if (x < params.radius) {
+    return vec2<f32>(params.radius, abs(v) * params.bounce);
+  }
+  if (x > size - params.radius) {
+    return vec2<f32>(size - params.radius, -abs(v) * params.bounce);
+  }
+  return vec2<f32>(x, v);
 }
 
 @compute @workgroup_size(64)
@@ -100,6 +176,41 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
     p.vx = p.vx + (ax + params.gx) * params.dt;
     p.vy = p.vy + (ay + params.gy) * params.dt;
     p.vz = p.vz + (az + params.gz) * params.dt;
+    if (params.flat_z != 0u) {
+      p.vz = 0.0;
+    }
+    p.vx = p.vx * params.damp;
+    p.vy = p.vy * params.damp;
+    p.vz = p.vz * params.damp;
+    let s2 = p.vx * p.vx + p.vy * p.vy + p.vz * p.vz;
+    if (s2 > params.max_speed * params.max_speed) {
+      let k = params.max_speed / sqrt(s2);
+      p.vx = p.vx * k;
+      p.vy = p.vy * k;
+      p.vz = p.vz * k;
+    }
+    p.x = p.x + p.vx * params.dt;
+    p.y = p.y + p.vy * params.dt;
+    p.z = p.z + p.vz * params.dt;
+    for (var c = 0u; c < params.colliders; c++) {
+      p = meet(p, colliders[c]);
+    }
+    let x = wall(p.x, p.vx, params.width);
+    let y = wall(p.y, p.vy, params.height);
+    p.x = x.x;
+    p.vx = x.y;
+    p.y = y.x;
+    p.vy = y.y;
+    if (params.flat_z == 0u) {
+      let z = wall(p.z, p.vz, params.depth);
+      p.z = z.x;
+      p.vz = z.y;
+    }
   }
   output[i] = p;
+  var key = 0xffffffffu;
+  if (p.rho > 0.0) {
+    key = (index_of(p.z, params.deps) * params.rows + index_of(p.y, params.rows)) * params.cols + index_of(p.x, params.cols);
+  }
+  keys[i] = key;
 }

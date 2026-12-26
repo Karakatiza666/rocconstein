@@ -35,6 +35,7 @@ Sph(b, p) :: {
 	cursor : U64,
 	used : U64,
 	colliders : List(F32),
+	sent : Sph.Sent,
 }.{
 
 	## `capacity`: slots of the ring; a full ring overwrites its oldest. `h`: the smoothing
@@ -65,6 +66,10 @@ Sph(b, p) :: {
 		colliders : U32,
 		substeps : U32,
 	}
+
+	## What the params and collider buffers hold: the substep length of the params and the
+	## numbers of the colliders. `written` is false before the first step.
+	Sent : { written : Bool, dt : F32, colliders : List(F32) }
 
 	## A block of `nx` by `ny` by `nz` particles, `spacing` apart, with its corner particle at
 	## (x, y, z), all at the speed (vx, vy, vz). `jitter` moves each one by up to that part of
@@ -175,24 +180,26 @@ Sph(b, p) :: {
 		}
 	}
 
-	## The passes of one substep: cell keys, the grid, density, force, integrate.
+	## The passes of one step: cell keys; then for each substep the grid, density, and force
+	## (with the move and the keys of the next substep).
 	graph : Sph.Config -> Rg.Graph
 	graph = |c| {
 		g = Sph.grid(c)
 		cells = g.cols * g.rows * g.deps
 		scratch = Scan.levels(cells + 1).map_with_index(|_, i| Fixed(6 + i.to_u32_wrap()))
-		build = Grid.passes({ kernel: 4, params: 1, cells, keys: Fixed(2), counts: Fixed(3), starts: Fixed(4), sorted: Fixed(5), scratch })
+		build = Grid.passes({ kernel: 3, params: 1, cells, keys: Fixed(2), counts: Fixed(3), starts: Fixed(4), sorted: Fixed(5), scratch })
 		neighbours = [Params(0), Cur(0), Fixed(4), Fixed(5), Next(0)]
-		{
-			kernels: [SphKernels.keys, SphKernels.density, SphKernels.force, SphKernels.integrate].concat(Grid.kernels),
-			passes: [{ kernel: 0, binds: [Params(0), Cur(0), Fixed(2)], items: Slots, repeat: 1 }]
-				.concat(build)
-				.concat([
-					{ kernel: 1, binds: neighbours, items: Slots, repeat: 1 },
-					{ kernel: 2, binds: neighbours, items: Slots, repeat: 1 },
-					{ kernel: 3, binds: [Params(0), Cur(0), Fixed(1), Next(0)], items: Slots, repeat: 1 },
-				]),
+		substep = build.concat([
+			{ kernel: 1, binds: neighbours, items: Slots, repeat: 1 },
+			{ kernel: 2, binds: neighbours.concat([Fixed(1), Fixed(2)]), items: Slots, repeat: 1 },
+		])
+		var $passes = [{ kernel: 0, binds: [Params(0), Cur(0), Fixed(2)], items: Slots, repeat: 1 }]
+		var $run = 0.U32
+		while $run < runs_of(c) {
+			$passes = $passes.concat(substep)
+			$run = $run + 1
 		}
+		{ kernels: [SphKernels.keys, SphKernels.density, SphKernels.force].concat(Grid.kernels), passes: $passes }
 	}
 
 	## A fluid on a store and graph made elsewhere. `buffers`: the two particle buffers.
@@ -206,6 +213,7 @@ Sph(b, p) :: {
 		cursor: 0,
 		used: 0,
 		colliders: List.with_capacity(10 * Sph.collider_limit(cfg).to_u64()),
+		sent: { written: Bool.False, dt: 0, colliders: List.with_capacity(10 * Sph.collider_limit(cfg).to_u64()) },
 	}
 
 	## Load task: the buffers (owner `App`) and pipelines of a fluid. `maker` has
@@ -276,7 +284,7 @@ Sph(b, p) :: {
 	## Write the particles of a block into the ring, at most `capacity` of them.
 	emit : Sph(b, p), e, Sph.Block -> (Sph(b, p), e) where [e.write_header : e, b, U64, U32 -> e, e.u32 : e, U32 -> e]
 	emit = |fx, pen, block| {
-		{ store, compiled, cfg, buffers: bufs, mass, cursor: at, used, colliders } = fx
+		{ store, compiled, cfg, buffers: bufs, mass, cursor: at, used, colliders, sent } = fx
 		cap = cfg.capacity.to_u64()
 		layers = if (cfg.dims == D2) 1 else block.nz
 		count = (block.nx.to_u64() * block.ny.to_u64() * layers.to_u64()).min(cap)
@@ -285,14 +293,14 @@ Sph(b, p) :: {
 		rest = count - head
 		written = if (rest == 0) first else write_block(store.put_range(first, 0, 0, rest.to_u32_wrap()), cfg, block, at, head, rest)
 		next = if (cap == 0) 0 else (at + count) % cap
-		({ store, compiled, cfg, buffers: bufs, mass, cursor: next, used: (used + count).min(cap), colliders }, written)
+		({ store, compiled, cfg, buffers: bufs, mass, cursor: next, used: (used + count).min(cap), colliders, sent }, written)
 	}
 
 	## Forget the colliders. They stay for every step until this.
 	clear_colliders : Sph(b, p) -> Sph(b, p)
 	clear_colliders = |fx| {
-		{ store, compiled, cfg, buffers: bufs, mass, cursor: at, used, colliders } = fx
-		{ store, compiled, cfg, buffers: bufs, mass, cursor: at, used, colliders: colliders.clear() }
+		{ store, compiled, cfg, buffers: bufs, mass, cursor: at, used, colliders, sent } = fx
+		{ store, compiled, cfg, buffers: bufs, mass, cursor: at, used, colliders: colliders.clear(), sent }
 	}
 
 	## A sphere that the fluid flows round, in box coordinates, moving at (vx, vy, vz). Past
@@ -333,7 +341,9 @@ Sph(b, p) :: {
 		}
 	}
 
-	## One step of `dt` seconds: the params and colliders, then `substeps` runs of the graph.
+	## One step of `dt` seconds: the passes of `substeps` substeps, and before them the params
+	## and the colliders if they differ from those of the last step. So the pen of every step must
+	## reach the GPU.
 	step : Sph(b, p), e, F32 -> (Sph(b, p), e)
 		where [
 			e.write_header : e, b, U64, U32 -> e,
@@ -345,48 +355,52 @@ Sph(b, p) :: {
 			e.read_buffer : e, b, U64, U32, { tag : U32, stamp : U64 } -> e,
 		]
 	step = |fx, pen, dt| {
-		{ store, compiled, cfg, buffers: bufs, mass, cursor: at, used, colliders } = fx
+		{ store, compiled, cfg, buffers: bufs, mass, cursor: at, used, colliders, sent } = fx
 		g = Sph.grid(cfg)
-		runs = if (cfg.substeps == 0) 1 else cfg.substeps
+		runs = runs_of(cfg)
+		sub_dt = dt / runs.to_f32()
 		count = (colliders.len() // 10).to_u32_wrap()
 		damp = 1 - cfg.drag * dt / runs.to_f32()
-		p0 = store.params(pen, 0, 96)
-			.u32((dt / runs.to_f32()).to_bits())
-			.u32(cfg.gravity.x.to_bits())
-			.u32(cfg.gravity.y.to_bits())
-			.u32(cfg.gravity.z.to_bits())
-			.u32(cfg.bounds.width.to_bits())
-			.u32(cfg.bounds.height.to_bits())
-			.u32(cfg.bounds.depth.to_bits())
-			.u32(cfg.bounce.to_bits())
-			.u32(cfg.radius.to_bits())
-			.u32(cfg.h.to_bits())
-			.u32(mass.to_bits())
-			.u32(cfg.rest_density.to_bits())
-			.u32(cfg.stiffness.to_bits())
-			.u32(cfg.viscosity.to_bits())
-			.u32(poly6(cfg.h).to_bits())
-			.u32(spiky(cfg.h).to_bits())
-			.u32(g.cell.to_bits())
-			.u32(g.cols)
-			.u32(g.rows)
-			.u32(g.deps)
-			.u32(count)
-			.u32(cfg.max_speed.to_bits())
-			.u32(if (cfg.dims == D2) 1 else 0)
-			.u32((if (damp > 0) damp else 0).to_bits())
-		p1 = Grid.params(store, p0, 1, { n: cfg.capacity, cells: g.cols * g.rows * g.deps })
-		p2 = if (count == 0) p1 else write_colliders(store.put_range(p1, 1, 0, count), colliders, 0)
-		var $store = store
-		var $pen = p2
-		var $run = 0.U32
-		while $run < runs {
-			(next, written) = $store.step(compiled, $pen)
-			$store = next
-			$pen = written
-			$run = $run + 1
-		}
-		({ store: $store, compiled, cfg, buffers: bufs, mass, cursor: at, used, colliders }, $pen)
+		# Taken apart, so that the copy below writes into the list in place.
+		{ written, dt: last_dt, colliders: last } = sent
+		new_colliders = colliders != last
+		# The count of the colliders is in the params.
+		p0 =
+			if written and sub_dt == last_dt and !new_colliders {
+				pen
+			} else {
+				store.params(pen, 0, 96)
+					.u32(sub_dt.to_bits())
+					.u32(cfg.gravity.x.to_bits())
+					.u32(cfg.gravity.y.to_bits())
+					.u32(cfg.gravity.z.to_bits())
+					.u32(cfg.bounds.width.to_bits())
+					.u32(cfg.bounds.height.to_bits())
+					.u32(cfg.bounds.depth.to_bits())
+					.u32(cfg.bounce.to_bits())
+					.u32(cfg.radius.to_bits())
+					.u32(cfg.h.to_bits())
+					.u32(mass.to_bits())
+					.u32(cfg.rest_density.to_bits())
+					.u32(cfg.stiffness.to_bits())
+					.u32(cfg.viscosity.to_bits())
+					.u32(poly6(cfg.h).to_bits())
+					.u32(spiky(cfg.h).to_bits())
+					.u32(g.cell.to_bits())
+					.u32(g.cols)
+					.u32(g.rows)
+					.u32(g.deps)
+					.u32(count)
+					.u32(cfg.max_speed.to_bits())
+					.u32(if (cfg.dims == D2) 1 else 0)
+					.u32((if (damp > 0) damp else 0).to_bits())
+			}
+		# The params of the grid never change.
+		p1 = if (written) p0 else Grid.params(store, p0, 1, { n: cfg.capacity, cells: g.cols * g.rows * g.deps })
+		p2 = if (count == 0 or !new_colliders) p1 else write_colliders(store.put_range(p1, 1, 0, count), colliders, 0)
+		copy = if (new_colliders) copy_numbers(last.clear(), colliders, 0) else last
+		(next, p3) = store.step(compiled, p2)
+		({ store: next, compiled, cfg, buffers: bufs, mass, cursor: at, used, colliders, sent: { written: Bool.True, dt: sub_dt, colliders: copy } }, p3)
 	}
 
 	## For a CPU fluid: a `WriteBuffer` of its particles into `buffer` (`capacity` records of
@@ -398,6 +412,18 @@ Sph(b, p) :: {
 			Err(_) => pen
 		}
 }
+
+runs_of : Sph.Config -> U32
+runs_of = |c| if (c.substeps == 0) 1 else c.substeps
+
+# `from` appended to `out` number by number, so that neither list is shared and each keeps its
+# room.
+copy_numbers : List(F32), List(F32), U64 -> List(F32)
+copy_numbers = |out, from, i|
+	match from.get(i) {
+		Ok(x) => copy_numbers(out.append(x), from, i + 1)
+		Err(_) => out
+	}
 
 max_cells : U64
 max_cells = 262144
@@ -425,14 +451,14 @@ Fields : { x : F32, y : F32, z : F32, ex : F32, ey : F32, ez : F32, vx : F32, vy
 # Appends one by one: a list literal would allocate on every step.
 add_collider : Sph(b, p), F32, Fields -> Sph(b, p)
 add_collider = |fx, kind, f| {
-	{ store, compiled, cfg, buffers: bufs, mass, cursor: at, used, colliders } = fx
+	{ store, compiled, cfg, buffers: bufs, mass, cursor: at, used, colliders, sent } = fx
 	kept =
 		if colliders.len() < 10 * Sph.collider_limit(cfg).to_u64() {
 			colliders.append(kind).append(f.x).append(f.y).append(f.z).append(f.ex).append(f.ey).append(f.ez).append(f.vx).append(f.vy).append(f.vz)
 		} else {
 			colliders
 		}
-	{ store, compiled, cfg, buffers: bufs, mass, cursor: at, used, colliders: kept }
+	{ store, compiled, cfg, buffers: bufs, mass, cursor: at, used, colliders: kept, sent }
 }
 
 # The half sizes of the axis aligned box round a turned box.
@@ -624,7 +650,13 @@ expect {
 	Rg.check(Sph.spec(full), Sph.graph(full), Rg.default_limits).is_ok() and Rg.check(Sph.spec(flat), Sph.graph(flat), Rg.default_limits).is_ok()
 }
 
-expect SphKernels.force.gpu.source.contains("fn main(") and SphKernels.integrate.gpu.bindings.len() == 4
+expect SphKernels.force.gpu.source.contains("fn main(") and SphKernels.force.gpu.bindings.len() == 7
+
+# The keys once, then 8 passes of the grid (a scan of one level), density and force a substep.
+expect {
+	cfg = Sph.config(1000)
+	Sph.graph(cfg).passes.len() == 1 + 5 * 10 and Sph.graph({ ..cfg, substeps: 0 }).passes.len() == 11
+}
 
 # A block at the spacing of the mass has the rest density in its middle: in 3D and in one plane.
 expect {
@@ -894,7 +926,7 @@ expect {
 	target : Cpu.Buf
 	target = { id: 50, len: 64 }
 	words = r.fx.upload(r.cpu, rec, target).words
-	words.take_first(4) == [0x0201, 50, 0, 64] and words.drop_first(4) == Words.words_of(bytes_now(r)) and r.fx.side() == B and run_of(bare(2)).fx.side() == A and advance(r, 0.1).fx.side() == A and r.fx.buffers().b.id == 2
+	words.take_first(4) == [0x0201, 50, 0, 64] and words.drop_first(4) == Words.words_of(bytes_now(r)) and r.fx.side() == A and run_of(bare(2)).fx.side() == A and advance(r, 0.1).fx.side() == A and r.fx.buffers().b.id == 2
 }
 
 # Momentum: with no gravity and no wall in reach, the pressure and the viscosity keep the sum
@@ -980,4 +1012,32 @@ expect {
 	gone = fx.mirror(world3.remove(a), a, Sphere({ r: 0.5 })).colliders
 	sizes = boxed.drop_first(4).take_first(3)
 	mirrored == [0, 1, 2, 3, 0.5, 0.5, 0.5, 0, 0, 0] and boxed.take_first(4) == [1, 1, 2, 3] and near(sizes.get(0) ?? 0, 2, 0.001) and near(sizes.get(1) ?? 0, 1, 0.001) and near(sizes.get(2) ?? 0, 3, 0.001) and other == [] and gone == []
+}
+
+# The params and colliders are written only when they change: a mark in each buffer stays over a
+# step with the same input, and goes when the length or a collider changes.
+expect {
+	cfg = { ..bare(4), substeps: 2 }
+	r0 = seed_with(run_of(cfg), [still(0.5, 0.5, 0.5)])
+	r1 = advance({ ..r0, fx: r0.fx.sphere(ball(0.9, 0.9, 0.9, 0.01, 0)) }, 0.01)
+	mark = |r| {
+		params = r.fx.store.params(r.cpu, 0, 4).u32(123)
+		{ ..r, cpu: r.fx.store.put_range(params, 1, 0, 1).u32(77).u32(0).u32(0).u32(0).u32(0).u32(0).u32(0).u32(0).u32(0).u32(0) }
+	}
+	# The params buffer is after the two particle buffers, three streams, two grid streams and
+	# the scan stream.
+	params_id = (Rg.layout(Sph.spec(cfg)) ?? []).len().to_u32_wrap()
+	first_of = |r| Words.get(r.cpu.bytes_at(params_id.to_u64()), 0)
+	kind_of = |r|
+		match r.fx.store.current(1) {
+			Ok(c) => Words.get(r.cpu.bytes_of(c.buf), 0)
+			Err(_) => 0
+		}
+	same = advance(mark(r1), 0.01)
+	again = advance({ ..same, fx: same.fx.clear_colliders().sphere(ball(0.9, 0.9, 0.9, 0.01, 0)) }, 0.01)
+	longer = advance(mark(again), 0.02)
+	moved_ = advance({ ..mark(longer), fx: longer.fx.clear_colliders().sphere(ball(0.8, 0.9, 0.9, 0.01, 0)) }, 0.02)
+	first_of(same) == 123 and kind_of(same) == 77 and first_of(again) == 123 and kind_of(again) == 77
+		and first_of(longer) == F32.to_bits(0.01) and kind_of(longer) == 77
+		and first_of(moved_) == F32.to_bits(0.01) and kind_of(moved_) == 0 and moved_.cpu.faults() == []
 }

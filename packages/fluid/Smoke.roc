@@ -28,6 +28,7 @@ Smoke(b, p) :: {
 	buffers : { a : { buf : b, id : U64 }, b : { buf : b, id : U64 } },
 	params : b,
 	splats : U32,
+	sent : { dt : F32, splats : U32 },
 }.{
 
 	## `iterations`: Jacobi turns of the pressure in each step. `viscosity`: in cells squared per
@@ -71,7 +72,8 @@ Smoke(b, p) :: {
 		tag: 3,
 	}
 
-	## The passes of one step.
+	## The passes of one step. A pressure pass does two Jacobi turns in one dispatch; an odd
+	## count of turns ends with one pass of one turn.
 	graph : Smoke.Config -> Rg.Graph
 	graph = |c| {
 		diffusion =
@@ -81,12 +83,14 @@ Smoke(b, p) :: {
 				[]
 			}
 		{
-			kernels: [SmokeKernels.advect, SmokeKernels.diffuse, SmokeKernels.divergence, SmokeKernels.pressure, SmokeKernels.project, SmokeKernels.dye],
+			kernels: [SmokeKernels.advect, SmokeKernels.diffuse, SmokeKernels.divergence, SmokeKernels.pressure, SmokeKernels.project, SmokeKernels.dye, SmokeKernels.pressure_twice],
 			passes: [{ kernel: 0, binds: [Params(0), Params(1), Cur(1), Next(1), Fixed(3)], items: Slots, repeat: 1 }]
 				.concat(diffusion)
 				.concat([
 					{ kernel: 2, binds: [Params(0), Cur(1), Fixed(4)], items: Slots, repeat: 1 },
-					{ kernel: 3, binds: [Params(0), Cur(2), Fixed(4), Next(2)], items: Slots, repeat: c.iterations },
+				])
+				.concat(pressure_passes(c))
+				.concat([
 					{ kernel: 4, binds: [Params(0), Cur(1), Cur(2), Next(1)], items: Slots, repeat: 1 },
 					{ kernel: 5, binds: [Params(0), Params(1), Cur(1), Cur(0), Next(0)], items: Slots, repeat: 1 },
 				]),
@@ -96,7 +100,7 @@ Smoke(b, p) :: {
 	## A fluid on a store and graph made elsewhere. `buffers`: the two dye buffers. `params`:
 	## the params buffer of the store.
 	from : Smoke.Config, Rg.Store(b), Rg.Compiled(p), { a : { buf : b, id : U64 }, b : { buf : b, id : U64 } }, b -> Smoke(b, p)
-	from = |cfg, store, compiled, pair, params| { store, compiled, cfg, buffers: pair, params, splats: 0 }
+	from = |cfg, store, compiled, pair, params| { store, compiled, cfg, buffers: pair, params, splats: 0, sent: { dt: 0, splats: unsent } }
 
 	## Load task: the buffers (owner `App`) and pipelines of a fluid. `maker` has
 	## `core.GpuDevice.buffer!`, `compiler` is `core.Gpu`, `id` gives a buffer's handle.
@@ -159,7 +163,7 @@ Smoke(b, p) :: {
 	## is left out. It makes no allocation.
 	splat : Smoke(b, p), e, Smoke.Splat -> (Smoke(b, p), e) where [e.write_header : e, b, U64, U32 -> e, e.u32 : e, U32 -> e]
 	splat = |fx, pen, s| {
-		{ store, compiled, cfg, buffers: bufs, params, splats } = fx
+		{ store, compiled, cfg, buffers: bufs, params, splats, sent } = fx
 		if splats < Smoke.max_splats {
 			written = pen.write_header(params, 256 + 32 * splats.to_u64(), 32)
 				.u32(s.x.to_bits())
@@ -170,13 +174,14 @@ Smoke(b, p) :: {
 				.u32(s.r.to_bits())
 				.u32(s.g.to_bits())
 				.u32(s.b.to_bits())
-			({ store, compiled, cfg, buffers: bufs, params, splats: splats + 1 }, written)
+			({ store, compiled, cfg, buffers: bufs, params, splats: splats + 1, sent }, written)
 		} else {
-			({ store, compiled, cfg, buffers: bufs, params, splats }, pen)
+			({ store, compiled, cfg, buffers: bufs, params, splats, sent }, pen)
 		}
 	}
 
-	## One step of `dt` seconds with the splats since the last step.
+	## One step of `dt` seconds with the splats since the last step. The params are written only
+	## when `dt` or the count of splats changes, so the pen of every step must reach the GPU.
 	step : Smoke(b, p), e, F32 -> (Smoke(b, p), e)
 		where [
 			e.write_header : e, b, U64, U32 -> e,
@@ -188,22 +193,27 @@ Smoke(b, p) :: {
 			e.read_buffer : e, b, U64, U32, { tag : U32, stamp : U64 } -> e,
 		]
 	step = |fx, pen, dt| {
-		{ store, compiled, cfg, buffers: bufs, params, splats } = fx
+		{ store, compiled, cfg, buffers: bufs, params, splats, sent } = fx
 		keep = |loss| {
 			part = 1 - loss * dt
 			if (part > 0) part else 0
 		}
-		p0 = store.params(pen, 0, 32)
-			.u32(dt.to_bits())
-			.u32(cfg.width)
-			.u32(cfg.height)
-			.u32(splats)
-			.u32((cfg.viscosity * dt).to_bits())
-			.u32(keep(cfg.drag).to_bits())
-			.u32(keep(cfg.fade).to_bits())
-			.u32(0)
+		p0 =
+			if dt == sent.dt and splats == sent.splats {
+				pen
+			} else {
+				store.params(pen, 0, 32)
+					.u32(dt.to_bits())
+					.u32(cfg.width)
+					.u32(cfg.height)
+					.u32(splats)
+					.u32((cfg.viscosity * dt).to_bits())
+					.u32(keep(cfg.drag).to_bits())
+					.u32(keep(cfg.fade).to_bits())
+					.u32(0)
+			}
 		(next, p1) = store.step(compiled, p0)
-		({ store: next, compiled, cfg, buffers: bufs, params, splats: 0 }, p1)
+		({ store: next, compiled, cfg, buffers: bufs, params, splats: 0, sent: { dt, splats } }, p1)
 	}
 
 	## For a CPU fluid: a `WriteBuffer` of its dye into `buffer` (`width * height` colours of 16
@@ -214,6 +224,28 @@ Smoke(b, p) :: {
 			Ok(c) => write_bytes(pen.write_header(buffer, 0, 16 * fx.cfg.width * fx.cfg.height), cpu.bytes_of(c.buf), 0)
 			Err(_) => pen
 		}
+}
+
+# No step has sent params yet: more splats than a step can have.
+unsent : U32
+unsent = 0xFFFF_FFFF
+
+# The pressure passes: the groups of the two-turn kernel are tiles of 8 by 8 cells.
+pressure_passes : Smoke.Config -> List(Rg.Pass)
+pressure_passes = |c| {
+	binds = [Params(0), Cur(2), Fixed(4), Next(2)]
+	tiles = Grid({ x: (c.width + 7) // 8 * 64, y: (c.height + 7) // 8, z: 1 })
+	twice =
+		if c.iterations >= 2 {
+			[{ kernel: 6, binds, items: tiles, repeat: c.iterations // 2 }]
+		} else {
+			[]
+		}
+	if c.iterations % 2 == 1 {
+		twice.append({ kernel: 3, binds, items: Slots, repeat: 1 })
+	} else {
+		twice
+	}
 }
 
 # The params buffer in the order of `Rg.layout` of `spec`: after the six buffers of the three
@@ -360,6 +392,12 @@ expect {
 	plain.passes.len() == 5 and thick.passes.len() == 6 and none.passes.len() == 5
 }
 
+# 40 turns are 20 dispatches, 7 turns are 4, one turn is 1, none is none.
+expect {
+	runs = |n| Smoke.graph({ ..Smoke.config(8, 8), iterations: n }).passes.fold(0, |total, p| total + p.repeat)
+	runs(40) == 24 and runs(7) == 8 and runs(1) == 5 and runs(0) == 4
+}
+
 expect SmokeKernels.pressure.gpu.source.contains("fn main(") and SmokeKernels.dye.gpu.bindings.len() == 5
 
 # Nothing moves and nothing shows with no input.
@@ -498,3 +536,19 @@ expect {
 
 # A grid of no cells is refused.
 expect Smoke.on_cpu(Smoke.config(0, 4)).is_err()
+
+# Two turns in one dispatch give the bytes of two dispatches of one turn, on a grid that is not a
+# whole number of tiles.
+expect {
+	cfg = { ..still(19, 11), iterations: 2 }
+	field = |i, j| (((i * 7 + j * 3) % 5).to_f32() - 2, ((i * 3 + j * 11) % 7).to_f32() - 3)
+	r = advance(start(run_of(cfg), field, 0, 0), 0.001)
+	params = Words.bytes_of([0, 19, 11, 0, 0, 0, 0, 0])
+	div = bytes_now(advance(start(run_of({ ..cfg, iterations: 0 }), field, 0, 0), 0.001), 4)
+	zero = List.repeat(0, 4 * 19 * 11)
+	d = { groups: { x: 4, y: 1, z: 1 }, workgroup: 64 }
+	one_turn = SmokeKernels.pressure.twin
+	once = one_turn(d, [params, zero, div, zero]).get(3) ?? []
+	two = one_turn(d, [params, once, div, zero]).get(3) ?? []
+	bytes_now(r, 2) == two and two != zero and r.cpu.faults() == []
+}

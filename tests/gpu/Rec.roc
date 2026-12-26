@@ -45,6 +45,12 @@ Rec :: { cpu : Cpu, out : List(Str), wid : U64, woff : U64, wleft : U64, wbytes 
 		{ cpu: cpu.dispatch_groups(pipe, g, n), out: out.append("[\"dispatch\",${pipe.to_str()},${g.x.to_str()},${g.y.to_str()},${g.z.to_str()}]"), wid, woff, wleft, wbytes }
 	}
 
+	dispatch_indirect : Rec, U32, Cpu.Buf, U64, U32 -> Rec
+	dispatch_indirect = |t, pipe, args, offset, n| {
+		{ cpu, out, wid, woff, wleft, wbytes } = t
+		{ cpu: cpu.dispatch_indirect(pipe, args, offset, n), out: out.append("[\"dispatch_indirect\",${pipe.to_str()},${args.id.to_str()},${offset.to_str()}]"), wid, woff, wleft, wbytes }
+	}
+
 	bind_at : Rec, U64, U64, U64 -> Rec
 	bind_at = |t, id, offset, size| {
 		{ cpu, out, wid, woff, wleft, wbytes } = t

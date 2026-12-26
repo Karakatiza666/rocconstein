@@ -179,6 +179,9 @@ Pen :: { cpu : Cpu, posts : List({ port : U32, stamp : U64, bytes : List(U8) }) 
 	dispatch_groups : Pen, U32, { x : U32, y : U32, z : U32 }, U32 -> Pen
 	dispatch_groups = |p, pipe, groups, n| p.on_cpu(|c| c.dispatch_groups(pipe, groups, n))
 
+	dispatch_indirect : Pen, U32, Cpu.Buf, U64, U32 -> Pen
+	dispatch_indirect = |p, pipe, args, offset, n| p.on_cpu(|c| c.dispatch_indirect(pipe, args, offset, n))
+
 	bind_at : Pen, U64, U64, U64 -> Pen
 	bind_at = |p, id, offset, size| p.on_cpu(|c| c.bind_at(id, offset, size))
 

@@ -21,8 +21,8 @@ function parse(line) {
   return JSON.parse(text.slice(5));
 }
 
-// The words of a `core.Encoder` list as the records of the other cases: WriteBuffer (0x0201)
-// and DispatchGroups (0x0205) with its entries.
+// The words of a `core.Encoder` list as the records of the other cases: WriteBuffer (0x0201),
+// DispatchGroups (0x0205) and DispatchIndirect (0x0209) with their entries.
 // No case of this repository prints a `list` or a `draw`: tests/rocco/web.sh of roc-boink runs
 // this file from its pinned checkout of this repository on its particle cases
 // (tests/rocco/particles). Keep this decoder and the particle draw check below.
@@ -42,6 +42,11 @@ function decode(hex, kernels) {
       if (n !== kernels[u(a) - 1].slots.length) throw new Error('dispatch entries do not match the kernel');
       out.push(['dispatch', u(a) - 1, u(a + 1), u(a + 2), u(a + 3)]);
       for (let j = 0; j < n; j++) { const e = a + 5 + 5 * j; out.push(['bind', u(e), u(e + 1), u(e + 3)]); }
+    } else if (op === 0x0209) {
+      const n = u(a + 4);
+      if (n !== kernels[u(a) - 1].slots.length) throw new Error('dispatch entries do not match the kernel');
+      out.push(['dispatch_indirect', u(a) - 1, u(a + 1), u(a + 2)]);
+      for (let j = 0; j < n; j++) { const e = a + 5 + 5 * j; out.push(['bind', u(e), u(e + 1), u(e + 3)]); }
     } else throw new Error(`unknown record ${op.toString(16)}`);
     i += len;
   }
@@ -60,7 +65,7 @@ async function replay(c) {
   const bufs = new Map();
   for (const b of c.buffers) {
     const init = b.init === undefined ? null : bytesOf(b.init);
-    const buf = d.createBuffer({ size: Math.max(4, init ? init.length : b.size), usage: U.STORAGE | U.COPY_SRC | U.COPY_DST | U.VERTEX });
+    const buf = d.createBuffer({ size: Math.max(4, init ? init.length : b.size), usage: U.STORAGE | U.COPY_SRC | U.COPY_DST | U.VERTEX | U.INDIRECT });
     if (init) d.queue.writeBuffer(buf, 0, init);
     bufs.set(b.id, buf);
   }
@@ -85,14 +90,16 @@ async function replay(c) {
       if (op === 'write') { const n = a[2].length / 2; enc.copyBufferToBuffer(upload, at, bufs.get(a[0]), a[1], n); at += n; }
       else if (op === 'clear') enc.clearBuffer(bufs.get(a[0]), a[1], a[2] || undefined);
       else if (op === 'copy') enc.copyBufferToBuffer(bufs.get(a[0]), a[1], bufs.get(a[2]), a[3], a[4]);
-      else if (op === 'dispatch') {
+      else if (op === 'dispatch' || op === 'dispatch_indirect') {
         const [pipe, x, y, z] = a;
         const entries = c.kernels[pipe].slots.map((binding, j) => { const [, id, offset, size] = cmds[i + 1 + j]; return { binding, resource: { buffer: bufs.get(id), offset, size: size || undefined } }; });
         i += entries.length;
         const pass = enc.beginComputePass();
         pass.setPipeline(pipes[pipe]);
         pass.setBindGroup(0, d.createBindGroup({ layout: pipes[pipe].getBindGroupLayout(0), entries }));
-        pass.dispatchWorkgroups(x, y, z);
+        // `dispatch_indirect`: the workgroups are three words of buffer x at byte y.
+        if (op === 'dispatch_indirect') pass.dispatchWorkgroupsIndirect(bufs.get(x), y);
+        else pass.dispatchWorkgroups(x, y, z);
         pass.end();
         dispatches++;
       }

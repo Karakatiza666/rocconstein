@@ -404,6 +404,7 @@ GpuBack(b, p) :: {
 			e.u32 : e, U32 -> e,
 			e.f32 : e, F32 -> e,
 			e.dispatch_groups : e, p, { x : U32, y : U32, z : U32 }, U32 -> e,
+			e.dispatch_indirect : e, p, b, U64, U32 -> e,
 			e.bind_at : e, U64, U64, U64 -> e,
 			e.padded : e, List(U8) -> e,
 			e.copy_buffer : e, b, U64, b, U64, U64 -> e,

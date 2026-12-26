@@ -68,7 +68,14 @@ Rg :: [].{
 
 	## The items of a pass: every slot, a count, or a grid of invocations. The workgroups are
 	## `ceil(x / workgroup)` by `y` by `z`.
-	Items : [Slots, Count(U32), Grid({ x : U32, y : U32, z : U32 })]
+	##
+	## `Indirect({ window, most })`: the workgroups are words 0, 1 and 2 of params window
+	## `window` when the pass runs (`DispatchIndirect`), so the work follows a live count. The
+	## CPU writes them with `Store.groups`, or a pass of `Rg.groups_kernel` writes them on the GPU
+	## from a count word. They must be at most those of `Count(most)`. With no indirect dispatch
+	## (`Limits.indirect` false), the pass runs as `Count(most)`. The kernel must still stop at
+	## its own count, as with `Slots`, so both give the same bytes.
+	Items : [Slots, Count(U32), Grid({ x : U32, y : U32, z : U32 }), Indirect({ window : U32, most : U32 })]
 
 	## `binds`: one role per binding of the kernel, in binding order. `repeat`: the pass runs
 	## that many times; the parity flips after each run.
@@ -125,6 +132,7 @@ Rg :: [].{
 		Bindings(U32),
 		TooManyBindings(U32),
 		TooManyGroups(U32),
+		IndirectArgs(U32),
 		Role(U32, U32, [NoStream, NotDoubled, Doubled, NoParams, NoEvents, Range]),
 		Access(U32, U32),
 		UsageScope(U32),
@@ -148,9 +156,12 @@ Rg :: [].{
 	## The methods of a pen that `step` uses: `core.Encoder` has them, so has `Cpu`. `padded`
 	## appends the bytes of the `bind_at` entries of one dispatch, which `compile` made: 20
 	## bytes an entry, the handle and then the offset and the size, little-endian.
+	## `dispatch_indirect` runs an `Indirect` pass: the pipeline, the params buffer, the byte
+	## of its workgroup words, the count of entries.
 	e.GpuPen(b, p) :
 		where [
 			e.dispatch_groups : e, p, { x : U32, y : U32, z : U32 }, U32 -> e,
+			e.dispatch_indirect : e, p, b, U64, U32 -> e,
 			e.bind_at : e, U64, U64, U64 -> e,
 			e.padded : e, List(U8) -> e,
 			e.copy_buffer : e, b, U64, b, U64, U64 -> e,
@@ -201,10 +212,12 @@ Rg :: [].{
 		timestamps: Bool.False,
 	}
 
-	## The limits of the CPU executor: as the defaults, with no binding, buffer or readback limit.
+	## The limits of the CPU executor: as the defaults, with no binding, buffer or readback
+	## limit, and with indirect dispatch (as every host of roc-boink 0.0.9).
 	cpu_limits : Rg.Limits
 	cpu_limits = {
 		..Rg.default_limits,
+		indirect: Bool.True,
 		storage_buffers: 0xFFFF_FFFF,
 		storage_binding: 0xFFFF_FFFF_FFFF_FFFF,
 		buffer: 0xFFFF_FFFF_FFFF_FFFF,
@@ -223,6 +236,55 @@ Rg :: [].{
 			Append => Loose
 			AppendSorted => if (spec.cap >= capacity) Device else Loose
 		}
+
+	## The kernel that turns a count into the workgroup words of an `Indirect({ window, most })`
+	## pass whose kernel has `workgroup` invocations: it reads word 0 of its first binding (the
+	## count, as `Count(e)`), and writes `ceil(min(count, most) / workgroup)`, 1, 1 into words 0
+	## to 2 of its second binding (`Params(window)`). Run it with `groups_pass`.
+	groups_kernel : { workgroup : U32, most : U32 } -> Rg.Kernel
+	groups_kernel = |g| {
+		wg = g.workgroup.max(1)
+		source = Str.join_with(
+			[
+				"// The workgroup words of an indirect dispatch from a count (rocconstein gpu Rg.groups_kernel).",
+				"@group(0) @binding(0) var<storage, read> count : array<u32>;",
+				"@group(0) @binding(1) var<storage, read_write> args : array<u32>;",
+				"",
+				"@compute @workgroup_size(1)",
+				"fn main(@builtin(global_invocation_id) gid : vec3<u32>) {",
+				"  if (gid.x != 0u) {",
+				"    return;",
+				"  }",
+				"  let n = min(count[0], ${g.most.to_str()}u);",
+				"  let wg = ${wg.to_str()}u;",
+				"  args[0] = n / wg + select(0u, 1u, n % wg != 0u);",
+				"  args[1] = 1u;",
+				"  args[2] = 1u;",
+				"}",
+				"",
+			],
+			"\n",
+		)
+		{
+			gpu: { contract: 1, source, entry: "main", workgroup: 1, bindings: [{ slot: 0, access: Read, stride: 4 }, { slot: 1, access: ReadWrite, stride: 4 }] },
+			twin: |d, windows| {
+				count = windows.get(0) ?? []
+				args = windows.get(1) ?? []
+				if d.groups.x == 0 or d.groups.y == 0 or d.groups.z == 0 {
+					[count, args]
+				} else {
+					x = groups_for(Words.get(count, 0).min(g.most), wg)
+					[count, Words.set(Words.set(Words.set(args, 0, x), 4, 1), 8, 1)]
+				}
+			},
+		}
+	}
+
+	## The pass of `groups_kernel` (kernel index `kernel`): the count from the window of
+	## `count` (word 0), the workgroup words into params window `window`. Put it after the pass
+	## that writes the count and before the `Indirect` pass.
+	groups_pass : U32, Rg.Role, U32 -> Rg.Pass
+	groups_pass = |kernel, count, window| { kernel, binds: [count, Params(window)], items: Count(1), repeat: 1 }
 
 	## The size in bytes of each buffer of a store, in the order that `from_buffers` takes:
 	## per stream its buffer (and the second one of a doubled stream), the params buffer when
@@ -317,7 +379,14 @@ Rg :: [].{
 						}
 					}
 					mask = $binds.fold(0.U64, |m, w| if (w.side == fixed_side) m else m.bitwise_or(w.bit))
-					$plans = $plans.append({ pipe: pp, groups: groups_of(spec, pass.items, k.gpu.workgroup), n: pass.binds.len().to_u32_wrap(), binds: $binds, repeat: pass.repeat, flips: $flips, mask, variants: variants_of($binds, mask) })
+					# The byte of the workgroup words in the params buffer; `no_args`: a dispatch of
+					# fixed workgroups.
+					args =
+						match pass.items {
+							Indirect(ind) => if (limits.indirect) 256 * ind.window.to_u64() else no_args
+							_ => no_args
+						}
+					$plans = $plans.append({ pipe: pp, groups: groups_of(spec, pass.items, k.gpu.workgroup), args, n: pass.binds.len().to_u32_wrap(), binds: $binds, repeat: pass.repeat, flips: $flips, mask, variants: variants_of($binds, mask) })
 				}
 				_ => {}
 			}
@@ -382,9 +451,12 @@ Rg :: [].{
 			Ok(s) => s
 			Err(p) => return Err(Refused(p))
 		}
+		# The params buffer also holds the workgroup words of `Indirect` passes.
+		params_at = spec.streams.fold(0, |n, s| if (s.doubled) n + 2 else n + 1)
 		var $made = List.with_capacity(sizes.len())
 		for size in sizes {
-			match gpu.buffer!({ size, usage: [Storage, Vertex, CopySrc, CopyDst], owner: App }) {
+			usage = if (spec.params_windows > 0 and $made.len() == params_at) [Storage, Vertex, CopySrc, CopyDst, Indirect] else [Storage, Vertex, CopySrc, CopyDst]
+			match gpu.buffer!({ size, usage, owner: App }) {
 				Ok(buf) => {
 					$made = $made.append({ buf, id: id(buf) })
 				}
@@ -428,8 +500,9 @@ Rg :: [].{
 	## A graph walked on one store: per pass its pipeline, workgroups and windows.
 	Compiled(p) :: {
 		# `mask`: the parity bits that the windows of a plan depend on. `variants`: the bytes of
-		# its `bind_at` entries for each parity of those bits.
-		plans : List({ pipe : p, groups : { x : U32, y : U32, z : U32 }, n : U32, binds : List({ side : U8, bit : U64, a : U64, b : U64, offset : U64, size : U64 }), repeat : U32, flips : U64, mask : U64, variants : List({ parity : U64, bytes : List(U8) }) }),
+		# its `bind_at` entries for each parity of those bits. `args`: the byte of the workgroup
+		# words of an indirect dispatch in the params buffer (`no_args`: `groups`).
+		plans : List({ pipe : p, groups : { x : U32, y : U32, z : U32 }, args : U64, n : U32, binds : List({ side : U8, bit : U64, a : U64, b : U64, offset : U64, size : U64 }), repeat : U32, flips : U64, mask : U64, variants : List({ parity : U64, bytes : List(U8) }) }),
 	}.{
 
 		## The dispatch records of one step.
@@ -556,6 +629,20 @@ Rg :: [].{
 				}
 			}
 
+		## Write the workgroup words of an `Indirect({ window, most })` pass for `count` items
+		## (at most `most`) and a kernel of `workgroup` invocations: a 12-byte `WriteBuffer` at
+		## the start of the window. Write it in each step, before `step`.
+		groups : Rg.Store(b), e, U32, { count : U32, most : U32, workgroup : U32 } -> e where [e.write_header : e, b, U64, U32 -> e, e.u32 : e, U32 -> e]
+		groups = |store, pen, window, g|
+			if window >= store.spec.params_windows {
+				pen
+			} else {
+				match store.bufs.get(store.params_buf) {
+					Ok(buf) => pen.write_header(buf, 256 * window.to_u64(), 12).u32(groups_for(g.count.min(g.most), g.workgroup)).u32(1).u32(1)
+					Err(_) => pen
+				}
+			}
+
 		## Seal the next step: clear the count of each event stream, walk the passes, then copy
 		## each read into its section of the answer buffer and read that buffer with one
 		## `ReadBuffer` (tag of the spec, stamp = the step). If the answer areas are full, the
@@ -571,10 +658,15 @@ Rg :: [].{
 					}
 			}
 			var $parity = store.parity
+			args_buf = store.bufs.get(store.params_buf)
 			for plan in compiled.plans {
 				var $r = 0
 				while $r < plan.repeat {
-					$pen = $pen.dispatch_groups(plan.pipe, plan.groups, plan.n)
+					$pen =
+						match args_buf {
+							Ok(buf) => if (plan.args != no_args) $pen.dispatch_indirect(plan.pipe, buf, plan.args, plan.n) else $pen.dispatch_groups(plan.pipe, plan.groups, plan.n)
+							Err(_) => $pen.dispatch_groups(plan.pipe, plan.groups, plan.n)
+						}
 					key = $parity.bitwise_and(plan.mask)
 					var $ready = Bool.False
 					for v in plan.variants {
@@ -748,6 +840,17 @@ Rg :: [].{
 fixed_side : U8
 fixed_side = 0
 
+# The `args` of a plan of fixed workgroups.
+no_args : U64
+no_args = 0xFFFF_FFFF_FFFF_FFFF
+
+# The workgroups of `n` invocations, `workgroup` each (n / wg rounded up, with no overflow).
+groups_for : U32, U32 -> U32
+groups_for = |n, workgroup| {
+	wg = workgroup.max(1)
+	n // wg + (if (n % wg != 0) 1 else 0)
+}
+
 cur_side : U8
 cur_side = 1
 
@@ -811,6 +914,10 @@ bind_bytes = |binds, parity| {
 
 event_bytes : Rg.EventSpec -> U64
 event_bytes = |ev| 256 + ev.cap.to_u64() * ev.stride.to_u64()
+
+# The usage key of the params buffer.
+params_key : U64
+params_key = 0x100_0000_0000
 
 up256 : U64 -> U64
 up256 = |n| (n + 255) // 256 * 256
@@ -968,7 +1075,7 @@ window_of = |spec, role| {
 			if w >= spec.params_windows {
 				Err(NoParams)
 			} else {
-				Ok({ key: 0x100_0000_0000, side: fixed_side, stream: 64, buf: params_buf, offset: 256 * w.to_u64(), size: 256 })
+				Ok({ key: params_key, side: fixed_side, stream: 64, buf: params_buf, offset: 256 * w.to_u64(), size: 256 })
 			}
 		Count(e) | Items(e) =>
 			match spec.events.get(e.to_u64()) {
@@ -991,6 +1098,7 @@ groups_of = |spec, items, workgroup| {
 		Slots => { x: (spec.capacity + wg - 1) // wg, y: 1, z: 1 }
 		Count(n) => { x: ((n.to_u64() + wg.to_u64() - 1) // wg.to_u64()).to_u32_wrap(), y: 1, z: 1 }
 		Grid(g) => { x: ((g.x.to_u64() + wg.to_u64() - 1) // wg.to_u64()).to_u32_wrap(), y: g.y, z: g.z }
+		Indirect(ind) => { x: groups_for(ind.most, wg), y: 1, z: 1 }
 	}
 }
 
@@ -1008,6 +1116,18 @@ check_pass = |spec, graph, limits, pass, p| {
 	if g.x > limits.workgroups or g.y > limits.workgroups or g.z > limits.workgroups {
 		return Err(TooManyGroups(p))
 	}
+	# The workgroup words of an indirect pass are in a params window, and a dispatch must not
+	# write the buffer of its own words (host rule).
+	indirect =
+		match pass.items {
+			Indirect(ind) => {
+				if ind.window >= spec.params_windows {
+					return Err(IndirectArgs(p))
+				}
+				Bool.True
+			}
+			_ => Bool.False
+		}
 	var $seen = List.with_capacity(pass.binds.len())
 	var $j = 0
 	for role in pass.binds {
@@ -1025,6 +1145,9 @@ check_pass = |spec, graph, limits, pass, p| {
 			}
 		if w.side == next_side and !writes {
 			return Err(Access(p, $j))
+		}
+		if indirect and writes and w.key == params_key {
+			return Err(IndirectArgs(p))
 		}
 		if w.offset % limits.storage_offset.to_u64() != 0 or w.size > limits.storage_binding or (binding.stride != 0 and w.size % binding.stride.to_u64() != 0) {
 			return Err(Window(p, $j))
@@ -1049,6 +1172,9 @@ Rec :: { words : List(U32) }.{
 
 	dispatch_groups : Rec, U32, { x : U32, y : U32, z : U32 }, U32 -> Rec
 	dispatch_groups = |r, p, g, n| r.w([0x0205 + 65536 * (6 + 5 * n), p, g.x, g.y, g.z, n])
+
+	dispatch_indirect : Rec, U32, U64, U64, U32 -> Rec
+	dispatch_indirect = |r, p, b, o, n| r.w([0x0209 + 65536 * (6 + 5 * n), p, b.to_u32_wrap(), o.to_u32_wrap(), o.shr_zf_wrap(32).to_u32_wrap(), n])
 
 	bind_at : Rec, U64, U64, U64 -> Rec
 	bind_at = |r, id, offset, size| r.w([id.to_u32_wrap(), offset.to_u32_wrap(), offset.shr_zf_wrap(32).to_u32_wrap(), size.to_u32_wrap(), size.shr_zf_wrap(32).to_u32_wrap()])
@@ -1075,6 +1201,9 @@ Rec :: { words : List(U32) }.{
 
 	write_header : Rec, U64, U64, U32 -> Rec
 	write_header = |r, b, o, n| r.w([0x0201 + 65536 * (5 + (n + 3) // 4), b.to_u32_wrap(), o.to_u32_wrap(), 0, n])
+
+	u32 : Rec, U32 -> Rec
+	u32 = |r, x| r.w([x])
 }
 
 rec : Rec
@@ -1421,3 +1550,48 @@ expect store_of(spec0).params(rec, 1, 300).words == [0x0045_0201, 13, 256, 0, 25
 
 # The order of an event stream (plan C15).
 expect Rg.order_of({ stride: 8, cap: 4, form: PerSlot }, 100) == Device and Rg.order_of({ stride: 8, cap: 4, form: Append }, 100) == Loose and Rg.order_of({ stride: 8, cap: 100, form: AppendSorted }, 100) == Device and Rg.order_of({ stride: 8, cap: 99, form: AppendSorted }, 100) == Loose
+
+# ------------------------------------------------------------ tests: indirect dispatch
+
+# An indirect pass: its workgroups are those of Count(most) for the checks and the fallback.
+expect groups_of(spec0, Indirect({ window: 1, most: 65 }), 64) == { x: 2, y: 1, z: 1 } and groups_of(spec0, Indirect({ window: 1, most: 0 }), 64) == { x: 0, y: 1, z: 1 }
+
+# With indirect dispatch, `DispatchIndirect` of the params buffer (handle 13) at its window;
+# without it, `DispatchGroups` of Count(most). The entries are the same.
+expect {
+	passes = [{ kernel: 0, binds: [Params(0), Next(0)], items: Indirect({ window: 1, most: 100 }), repeat: 1 }]
+	run = |limits| {
+		compiled = Rg.compile(store_of({ ..spec0, events: [], reads: [] }), graph_of(passes), limits, [100, 101, 102]) ?? crash "indirect"
+		store_of({ ..spec0, events: [], reads: [] }).step(compiled, rec).1.words
+	}
+	on = run({ ..Rg.default_limits, indirect: Bool.True })
+	off = run(Rg.default_limits)
+	on == [0x0010_0209, 100, 13, 256, 0, 2, 13, 0, 0, 256, 0, 11, 0, 0, 1024, 0] and off == [0x0010_0205, 100, 2, 1, 1, 2, 13, 0, 0, 256, 0, 11, 0, 0, 1024, 0]
+}
+
+# The words are in a params window, and the pass must not write the params buffer.
+expect refusal(spec0, [{ kernel: 0, binds: [Fixed(1), Next(0)], items: Indirect({ window: 2, most: 8 }), repeat: 1 }]) == IndirectArgs(0)
+
+expect refusal(spec0, [{ kernel: 0, binds: [Fixed(1), Params(0)], items: Indirect({ window: 1, most: 8 }), repeat: 1 }]) == IndirectArgs(0)
+
+expect ok(spec0, [{ kernel: 0, binds: [Params(1), Next(0)], items: Indirect({ window: 1, most: 8 }), repeat: 1 }])
+
+expect refusal(spec0, [{ kernel: 0, binds: [Params(1), Next(0)], items: Indirect({ window: 1, most: 64 * 65536 }), repeat: 1 }]) == TooManyGroups(0)
+
+# The groups pass writes the words from a count; it is checked as any pass.
+expect Rg.check(spec0, { kernels: [Rg.groups_kernel({ workgroup: 64, most: 4 })], passes: [Rg.groups_pass(0, Count(0), 1)] }, Rg.default_limits).is_ok()
+
+# The twin of the groups kernel: ceil(min(count, most) / workgroup), 1, 1; nothing when it
+# does not run.
+expect {
+	k = Rg.groups_kernel({ workgroup: 64, most: 100 })
+	twin = k.twin
+	one = { groups: { x: 1, y: 1, z: 1 }, workgroup: 1 }
+	words = |count, d| Words.words_of((twin(d, [Words.bytes_of([count]), List.repeat(7, 16)])).get(1) ?? [])
+	words(65, one) == [2, 1, 1, 0x0707_0707] and words(1000, one) == [2, 1, 1, 0x0707_0707] and words(0, one) == [0, 1, 1, 0x0707_0707] and words(64, one) == [1, 1, 1, 0x0707_0707] and words(65, { ..one, groups: { x: 0, y: 1, z: 1 } }) == [0x0707_0707, 0x0707_0707, 0x0707_0707, 0x0707_0707]
+}
+
+expect Rg.groups_kernel({ workgroup: 64, most: 100 }).gpu.source.contains("min(count[0], 100u)") and Rg.groups_kernel({ workgroup: 64, most: 100 }).gpu.source.contains("let wg = 64u;")
+
+# The words that the CPU writes: a 12-byte WriteBuffer at the start of the window.
+expect store_of(spec0).groups(rec, 1, { count: 130, most: 100, workgroup: 64 }).words == [0x0008_0201, 13, 256, 0, 12, 2, 1, 1] and store_of(spec0).groups(rec, 2, { count: 1, most: 1, workgroup: 64 }).words == []

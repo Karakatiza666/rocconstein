@@ -18,6 +18,7 @@ Cpu :: {
 	pipe : U32,
 	groups : { x : U32, y : U32, z : U32 },
 	want : U64,
+	indirect : U64,
 	entries : List({ id : U64, offset : U64, size : U64 }),
 	write_at : U64,
 	write_end : U64,
@@ -123,6 +124,7 @@ Cpu :: {
 				pipe: 0,
 				groups: { x: 0, y: 0, z: 0 },
 				want: 0,
+				indirect: 0,
 				entries: [],
 				write_at: 0,
 				write_end: 0,
@@ -197,7 +199,28 @@ Cpu :: {
 	dispatch_groups : Cpu, U32, { x : U32, y : U32, z : U32 }, U32 -> Cpu
 	dispatch_groups = |cpu, pipe, groups, n| {
 		c = cpu.settle()
-		next = { ..c, pipe, groups, want: n.to_u64(), entries: c.entries.clear() }
+		next = { ..c, pipe, groups, want: n.to_u64(), indirect: 0, entries: c.entries.clear() }
+		if (n == 0) next.run() else next
+	}
+
+	## `DispatchIndirect`: as `dispatch_groups`, with the workgroups in the three words at
+	## `offset` of `args`, as they are when the record comes (no record can come between it
+	## and its entries). Words outside the buffer, an offset that is not a multiple of 4, or an
+	## entry that writes into `args` is a fault, and the dispatch does not run.
+	dispatch_indirect : Cpu, U32, Cpu.Buf, U64, U32 -> Cpu
+	dispatch_indirect = |cpu, pipe, args, offset, n| {
+		c = cpu.settle()
+		(groups, from, c2) =
+			match c.range(args.id, offset, 12) {
+				Ok(at) =>
+					if offset % 4 != 0 {
+						({ x: 0, y: 0, z: 0 }, bad_args, c.fault("DispatchIndirect at an offset that is not a multiple of 4"))
+					} else {
+						({ x: Words.get(c.mem, at), y: Words.get(c.mem, at + 4), z: Words.get(c.mem, at + 8) }, args.id, c)
+					}
+				Err(_) => ({ x: 0, y: 0, z: 0 }, bad_args, c.fault("DispatchIndirect words outside their buffer"))
+			}
+		next = { ..c2, pipe, groups, want: n.to_u64(), indirect: from, entries: c2.entries.clear() }
 		if (n == 0) next.run() else next
 	}
 
@@ -320,10 +343,25 @@ Cpu :: {
 	# Run the twin of the pending dispatch over the windows of its entries.
 	run : Cpu -> Cpu
 	run = |cpu| {
-		done = { ..cpu, want: 0 }
+		done = { ..cpu, want: 0, indirect: 0 }
 		match cpu.kernels.get(cpu.pipe.to_u64()) {
 			Err(_) => done.fault("a dispatch of a pipeline that does not exist")
 			Ok(k) => {
+				# The host refuses a dispatch that writes the buffer of its own workgroup words.
+				var $writes_args = Bool.False
+				var $e = 0.U64
+				for e in cpu.entries {
+					if cpu.indirect != 0 and e.id == cpu.indirect and (k.writes.get($e) ?? Bool.False) {
+						$writes_args = Bool.True
+					}
+					$e = $e + 1
+				}
+				if cpu.indirect == bad_args {
+					return done
+				}
+				if $writes_args {
+					return done.fault("a DispatchIndirect that writes its own workgroup words")
+				}
 				var $windows = List.with_capacity(cpu.entries.len())
 				var $places = List.with_capacity(cpu.entries.len())
 				var $ok = Bool.True
@@ -382,6 +420,10 @@ poke = |bytes, at, b|
 	} else {
 		bytes
 	}
+
+# The `indirect` of a dispatch whose workgroup words were refused: it does not run.
+bad_args : U64
+bad_args = 0xFFFF_FFFF_FFFF_FFFF
 
 put_word : List(U8), U32 -> List(U8)
 put_word = |out, w|
@@ -780,4 +822,70 @@ expect {
 	(_, a2) = c4.end_frame()
 	frames = a1.fold([], |l, x| l.append(x.frame)).concat(a2.fold([], |l, x| l.append(x.frame)))
 	Words.get(c2.bytes_of(buf), 0) == 5 and frames == [1, 2] and c4.faults() == []
+}
+
+# ------------------------------------------------------------ tests: indirect dispatch
+
+# out[i] = 2 slot + 1 for the first min(count, cap) events, one invocation per event.
+double_twin : Rg.Twin
+double_twin = |d, windows| {
+	items = windows.get(1) ?? []
+	n = Words.get(windows.get(0) ?? [], 0).to_u64().min(items.len() // 8)
+	out = Words.each(d.groups, d.workgroup, windows.get(2) ?? [], |o, id| if (id.x.to_u64() < n) Words.set(o, 4 * id.x.to_u64(), 2 * Words.get(items, 8 * id.x.to_u64() + 4) + 1) else o)
+	[windows.get(0) ?? [], items, out]
+}
+
+# Words 0 to 2 of its window: the workgroups of the dispatch; word 3: 170, it ran.
+probe_twin : Rg.Twin
+probe_twin = |d, windows| windows.map(|w| Words.set(Words.set(Words.set(Words.set(w, 0, d.groups.x), 4, d.groups.y), 8, d.groups.z), 12, 170))
+
+indirect_kernels : List(Rg.Kernel)
+indirect_kernels = test_kernels.concat([Rg.groups_kernel({ workgroup: 4, most: 16 }), kernel([(Read, 4), (Read, 8), (ReadWrite, 4)], double_twin), kernel([(ReadWrite, 4)], probe_twin)])
+
+# Buffers: 1 and 2 stream 0, 3 stream 1, 4 stream 2, 5 params, 6 events.
+indirect_spec : Rg.Spec
+indirect_spec = { ..spec16, streams: spec16.streams.append({ stride: 4, doubled: Bool.False }), params_windows: 2, events: [{ stride: 8, cap: 16, form: Append }], reads: [] }
+
+# Flag the values below 10, append them (10 events), the groups pass, then the indirect pass.
+indirect_passes : List(Rg.Pass)
+indirect_passes = appended.concat([Rg.groups_pass(5, Count(0), 1), { kernel: 6, binds: [Count(0), Items(0), Fixed(2)], items: Indirect({ window: 1, most: 16 }), repeat: 1 }])
+
+# Two steps with the indirect pass compiled for these limits: the bytes of every buffer.
+indirect_run : Rg.Limits -> (List(U8), List(Str))
+indirect_run = |limits| {
+	r = Cpu.start(indirect_spec, { kernels: indirect_kernels, passes: indirect_passes }) ?? crash "indirect"
+	compiled = Rg.compile(r.store, { kernels: indirect_kernels, passes: indirect_passes }, limits, [0, 1, 2, 3, 4, 5, 6, 7]) ?? crash "compile"
+	cpu0 = upto(0, 16).fold(r.store.put_range(r.cpu, 0, 0, 16), |c, v| c.u32(v))
+	(s1, cpu1) = r.store.step(compiled, cpu0)
+	(_, cpu2) = s1.step(compiled, cpu1)
+	(cpu3, _) = cpu2.end_frame()
+	(cpu3.mem, cpu3.faults())
+}
+
+# The groups pass writes ceil(10 / 4) = 3, 1, 1; the indirect pass gives the bytes of the
+# pass at its fixed size (Count(16)), with no fault.
+expect {
+	(on, on_faults) = indirect_run(Rg.cpu_limits)
+	(off, off_faults) = indirect_run({ ..Rg.cpu_limits, indirect: Bool.False })
+	r = Cpu.start(indirect_spec, { kernels: indirect_kernels, passes: indirect_passes }) ?? crash "start"
+	sized = { ..r.cpu, mem: on }
+	out = Words.words_of(sized.bytes_at(4))
+	on == off and on_faults == [] and off_faults == [] and Words.words_of(sized.bytes_at(5)).sublist({ start: 64, len: 3 }) == [3, 1, 1] and out == [19, 17, 15, 13, 11, 9, 7, 5, 3, 1, 0, 0, 0, 0, 0, 0]
+}
+
+# The twin of an indirect dispatch gets the workgroups of the words when the record comes;
+# words outside the buffer, an unaligned offset and an entry that writes the words are faults,
+# and such a dispatch does not run.
+expect {
+	r = Cpu.start(indirect_spec, { kernels: indirect_kernels, passes: indirect_passes }) ?? crash "start"
+	params : Cpu.Buf
+	params = { id: 5, len: 512 }
+	args : Cpu
+	args = r.store.groups(r.cpu, 1, { count: 10, most: 16, workgroup: 4 })
+	ran = args.dispatch_indirect(7, params, 256, 1).bind_at(4, 0, 0)
+	outside = args.dispatch_indirect(7, params, 504, 1).bind_at(4, 0, 0)
+	unaligned = args.dispatch_indirect(7, params, 258, 1).bind_at(4, 0, 0)
+	own = args.dispatch_indirect(7, params, 256, 1).bind_at(5, 0, 0)
+	first = |c| Words.get(c.bytes_at(4), 0) + Words.get(c.bytes_at(4), 12)
+	Words.words_of(ran.bytes_at(4)).sublist({ start: 0, len: 4 }) == [3, 1, 1, 170] and ran.faults() == [] and first(outside) == 0 and outside.faults().len() == 1 and first(unaligned) == 0 and unaligned.faults().len() == 1 and own.faults() == ["a DispatchIndirect that writes its own workgroup words"] and Words.get(own.bytes_at(5), 256) == 3
 }

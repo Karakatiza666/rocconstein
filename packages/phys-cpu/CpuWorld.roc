@@ -14,6 +14,7 @@
 ## | `Move` | (dx, dz): the speed of a character in m/s; dy: the speed of a jump from the ground |
 ## | `Mesh` | static: a mesh body never moves, whatever its kind |
 ## | `correct` | restore step n, run the kept batches of n + 1 to now - 1, then the batch of now |
+## | parts | `split_step` and `join_step`: the narrow phase (`Narrow`) and the solve (`Solve`) can run in parts of bytes, island by island; `once` runs them here, with the bits of the step in place |
 import math.Math
 import math.Quat
 import math.Vec3
@@ -28,6 +29,8 @@ import Islands
 import Collide
 import Keys
 import Mesh
+import Narrow
+import Solve
 
 CpuWorld :: {
 	setup : Wire.Setup,
@@ -78,32 +81,16 @@ CpuWorld :: {
 	## A bullet that stops at a share `cut` of its motion, on a body with normal `n`.
 	Cut : { slot : U32, cut : F32, n : Vec3.Vec3 }
 
-	## The velocities of a body in the solver, and its inverse mass and world inertia.
-	Solv : { v : Vec3.Vec3, w : Vec3.Vec3, inv_m : F32, ii : CpuWorld.Sym }
+	## The velocities of a body in the solver (`Solve`).
+	Solv : Solve.Solv
 
-	## A symmetric 3 by 3 matrix.
-	Sym : { xx : F32, xy : F32, xz : F32, yy : F32, yz : F32, zz : F32 }
+	Sym : Solve.Sym
 
-	Contact : {
-		a : U32,
-		b : U32,
-		ra : Vec3.Vec3,
-		rb : Vec3.Vec3,
-		n : Vec3.Vec3,
-		t1 : Vec3.Vec3,
-		t2 : Vec3.Vec3,
-		mn : F32,
-		mt1 : F32,
-		mt2 : F32,
-		vmin : F32,
-		jn : F32,
-		jt1 : F32,
-		jt2 : F32,
-		id : U32,
-	}
+	## A solver point (`Narrow`).
+	Contact : Narrow.Contact
 
-	## Two bodies in contact, a below b, for events. `first`, `count`: their solver contacts.
-	Touch : { a : U32, ga : U32, b : U32, gb : U32, first : U32, count : U32, impulse : F32 }
+	## Two bodies in contact, a below b, for events (`Narrow`).
+	Touch : Narrow.Touch
 
 	## A body in the pose history, for `Past` asks.
 	Past : { slot : U32, gen : U32, layer : U32, shape : Phys.Shape, pose : Phys.Pose }
@@ -185,22 +172,27 @@ CpuWorld :: {
 	## Run the batch of one step and append its result to `out`. A batch with a `Correct`
 	## record appends the results of every step that runs again, then that of this step.
 	run : CpuWorld, List(U8), Wire.Writer -> (CpuWorld, Wire.Writer)
-	run = |world, batch, out|
+	run = |world, batch, out| CpuWorld.run_with(world, batch, out, CpuWorld.serial)
+
+	## `run` with these fork bounds: the parts of the steps run one after the other here
+	## (the serial runner), so any bounds give the bits of `run`.
+	run_with : CpuWorld, List(U8), Wire.Writer, CpuWorld.Forks -> (CpuWorld, Wire.Writer)
+	run_with = |world, batch, out, forks|
 		match Wire.batch_head(batch) {
 			Err(_) => (world, out)
 			Ok(head) => {
 				(w1, o1) =
 					match correction(batch) {
-						Ok(c) => CpuWorld.again(world, batch.sublist({ start: c.at, len: c.len }), c.step, head.step, head.epoch, out)
+						Ok(c) => CpuWorld.again(world, batch.sublist({ start: c.at, len: c.len }), c.step, head.step, head.epoch, out, forks)
 						Err(_) => (world, out)
 					}
-				CpuWorld.once(w1, batch, head.step, head.epoch, False, o1)
+				CpuWorld.once(w1, batch, head.step, head.epoch, False, o1, forks)
 			}
 		}
 
 	## Restore the snapshot of step n, then run the kept batches of n + 1 to `now` - 1.
-	again : CpuWorld, List(U8), U64, U64, U32, Wire.Writer -> (CpuWorld, Wire.Writer)
-	again = |world, data, n, upto, epoch, out|
+	again : CpuWorld, List(U8), U64, U64, U32, Wire.Writer, CpuWorld.Forks -> (CpuWorld, Wire.Writer)
+	again = |world, data, n, upto, epoch, out, forks|
 		match CpuWorld.restore(world, data) {
 			Err(_) => (world, out)
 			Ok(restored) => {
@@ -216,7 +208,7 @@ CpuWorld :: {
 						Ok({ list, prev }) =>
 							if prev.step == $k {
 								w2 = { setup, meshes, step, hot, cold, index, drives, pairs, solv, contacts, scratch, touch, fresh, asks, kept: list, past, space }
-								(w3, o3) = CpuWorld.once(w2, prev.batch, $k, epoch, True, $out)
+								(w3, o3) = CpuWorld.once(w2, prev.batch, $k, epoch, True, $out, forks)
 								$w = w3
 								$out = o3
 								$k = $k + 1
@@ -234,76 +226,84 @@ CpuWorld :: {
 			}
 		}
 
-	## One step: the records, characters, velocities, contacts, the solver, bullets, positions,
-	## sleep; then the result. `replay`: a step that runs again (no snapshot is written).
-	once : CpuWorld, List(U8), U64, U32, Bool, Wire.Writer -> (CpuWorld, Wire.Writer)
-	once = |world, batch, n, epoch, replay, out| {
-		{ setup: setup0, meshes, step: _, hot: hot0, cold: cold0, index: index0, drives: drives0, pairs: pairs0, solv: solv0, contacts: contacts0, scratch: scratch0, touch, fresh: fresh0, asks: asks0, kept: kept0, past: past0, space: spaces0 } = world
-		(space0, spaces1) = take_space(spaces0)
-		{ rows: rows0, keys: keys0, radix: radix0, counts: counts0, cuts: cuts0, kicks: kicks0 } = drives0
-		{ grid: grid0, temp: temp0, tree: tree0, near: near0, slo: slo0, shi: shi0, alo: alo0, ahi: ahi0, cache: cache0, spare: spare0, isl: isl0 } = space0
-		# The work lists get room from the capacity of the world (from step 2 on, after the
-		# Setup record), so that a later step with more bodies, pairs or drives grows none.
-		cap0 = hot0.flags.len()
-		near0r = room_near(near0, cap0)
-		rows0r = with_room(rows0.clear(), drives_room(cap0))
-		kicks0r = with_room(kicks0.clear(), drives_room(cap0))
-		asks0r = with_room(asks0.clear(), setup0.asks_cap.to_u64())
-		(read, near1) = read_batch({ setup: setup0, hot: hot0, cold: cold0, index: index0, rows: rows0r, kicks: kicks0r, solv: solv0, kept: kept0, past: past0, asks: asks0r, meshes }, grid0, near0r, batch, replay)
-		{ setup, hot: hot1, cold: cold1, index: index1, rows, kicks, solv: solv1, kept: kept1, past: past1, asks, ticket } = read
-		grid1 = grid0
-		dt = setup.step_ns.to_f32() / 1000000000.0
-		lock = setup.dims == D2
-		was_dirty = index1.dirty
-		index = reindex(index1, hot1.flags, cold1.kind)
-		alive = index.alive
-		(tree, slo, shi) =
-			if was_dirty {
-				statics_tree(tree0, slo0, shi0, index.statics, hot1, cold1, meshes, dt)
-			} else {
-				(tree0, slo0, shi0)
-			}
-		(keys, radix, counts) = sort_drives(rows, keys0, radix0, counts0)
-		temp1 =
-			if index.chars.is_empty() {
-				temp0
-			} else {
-				Broad.build(temp0, index.moving, hot1.lo, hot1.hi, Collide.margin)
-			}
-		ch = characters({ hot: hot1, cold: cold1, scratch: scratch0, near: near1 }, { grid: temp1, tree, chars: index.chars }, alive, rows, keys, meshes, setup.gravity, dt, lock)
-		{ hot: hot2, cold: cold2, scratch: scratch1, near: near2 } = ch
-		hot3 = prepare(hot2, cold2, alive, rows, keys, meshes, setup.gravity, dt, lock)
-		grid2 = Broad.build(grid1, index.moving, hot3.lo, hot3.hi, Collide.margin)
-		(pairs1, near2b) = pair_keys(pairs0, near2, grid2, tree, index.moving, hot3)
-		room = points_room * hot3.flags.len()
-		(hot4, cold3, swept) = sweep(hot3, cold2, pairs1, with_room(contacts0.clear(), room), scratch1, with_room(fresh0.clear(), room), meshes, dt)
-		(pairs2, contacts1, scratch2, fresh1) = swept
-		fresh2 = carry(fresh1, touch, hot4.flags, cold3.gen)
-		warmed = warm(contacts1, cache0, cold3.gen)
-		isl1 = islands_of(isl0, warmed, hot4.flags, cold3.kind)
-		(solv2, contacts2) = solve(build_solv(solv1, hot4, cold3, alive), warmed, isl1.order, lock)
-		(cache1, spare1) = keep_cache(cache0, spare0, contacts2, hot4.flags, cold3)
-		hot5 = take_velocities(hot4, cold3.kind, alive, solv2)
-		(cuts, near3) = bullets(hot5, cold3, alive, with_room(cuts0.clear(), hot5.flags.len()), near2b, grid2, tree, meshes, dt)
-		(hot6a, cold4a) = integrate(hot5, cold3, alive, rows, keys, cuts, dt)
-		(hot6, cold4, isl2) = sleep_islands(hot6a, cold4a, alive, isl1)
-		fresh3 = sorted(impulses(fresh2, contacts2))
-		# The result.
-		hash = if (Hash.due(n, setup.hash_every)) hash_of(hot6, cold4.gen, alive) else 0
-		o1 = write_poses(out.begin(n, epoch, hash), hot6, alive, setup.out)
-		o2 = write_events(o1, touch, fresh3, setup.events_cap.to_u64())
-		answered = write_answers(o2, asks, { hot: hot6, cold: cold4, index, past: past1, meshes }, { temp: temp1, tree, near: near3, alo: alo0, ahi: ahi0 })
-		{ out: o3, temp: temp2, near: near4, alo, ahi } = answered
-		kept2 = keep_batch(kept1, n, batch)
-		past2 = keep_poses(past1, n, hot6, cold4, alive)
-		drives = { rows, keys, radix, counts, cuts, kicks }
-		space = { grid: grid2, temp: temp2, tree, near: near4, slo, shi, alo, ahi, cache: cache1, spare: spare1, isl: isl2 }
-		world2 = { setup, meshes, step: n, hot: hot6, cold: cold4, index, drives, pairs: pairs2, solv: solv2, contacts: contacts2, scratch: scratch2, touch: fresh3, fresh: touch, asks, kept: kept2, past: past2, space: spaces1.set(0, space) ?? [] }
-		if ticket != 0 and !replay {
-			snap = CpuWorld.snapshot(world2)
-			(world2, o3.snapshot(ticket, snap).end())
+	## The fork bounds of a step (docs/design/perf/cpu-physics.md 8.2, 8.3): the narrow phase
+	## forks from `pairs` pair keys, the solve from `points` points and 2 parts; a narrow part
+	## closes at a weight of `narrow_chunk`, a solve part at `solve_chunk` points; at most `most`
+	## parts.
+	Forks : { pairs : U64, points : U64, narrow_chunk : U64, solve_chunk : U64, most : U64 }
+
+	## No fork: the step runs in place.
+	serial : CpuWorld.Forks
+	serial = { pairs: 0xFFFFFFFFFFFFFFFF, points: 0xFFFFFFFFFFFFFFFF, narrow_chunk: 256, solve_chunk: 512, most: 64 }
+
+	## The first bounds of a step with a pool (to set from a measure, design 8.3 and section 11).
+	pooled : CpuWorld.Forks
+	pooled = { pairs: 512, points: 1024, narrow_chunk: 256, solve_chunk: 512, most: 64 }
+
+	## What a step between `split_step` and `join_step` needs besides the world: the step, the
+	## snapshot ticket of its batch, its fork bounds and its stage (1: after `split_step`, 2:
+	## after a fork of the solve, 3: done). The world and the result go in plain arguments and
+	## tuples, not in a record with this: with a record or a tag that holds the world,
+	## nightly-2026-12-16 copied every list of the world in each step (the copy check,
+	## perf-010 W12 S11).
+	Pending : { n : U64, epoch : U32, replay : Bool, ticket : U32, forks : CpuWorld.Forks, stage : U8 }
+
+	## One step with the serial runner: `split_step`, then `join_step` until done (at most 2
+	## times), each part run here by `run_part`. With `serial` there is no part, so no bytes.
+	once : CpuWorld, List(U8), U64, U32, Bool, Wire.Writer, CpuWorld.Forks -> (CpuWorld, Wire.Writer)
+	once = |world, batch, n, epoch, replay, out, forks| {
+		meshes = world.meshes
+		(w1, k1, p1) = CpuWorld.split_step(world, batch, n, epoch, replay, forks)
+		(w2, k2, p2, o2) = CpuWorld.join_step(w1, k1, run_parts(meshes, p1), out)
+		if k2.stage == 3 {
+			(w2, o2)
 		} else {
-			(world2, o3.end())
+			(w3, _, _, o3) = CpuWorld.join_step(w2, k2, run_parts(meshes, p2), o2)
+			(w3, o3)
+		}
+	}
+
+	## The answer of a part of a step (the first word names its kind): a pure function of the
+	## bytes and the meshes of the world.
+	run_part : Mesh.Table, List(U8) -> List(U8)
+	run_part = |meshes, part| {
+		k = Wire.word_at(part, 0)
+		if k == Narrow.tag {
+			Narrow.run(meshes, part)
+		} else if k == Solve.tag {
+			Solve.run(part)
+		} else {
+			[]
+		}
+	}
+
+	## The first part of a step: the records, characters, velocities and the broad phase; then
+	## the parts of the narrow phase (none below `forks.pairs` pair keys).
+	split_step : CpuWorld, List(U8), U64, U32, Bool, CpuWorld.Forks -> (CpuWorld, CpuWorld.Pending, List(List(U8)))
+	split_step = |world, batch, n, epoch, replay, forks| {
+		(w1, parts, ticket) = split_world(world, batch, n, replay, forks)
+		(w1, { n, epoch, replay, ticket, forks, stage: 1 }, parts)
+	}
+
+	## The rest of a step from the answers of its parts, in part order. At stage 1: the narrow
+	## phase (merged, or in place with no answer), the cache match, the islands; then the solve
+	## in place and the end of the step (stage 3), or the parts of the solve (stage 2; none below
+	## `forks.points` points or with fewer than 2 parts). At stage 2: the velocities and impulses
+	## of the solve, then the end of the step. The end writes the result into `out`.
+	join_step : CpuWorld, CpuWorld.Pending, List(List(U8)), Wire.Writer -> (CpuWorld, CpuWorld.Pending, List(List(U8)), Wire.Writer)
+	join_step = |world, pending, answers, out| {
+		{ n, epoch, replay, ticket, forks, stage } = pending
+		if stage == 1 {
+			(w2, parts) = narrow_world(world, answers, forks)
+			if parts.is_empty() {
+				(w3, o3) = finish(w2, out, n, epoch, replay, ticket)
+				(w3, { n, epoch, replay, ticket, forks, stage: 3 }, parts, o3)
+			} else {
+				(w2, { n, epoch, replay, ticket, forks, stage: 2 }, parts, out)
+			}
+		} else {
+			(w3, o3) = finish(solve_world(world, answers), out, n, epoch, replay, ticket)
+			(w3, { n, epoch, replay, ticket, forks, stage: 3 }, [], o3)
 		}
 	}
 
@@ -481,23 +481,6 @@ kind_dynamic = Bodies.kind_dynamic
 kind_character : U32
 kind_character = Bodies.kind_character
 
-## Solver passes, friction, and the share of a penetration that one step removes.
-passes : U64
-passes = 6
-
-friction : F32
-friction = 0.5
-
-push_back : F32
-push_back = 0.2
-
-slop : F32
-slop = 0.005
-
-## The most speculative gap of a contact, in m.
-ahead : F32
-ahead = 0.1
-
 ## The room of the lists of pairs and points a step: this many for each slot of the world, so
 ## that a pile that grows after the start does not grow those lists in a later step (a turn of
 ## the browser checks makes at most 2 allocations).
@@ -520,6 +503,150 @@ room_near = |near, cap| {
 	{ found: with_room(found, Broad.cells_room * cap), radix: with_room(radix, Broad.cells_room * cap), counts, stack }
 }
 
+## The phases of a step before the narrow phase (`split_step`): the world with their lists, the
+## parts of the narrow phase and the snapshot ticket of the batch.
+split_world : CpuWorld, List(U8), U64, Bool, CpuWorld.Forks -> (CpuWorld, List(List(U8)), U32)
+split_world = |world, batch, n, replay, forks| {
+	{ setup: setup0, meshes, step: _, hot: hot0, cold: cold0, index: index0, drives: drives0, pairs: pairs0, solv: solv0, contacts: contacts0, scratch: scratch0, touch, fresh: fresh0, asks: asks0, kept: kept0, past: past0, space: spaces0 } = world
+	(space0, spaces1) = take_space(spaces0)
+	{ rows: rows0, keys: keys0, radix: radix0, counts: counts0, cuts, kicks: kicks0 } = drives0
+	{ grid: grid0, temp: temp0, tree: tree0, near: near0, slo: slo0, shi: shi0, alo, ahi, cache, spare, isl } = space0
+	# The work lists get room from the capacity of the world (from step 2 on, after the Setup
+	# record), so that a later step with more bodies, pairs or drives grows none.
+	cap0 = hot0.flags.len()
+	near0r = room_near(near0, cap0)
+	rows0r = with_room(rows0.clear(), drives_room(cap0))
+	kicks0r = with_room(kicks0.clear(), drives_room(cap0))
+	asks0r = with_room(asks0.clear(), setup0.asks_cap.to_u64())
+	(read, near1) = read_batch({ setup: setup0, hot: hot0, cold: cold0, index: index0, rows: rows0r, kicks: kicks0r, solv: solv0, kept: kept0, past: past0, asks: asks0r, meshes }, grid0, near0r, batch, replay)
+	{ setup, hot: hot1, cold: cold1, index: index1, rows, kicks, solv, kept: kept1, past, asks, ticket } = read
+	dt = setup.step_ns.to_f32() / 1000000000.0
+	lock = setup.dims == D2
+	was_dirty = index1.dirty
+	index = reindex(index1, hot1.flags, cold1.kind)
+	alive = index.alive
+	(tree, slo, shi) =
+		if was_dirty {
+			statics_tree(tree0, slo0, shi0, index.statics, hot1, cold1, meshes, dt)
+		} else {
+			(tree0, slo0, shi0)
+		}
+	(keys, radix, counts) = sort_drives(rows, keys0, radix0, counts0)
+	temp1 =
+		if index.chars.is_empty() {
+			temp0
+		} else {
+			Broad.build(temp0, index.moving, hot1.lo, hot1.hi, Collide.margin)
+		}
+	ch = characters({ hot: hot1, cold: cold1, scratch: scratch0, near: near1 }, { grid: temp1, tree, chars: index.chars }, alive, rows, keys, meshes, setup.gravity, dt, lock)
+	{ hot: hot2, cold: cold2, scratch, near: near2 } = ch
+	hot3 = prepare(hot2, cold2, alive, rows, keys, meshes, setup.gravity, dt, lock)
+	grid2 = Broad.build(grid0, index.moving, hot3.lo, hot3.hi, Collide.margin)
+	(pairs1, near3) = pair_keys(pairs0, near2, grid2, tree, index.moving, hot3)
+	kept = keep_batch(kept1, n, batch)
+	parts = if (pairs1.len() < forks.pairs) [] else Narrow.parts(pairs1, hot3, cold2, dt, forks.narrow_chunk, forks.most)
+	room = points_room * hot3.flags.len()
+	contacts = with_room(contacts0.clear(), room)
+	fresh = with_room(fresh0.clear(), room)
+	drives = { rows, keys, radix, counts, cuts, kicks }
+	space = { grid: grid2, temp: temp1, tree, near: near3, slo, shi, alo, ahi, cache, spare, isl }
+	({ setup, meshes, step: n, hot: hot3, cold: cold2, index, drives, pairs: pairs1, solv, contacts, scratch, touch, fresh, asks, kept, past, space: spaces1.set(0, space) ?? [] }, parts, ticket)
+}
+
+## The narrow phase (in place with no answer, else the answers merged in part order), the
+## cache match, the islands; then the solve in place (no part), or the parts of the solve.
+narrow_world : CpuWorld, List(List(U8)), CpuWorld.Forks -> (CpuWorld, List(List(U8)))
+narrow_world = |world, answers, forks| {
+	{ setup, meshes, step, hot: hot3, cold: cold2, index, drives, pairs: pairs1, solv: solv1, contacts: contacts0, scratch: scratch0, touch, fresh: fresh0, asks, kept, past, space: spaces0 } = world
+	(space0, spaces1) = take_space(spaces0)
+	{ grid, temp, tree, near, slo, shi, alo, ahi, cache, spare, isl: isl0 } = space0
+	dt = setup.step_ns.to_f32() / 1000000000.0
+	lock = setup.dims == D2
+	(hot4, cold3, swept) = narrow_of(hot3, cold2, pairs1, contacts0, scratch0, fresh0, meshes, dt, answers)
+	(pairs, contacts1, scratch, fresh1) = swept
+	fresh = carry(fresh1, touch, hot4.flags, cold3.gen)
+	warmed = warm(contacts1, cache, cold3.gen)
+	isl = islands_of(isl0, warmed, hot4.flags, cold3.kind)
+	solv2 = build_solv(solv1, hot4, cold3, index.alive)
+	parts0 = if (warmed.len() < forks.points) [] else Solve.parts(solv2, warmed, isl.order, isl.roots, lock, forks.solve_chunk, forks.most)
+	parts = if (parts0.len() < 2) [] else parts0
+	(solv3, contacts2) = if (parts.is_empty()) Solve.solve(solv2, warmed, isl.order, lock) else (solv2, warmed)
+	space = { grid, temp, tree, near, slo, shi, alo, ahi, cache, spare, isl }
+	({ setup, meshes, step, hot: hot4, cold: cold3, index, drives, pairs, solv: solv3, contacts: contacts2, scratch, touch, fresh, asks, kept, past, space: spaces1.set(0, space) ?? [] }, parts)
+}
+
+## The velocities and impulses from the answers of the solve parts, in part order.
+solve_world : CpuWorld, List(List(U8)) -> CpuWorld
+solve_world = |world, answers| {
+	{ setup, meshes, step, hot, cold, index, drives, pairs, solv: solv0, contacts: contacts0, scratch, touch, fresh, asks, kept, past, space } = world
+	var $solv = solv0
+	var $contacts = contacts0
+	for a in answers {
+		(s1, c1) = Solve.merge($solv, $contacts, hot.flags, cold.kind, a)
+		$solv = s1
+		$contacts = c1
+	}
+	{ setup, meshes, step, hot, cold, index, drives, pairs, solv: $solv, contacts: $contacts, scratch, touch, fresh, asks, kept, past, space }
+}
+
+## The answers of the parts, in part order (the serial runner). No part: no list.
+run_parts : Mesh.Table, List(List(U8)) -> List(List(U8))
+run_parts = |meshes, parts|
+	if parts.is_empty() {
+		parts
+	} else {
+		parts.map(|part| CpuWorld.run_part(meshes, part))
+	}
+
+## The narrow phase: in place with no answer, else the answers merged in part order.
+narrow_of : Bodies.Hot, Bodies.Cold, List(U64), List(CpuWorld.Contact), List(Collide.Contact), List(CpuWorld.Touch), Mesh.Table, F32, List(List(U8)) -> (Bodies.Hot, Bodies.Cold, (List(U64), List(CpuWorld.Contact), List(Collide.Contact), List(CpuWorld.Touch)))
+narrow_of = |hot, cold, pairs, contacts, scratch, fresh, meshes, dt, answers| {
+	if answers.is_empty() {
+		return Narrow.sweep(hot, cold, pairs, contacts, scratch, fresh, meshes, dt)
+	}
+	{ p, q, v, w, lo, hi, flags: flags0, layer, mask } = hot
+	{ gen, kind, shape, material, inv_m, inv_i, still: still0, ground, fall } = cold
+	var $m = { flags: flags0, still: still0, contacts, scratch, fresh }
+	for a in answers {
+		$m = Narrow.merge($m, gen, a)
+	}
+	{ flags, still, contacts: contacts2, scratch: scratch2, fresh: fresh2 } = $m
+	({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall }, (pairs, contacts2, scratch2, fresh2))
+}
+
+## The end of a step after the solve: the contact cache, velocities, bullets, positions, sleep;
+## then the result (poses, events, answers), the pose history and the snapshot.
+finish : CpuWorld, Wire.Writer, U64, U32, Bool, U32 -> (CpuWorld, Wire.Writer)
+finish = |world, out, n, epoch, replay, ticket| {
+	{ setup, meshes, step: _, hot: hot4, cold: cold3, index, drives: drives0, pairs, solv, contacts, scratch, touch, fresh: fresh2, asks, kept, past: past1, space: spaces0 } = world
+	(space0, spaces1) = take_space(spaces0)
+	{ rows, keys, radix, counts, cuts: cuts0, kicks } = drives0
+	{ grid, temp: temp1, tree, near: near2, slo, shi, alo: alo0, ahi: ahi0, cache: cache0, spare: spare0, isl: isl1 } = space0
+	dt = setup.step_ns.to_f32() / 1000000000.0
+	alive = index.alive
+	(cache1, spare1) = keep_cache(cache0, spare0, contacts, hot4.flags, cold3)
+	hot5 = take_velocities(hot4, cold3.kind, alive, solv)
+	(cuts, near3) = bullets(hot5, cold3, alive, with_room(cuts0.clear(), hot5.flags.len()), near2, grid, tree, meshes, dt)
+	(hot6a, cold4a) = integrate(hot5, cold3, alive, rows, keys, cuts, dt)
+	(hot6, cold4, isl2) = sleep_islands(hot6a, cold4a, alive, isl1)
+	fresh3 = sorted(impulses(fresh2, contacts))
+	hash = if (Hash.due(n, setup.hash_every)) hash_of(hot6, cold4.gen, alive) else 0
+	o1 = write_poses(out.begin(n, epoch, hash), hot6, alive, setup.out)
+	o2 = write_events(o1, touch, fresh3, setup.events_cap.to_u64())
+	answered = write_answers(o2, asks, { hot: hot6, cold: cold4, index, past: past1, meshes }, { temp: temp1, tree, near: near3, alo: alo0, ahi: ahi0 })
+	{ out: o3, temp: temp2, near: near4, alo, ahi } = answered
+	past2 = keep_poses(past1, n, hot6, cold4, alive)
+	drives = { rows, keys, radix, counts, cuts, kicks }
+	space = { grid, temp: temp2, tree, near: near4, slo, shi, alo, ahi, cache: cache1, spare: spare1, isl: isl2 }
+	world2 = { setup, meshes, step: n, hot: hot6, cold: cold4, index, drives, pairs, solv, contacts, scratch, touch: fresh3, fresh: touch, asks, kept, past: past2, space: spaces1.set(0, space) ?? [] }
+	if ticket != 0 and !replay {
+		snap = CpuWorld.snapshot(world2)
+		(world2, o3.snapshot(ticket, snap).end())
+	} else {
+		(world2, o3.end())
+	}
+}
+
 ## A dynamic body slower than this (squared, m/s and rad/s) for `sleep_steps` steps sleeps.
 slow : F32
 slow = 0.0025
@@ -529,7 +656,10 @@ sleep_steps = 60
 
 
 no_solv : CpuWorld.Solv
-no_solv = { v: zero, w: zero, inv_m: 0.0, ii: { xx: 0.0, xy: 0.0, xz: 0.0, yy: 0.0, yz: 0.0, zz: 0.0 } }
+no_solv = Solve.no_solv
+
+no_contact : CpuWorld.Contact
+no_contact = Narrow.no_contact
 
 no_row : Bodies.Drive
 no_row = { slot: 0xFFFFFFFF, drive: Push({ fx: 0.0, fy: 0.0, fz: 0.0 }) }
@@ -1153,11 +1283,6 @@ slide_one = |seen, i, c, j, lo, hi, st, meshes| {
 	}
 }
 
-locked : V, Bool -> V
-locked = |v, lock| if (lock) { ..v, z: 0.0 } else v
-
-spin_locked : V, Bool -> V
-spin_locked = |w, lock| if (lock) { x: 0.0, y: 0.0, z: w.z } else w
 
 ## Velocities from gravity and drives, the velocity of a placed kinematic body, the bounds
 ## (with the margin and the motion of this step), and `act`.
@@ -1210,8 +1335,8 @@ prepare = |hot, cold, alive, rows, keys, meshes, gravity, dt, lock| {
 							}
 							_ => v1
 						}
-					$v_of = $v_of.set(i, locked(v2, lock)) ?? []
-					$w_of = $w_of.set(i, spin_locked($w_of.get(i) ?? zero, lock)) ?? []
+					$v_of = $v_of.set(i, Solve.locked(v2, lock)) ?? []
+					$w_of = $w_of.set(i, Solve.spin_locked($w_of.get(i) ?? zero, lock)) ?? []
 				}
 				False
 			}
@@ -1263,175 +1388,6 @@ pair_keys = |pairs, near, grid, tree, moving, hot| {
 	(sorted_keys, { found: $found, radix: radix2, counts: counts2, stack: $stack })
 }
 
-## The contacts of the pairs of the broad phase, in key order: the pairs where one body is
-## `act`, whose bounds overlap and whose layers and masks agree.
-## The lists come as arguments and go back in a tuple, not in records: with records,
-## nightly-2026-12-16 lost the room of `contacts` in each step in some layouts of the world
-## (the copy check, perf-010 W12 S4).
-sweep : Bodies.Hot, Bodies.Cold, List(U64), List(CpuWorld.Contact), List(Collide.Contact), List(CpuWorld.Touch), Mesh.Table, F32 -> (Bodies.Hot, Bodies.Cold, (List(U64), List(CpuWorld.Contact), List(Collide.Contact), List(CpuWorld.Touch)))
-sweep = |hot, cold, pairs, contacts, scratch, fresh, meshes, dt| {
-	{ p, q, v, w, lo, hi, flags: flags0, layer, mask } = hot
-	{ gen, kind, shape, material, inv_m, inv_i, still: still0, ground, fall } = cold
-	seen = { p, q, v, gen, kind, shape }
-	var $m = { flags: flags0, still: still0, contacts, scratch, fresh }
-	var $last = none_found
-	for key in pairs {
-		if key != $last {
-			$last = key
-			a = key.shr_zf_wrap(32)
-			b = key.bitwise_and(0xFFFFFFFF)
-			act_a = Bodies.is_on($m.flags.get(a) ?? 0, Bodies.act)
-			act_b = Bodies.is_on($m.flags.get(b) ?? 0, Bodies.act)
-			la = layer.get(a) ?? 0
-			lb = layer.get(b) ?? 0
-			if (act_a or act_b) and overlaps(lo.get(a) ?? zero, hi.get(a) ?? zero, lo.get(b) ?? zero, hi.get(b) ?? zero) and (mask.get(a) ?? 0).bitwise_and(lb) != 0 and (mask.get(b) ?? 0).bitwise_and(la) != 0 {
-				$m = meet($m, seen, a, b, meshes, dt)
-			}
-		}
-	}
-	{ flags, still, contacts: contacts2, scratch: scratch2, fresh: fresh2 } = $m
-	({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall }, (pairs, contacts2, scratch2, fresh2))
-}
-
-Meet : { flags : List(U8), still : List(U32), contacts : List(CpuWorld.Contact), scratch : List(Collide.Contact), fresh : List(CpuWorld.Touch) }
-
-Pairing : { p : List(V), q : List(Q), v : List(V), gen : List(U32), kind : List(U32), shape : List(Phys.Shape) }
-
-## The contacts of bodies a and b (slot a below slot b). A sleeping body in contact wakes.
-## Solver contacts only when one of them is dynamic; a touch for events when one reports.
-meet : Meet, Pairing, U64, U64, Mesh.Table, F32 -> Meet
-meet = |m, seen, sa, sb, meshes, dt| {
-	{ flags, still, contacts, scratch, fresh } = m
-	fa = flags.get(sa) ?? 0
-	fb = flags.get(sb) ?? 0
-	dyn_a = (seen.kind.get(sa) ?? 0) == kind_dynamic
-	dyn_b = (seen.kind.get(sb) ?? 0) == kind_dynamic
-	rep_a = Bodies.is_on(fa, Bodies.report)
-	rep_b = Bodies.is_on(fb, Bodies.report)
-	if !dyn_a and !dyn_b and !rep_a and !rep_b {
-		return { flags, still, contacts, scratch, fresh }
-	}
-	pa = seen.p.get(sa) ?? zero
-	pb = seen.p.get(sb) ?? zero
-	# A speculative gap: the bodies may close in by their relative motion in this step, up
-	# to `ahead` (a faster body needs `bullet`).
-	gap = Collide.margin + (Vec3.length(Vec3.sub(seen.v.get(sb) ?? zero, seen.v.get(sa) ?? zero)) * dt).min(ahead)
-	got = Collide.pair(scratch.clear(), meshes, gap, seen.shape.get(sa) ?? Bodies.no_shape, pa, seen.q.get(sa) ?? Quat.identity, seen.shape.get(sb) ?? Bodies.no_shape, pb, seen.q.get(sb) ?? Quat.identity)
-	if got.is_empty() {
-		return { flags, still, contacts, scratch: got, fresh }
-	}
-	touching = got.any(|c| c.depth > -Collide.margin)
-	wake_a = touching and dyn_a and Bodies.is_on(fa, Bodies.asleep)
-	wake_b = touching and dyn_b and Bodies.is_on(fb, Bodies.asleep)
-	flags1 = if (wake_a) flags.set(sa, Bodies.set_bit(fa, Bodies.asleep, False)) ?? [] else flags
-	still1 = if (wake_a) still.set(sa, 0) ?? [] else still
-	flags2 = if (wake_b) flags1.set(sb, Bodies.set_bit(fb, Bodies.asleep, False)) ?? [] else flags1
-	still2 = if (wake_b) still1.set(sb, 0) ?? [] else still1
-	first = contacts.len()
-	var $contacts = contacts
-	if dyn_a or dyn_b {
-		(k0, k1, k2, k3) = four(got)
-		var $at = 0.U64
-		for c in got {
-			chosen = $at == k0 or $at == k1 or $at == k2 or $at == k3
-			$at = $at + 1
-			if chosen {
-				n = c.normal
-				t1 = Vec3.normalize(if (n.x.abs() < 0.57735) Vec3.cross(n, ex) else Vec3.cross(n, ey))
-				vmin = if (c.depth < 0.0) c.depth / dt else push_back * (c.depth - slop).max(0.0) / dt
-				$contacts = $contacts.append({
-					a: sa.to_u32_wrap(),
-					b: sb.to_u32_wrap(),
-					ra: Vec3.sub(c.point, pa),
-					rb: Vec3.sub(c.point, pb),
-					n,
-					t1,
-					t2: Vec3.cross(n, t1),
-					mn: 0.0,
-					mt1: 0.0,
-					mt2: 0.0,
-					vmin,
-					jn: 0.0,
-					jt1: 0.0,
-					jt2: 0.0,
-					id: c.id,
-				})
-			}
-		}
-	}
-	fresh2 =
-		if touching and (rep_a or rep_b) {
-			fresh.append({ a: sa.to_u32_wrap(), ga: seen.gen.get(sa) ?? 0, b: sb.to_u32_wrap(), gb: seen.gen.get(sb) ?? 0, first: first.to_u32_wrap(), count: ($contacts.len() - first).to_u32_wrap(), impulse: 0.0 })
-		} else {
-			fresh
-		}
-	{ flags: flags2, still: still2, contacts: $contacts, scratch: got, fresh: fresh2 }
-}
-
-## At most 4 points of a pair (positions in `got`; `none_found` for no point): all of them when
-## there are 4 or fewer; else the deepest, the one furthest from it, the one that makes the
-## largest triangle with those two, and the one furthest out of an edge of that triangle.
-four : List(Collide.Contact) -> (U64, U64, U64, U64)
-four = |got| {
-	n = got.len()
-	if n <= 4 {
-		return (0, 1, 2, 3)
-	}
-	no = { point: zero, normal: ey, depth: 0.0, id: 0 }
-	var $i0 = 0.U64
-	var $best = -F32.infinity
-	var $k = 0.U64
-	for c in got {
-		if c.depth > $best {
-			$best = c.depth
-			$i0 = $k
-		}
-		$k = $k + 1
-	}
-	p0 = (got.get($i0) ?? no).point
-	var $i1 = none_found
-	$best = -1.0
-	$k = 0
-	for c in got {
-		d = Vec3.sub(c.point, p0)
-		far = Vec3.dot(d, d)
-		if $k != $i0 and far > $best {
-			$best = far
-			$i1 = $k
-		}
-		$k = $k + 1
-	}
-	p1 = (got.get($i1) ?? no).point
-	normal = (got.get($i0) ?? no).normal
-	var $i2 = none_found
-	$best = -1.0
-	$k = 0
-	for c in got {
-		area = Vec3.dot(Vec3.cross(Vec3.sub(p1, p0), Vec3.sub(c.point, p0)), normal).abs()
-		if $k != $i0 and $k != $i1 and area > $best {
-			$best = area
-			$i2 = $k
-		}
-		$k = $k + 1
-	}
-	p2 = (got.get($i2) ?? no).point
-	turn = if (Vec3.dot(Vec3.cross(Vec3.sub(p1, p0), Vec3.sub(p2, p0)), normal) < 0.0) -1.0 else 1.0
-	out_of = |a, b, x| -turn * Vec3.dot(Vec3.cross(Vec3.sub(b, a), Vec3.sub(x, a)), normal)
-	var $i3 = none_found
-	$best = -F32.infinity
-	$k = 0
-	for c in got {
-		x = c.point
-		o = out_of(p0, p1, x).max(out_of(p1, p2, x)).max(out_of(p2, p0, x))
-		if $k != $i0 and $k != $i1 and $k != $i2 and o > $best {
-			$best = o
-			$i3 = $k
-		}
-		$k = $k + 1
-	}
-	($i0, $i1, $i2, $i3)
-}
-
 ## The touches of the step before whose bodies both rest: no pair of them was tested.
 carry : List(CpuWorld.Touch), List(CpuWorld.Touch), List(U8), List(U32) -> List(CpuWorld.Touch)
 carry = |fresh, touch, flags, gen| {
@@ -1457,7 +1413,7 @@ build_solv = |solv, hot, cold, alive| {
 		sleeping = Bodies.is_on(hot.flags.get(i) ?? 0, Bodies.asleep)
 		x =
 			if k == kind_dynamic and !sleeping {
-				{ v: hot.v.get(i) ?? zero, w: hot.w.get(i) ?? zero, inv_m: cold.inv_m.get(i) ?? 0.0, ii: world_inertia(hot.q.get(i) ?? Quat.identity, cold.inv_i.get(i) ?? zero) }
+				{ v: hot.v.get(i) ?? zero, w: hot.w.get(i) ?? zero, inv_m: cold.inv_m.get(i) ?? 0.0, ii: Solve.world_inertia(hot.q.get(i) ?? Quat.identity, cold.inv_i.get(i) ?? zero) }
 			} else if k == kind_dynamic {
 				no_solv
 			} else {
@@ -1466,58 +1422,6 @@ build_solv = |solv, hot, cold, alive| {
 		$solv = $solv.set(i, x) ?? []
 	}
 	$solv
-}
-
-## R diag(d) R^T, R the rotation of q.
-world_inertia : Q, V -> CpuWorld.Sym
-world_inertia = |q, d| {
-	c0 = Quat.rotate(ex, q)
-	c1 = Quat.rotate(ey, q)
-	c2 = Quat.rotate(ez, q)
-	{
-		xx: d.x * c0.x * c0.x + d.y * c1.x * c1.x + d.z * c2.x * c2.x,
-		xy: d.x * c0.x * c0.y + d.y * c1.x * c1.y + d.z * c2.x * c2.y,
-		xz: d.x * c0.x * c0.z + d.y * c1.x * c1.z + d.z * c2.x * c2.z,
-		yy: d.x * c0.y * c0.y + d.y * c1.y * c1.y + d.z * c2.y * c2.y,
-		yz: d.x * c0.y * c0.z + d.y * c1.y * c1.z + d.z * c2.y * c2.z,
-		zz: d.x * c0.z * c0.z + d.y * c1.z * c1.z + d.z * c2.z * c2.z,
-	}
-}
-
-times : CpuWorld.Sym, V -> V
-times = |m, v| {
-	x: m.xx * v.x + m.xy * v.y + m.xz * v.z,
-	y: m.xy * v.x + m.yy * v.y + m.yz * v.z,
-	z: m.xz * v.x + m.yz * v.y + m.zz * v.z,
-}
-
-## The mass of a contact along `dir`.
-mass_along : CpuWorld.Solv, CpuWorld.Solv, V, V, V -> F32
-mass_along = |sa, sb, ra, rb, dir| {
-	ka = Vec3.dot(dir, Vec3.cross(times(sa.ii, Vec3.cross(ra, dir)), ra))
-	kb = Vec3.dot(dir, Vec3.cross(times(sb.ii, Vec3.cross(rb, dir)), rb))
-	k = sa.inv_m + sb.inv_m + ka + kb
-	if (k > 0.0) 1.0 / k else 0.0
-}
-
-## The velocity of b against a at the contact.
-relative : CpuWorld.Solv, CpuWorld.Solv, V, V -> V
-relative = |sa, sb, ra, rb| Vec3.sub(Vec3.add(sb.v, Vec3.cross(sb.w, rb)), Vec3.add(sa.v, Vec3.cross(sa.w, ra)))
-
-## Impulse p on b at rb, and -p on a at ra.
-apply : CpuWorld.Solv, CpuWorld.Solv, V, V, V, Bool -> (CpuWorld.Solv, CpuWorld.Solv)
-apply = |sa, sb, ra, rb, p, lock| {
-	a = {
-		..sa,
-		v: locked(Vec3.sub(sa.v, Vec3.scale(p, sa.inv_m)), lock),
-		w: spin_locked(Vec3.sub(sa.w, times(sa.ii, Vec3.cross(ra, p))), lock),
-	}
-	b = {
-		..sb,
-		v: locked(Vec3.add(sb.v, Vec3.scale(p, sb.inv_m)), lock),
-		w: spin_locked(Vec3.add(sb.w, times(sb.ii, Vec3.cross(rb, p))), lock),
-	}
-	(a, b)
 }
 
 ## The contacts with the impulses of the same points in the step before: the same pair key and
@@ -1599,64 +1503,6 @@ keep_cache = |cache, spare, contacts, flags, cold| {
 
 no_cached : CpuWorld.Cached
 no_cached = { key: none_found, ga: 0, gb: 0, id: 0, jn: 0.0, jt: zero }
-
-## Sequential impulses: the masses of each contact, the warm start, then `passes` passes over
-## the contacts in `order` (island by island). Two islands share no body with mass, so the
-## order of the islands does not change the bits of an island.
-solve : List(CpuWorld.Solv), List(CpuWorld.Contact), List(U32), Bool -> (List(CpuWorld.Solv), List(CpuWorld.Contact))
-solve = |solv, contacts, order, lock| {
-	var $contacts = contacts
-	var $k = 0.U64
-	while $k < $contacts.len() {
-		c = $contacts.get($k) ?? no_contact
-		sa = solv.get(c.a.to_u64()) ?? no_solv
-		sb = solv.get(c.b.to_u64()) ?? no_solv
-		$contacts = $contacts.set($k, { ..c, mn: mass_along(sa, sb, c.ra, c.rb, c.n), mt1: mass_along(sa, sb, c.ra, c.rb, c.t1), mt2: mass_along(sa, sb, c.ra, c.rb, c.t2) }) ?? []
-		$k = $k + 1
-	}
-	# The warm start: the impulses of the step before (`warm`), once, in point order.
-	var $solv = solv
-	for at in order {
-		c = $contacts.get(at.to_u64()) ?? no_contact
-		if c.jn != 0.0 or c.jt1 != 0.0 or c.jt2 != 0.0 {
-			ia = c.a.to_u64()
-			ib = c.b.to_u64()
-			p = Vec3.add(Vec3.scale(c.n, c.jn), Vec3.add(Vec3.scale(c.t1, c.jt1), Vec3.scale(c.t2, c.jt2)))
-			(sa1, sb1) = apply($solv.get(ia) ?? no_solv, $solv.get(ib) ?? no_solv, c.ra, c.rb, p, lock)
-			$solv = $solv.set(ia, sa1) ?? []
-			$solv = $solv.set(ib, sb1) ?? []
-		}
-	}
-	var $pass = 0.U64
-	while $pass < passes {
-		for at in order {
-			k = at.to_u64()
-			c = $contacts.get(k) ?? no_contact
-			ia = c.a.to_u64()
-			ib = c.b.to_u64()
-			sa0 = $solv.get(ia) ?? no_solv
-			sb0 = $solv.get(ib) ?? no_solv
-			vn = Vec3.dot(relative(sa0, sb0, c.ra, c.rb), c.n)
-			jn = (c.jn + c.mn * (c.vmin - vn)).max(0.0)
-			(sa1, sb1) = apply(sa0, sb0, c.ra, c.rb, Vec3.scale(c.n, jn - c.jn), lock)
-			limit = friction * jn
-			v1 = relative(sa1, sb1, c.ra, c.rb)
-			jt1 = (c.jt1 - c.mt1 * Vec3.dot(v1, c.t1)).max(-limit).min(limit)
-			(sa2, sb2) = apply(sa1, sb1, c.ra, c.rb, Vec3.scale(c.t1, jt1 - c.jt1), lock)
-			v2 = relative(sa2, sb2, c.ra, c.rb)
-			jt2 = (c.jt2 - c.mt2 * Vec3.dot(v2, c.t2)).max(-limit).min(limit)
-			(sa3, sb3) = apply(sa2, sb2, c.ra, c.rb, Vec3.scale(c.t2, jt2 - c.jt2), lock)
-			$solv = $solv.set(ia, sa3) ?? []
-			$solv = $solv.set(ib, sb3) ?? []
-			$contacts = $contacts.set(k, { ..c, jn, jt1, jt2 }) ?? []
-		}
-		$pass = $pass + 1
-	}
-	($solv, $contacts)
-}
-
-no_contact : CpuWorld.Contact
-no_contact = { a: 0, b: 0, ra: zero, rb: zero, n: ey, t1: ex, t2: ez, mn: 0.0, mt1: 0.0, mt2: 0.0, vmin: 0.0, jn: 0.0, jt1: 0.0, jt2: 0.0, id: 0 }
 
 ## The solved velocities back into the moving dynamic bodies.
 take_velocities : Bodies.Hot, List(U32), List(U32), List(CpuWorld.Solv) -> Bodies.Hot
@@ -3164,9 +3010,9 @@ expect {
 		{ x: -1.0, z: 0.0, d: 0.01 },
 	]
 	got = ring.map(|r| { point: { x: r.x, y: 0.0, z: r.z }, normal: ey, depth: r.d, id: 0 })
-	(a, b, c, d) = four(got)
+	(a, b, c, d) = Narrow.four(got)
 	picked = [a, b, c, d]
-	a == 4 and b == 0 and picked.all(|i| i < 8) and picked.all(|i| picked.keep_if(|j| j == i).len() == 1) and four(got.take_first(3)) == (0, 1, 2, 3)
+	a == 4 and b == 0 and picked.all(|i| i < 8) and picked.all(|i| picked.keep_if(|j| j == i).len() == 1) and Narrow.four(got.take_first(3)) == (0, 1, 2, 3)
 }
 
 # Sleep by island (S7): two boxes at rest under a box that a push slides along the top one
@@ -3181,4 +3027,77 @@ expect {
 	moving = !body_of(w1, 1).asleep and !body_of(w1, 2).asleep and body_of(w1, 3).v.x > 0.05 and body_of(w1, 3).p.y > 2.9
 	w2 = idle(w1, 200)
 	moving and body_of(w2, 1).asleep and body_of(w2, 2).asleep and body_of(w2, 3).asleep
+}
+
+# The step with forks (split_step, join_step and the parts of Narrow and Solve, run here one
+# after the other) gives the results of the step in place, bit for bit.
+
+## Bounds that fork each step into small parts.
+split_all : CpuWorld.Forks
+split_all = { pairs: 0, points: 0, narrow_chunk: 3, solve_chunk: 2, most: 64 }
+
+## Two piles of mixed shapes on the mesh floor (two islands and more), a character that walks
+## into one of them, and kicks now and then.
+fork_scene : List(Phys.Spec)
+fork_scene = {
+	var $specs = [thing(Static, Mesh(1), 0.0, 0.0, 0.0), hunter(-1.0, 1.0, 0.0)]
+	var $i = 0.U64
+	while $i < 36 {
+		x = (if ($i < 18) -3.0 else 3.0) + ($i % 3).to_f32() * 0.9
+		z = (($i // 3) % 3).to_f32() * 0.9
+		y = 0.5 + (($i % 18) // 9).to_f32() * 1.0
+		shape =
+			if $i % 3 == 0 {
+				Sphere({ r: 0.4 })
+			} else if $i % 3 == 1 {
+				Box({ hx: 0.4, hy: 0.4, hz: 0.4 })
+			} else {
+				Capsule({ r: 0.3, half: 0.2 })
+			}
+		$specs = $specs.append({ ..thing(Dynamic, shape, x, y, z), report: True })
+		$i = $i + 1
+	}
+	$specs
+}
+
+fork_batch : U64 -> List(U8)
+fork_batch = |n| {
+	b = Wire.put_drive(Wire.put_batch_head([], n, 0), 1, 0, Move({ dx: 1.5, dy: 0.0, dz: 0.2, jump: False }))
+	if n % 25 == 10 {
+		Wire.put_drive(b, (2 + n % 36).to_u32_wrap(), 0, Kick({ ix: 0.5, iy: 2.0, iz: -0.3 }))
+	} else {
+		b
+	}
+}
+
+## The results of steps 2 to `last` with these bounds.
+fork_run : CpuWorld.Forks, U64 -> (CpuWorld, List(List(U8)))
+fork_run = |forks, last| {
+	(w1, _) = CpuWorld.new([mesh_floor]).run_with(opening({ ..conf, capacity: 64, history: 0 }, fork_scene), Wire.Writer.new(4096), forks)
+	var $w = w1
+	var $out = []
+	var $n = 2.U64
+	while $n <= last {
+		(w2, o) = $w.run_with(fork_batch($n), Wire.Writer.new(4096), forks)
+		$w = w2
+		$out = $out.append(o.bytes())
+		$n = $n + 1
+	}
+	($w, $out)
+}
+
+expect {
+	(a, ra) = fork_run(CpuWorld.serial, 90)
+	(b, rb) = fork_run(split_all, 90)
+	ra == rb and bodies_of(a) == bodies_of(b) and ra.len() == 89
+}
+
+# The forked step has parts of both kinds: narrow parts, then a fork of the solve with 2 parts
+# or more, then the end of the step.
+expect {
+	(w, _) = fork_run(CpuWorld.serial, 40)
+	(w1, k1, parts) = CpuWorld.split_step(w, fork_batch(41), 41, 0, False, split_all)
+	(w2, k2, solve_parts, o2) = CpuWorld.join_step(w1, k1, parts.map(|p| CpuWorld.run_part(w.meshes, p)), Wire.Writer.new(4096))
+	(_, k3, rest, o3) = CpuWorld.join_step(w2, k2, solve_parts.map(|p| CpuWorld.run_part(w.meshes, p)), o2)
+	parts.len() >= 2 and k2.stage == 2 and solve_parts.len() >= 2 and solve_parts.all(|p| Wire.word_at(p, 0) == Solve.tag) and k3.stage == 3 and rest.is_empty() and o3.bytes().len() > 0
 }

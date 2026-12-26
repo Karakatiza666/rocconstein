@@ -6,6 +6,7 @@ import math.Quat
 import math.Vec3
 import phys.Phys
 import Collide
+import Keys
 import Mesh
 
 Bodies :: [].{
@@ -206,10 +207,12 @@ Bodies :: [].{
 	index : List(U8), List(U32), Bodies.Index -> Bodies.Index
 	index = |flags, kind, lists| {
 		{ alive, chars, statics, moving } = lists
-		var $alive = alive.clear()
-		var $chars = chars.clear()
-		var $statics = statics.clear()
-		var $moving = moving.clear()
+		# Room for every slot, so that more bodies later do not grow the lists.
+		cap = flags.len()
+		var $alive = Keys.room(alive.clear(), cap)
+		var $chars = Keys.room(chars.clear(), cap)
+		var $statics = Keys.room(statics.clear(), cap)
+		var $moving = Keys.room(moving.clear(), cap)
 		var $i = 0.U64
 		while $i < flags.len() {
 			if Bodies.is_on(flags.get($i) ?? 0, Bodies.live) {

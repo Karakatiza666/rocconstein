@@ -38,35 +38,39 @@ import phys.Sim
 # | 7 | fxh | phys1 with a history of 4 steps in the cosmetic world |
 # | 8 | phys8 | phys1 with 8 steps a turn (a catch-up frame, P21: steps 5 to 8 run in the recursion of `Game.step_with`) |
 # | 9 | physi | phys1 with columns of 4 boxes in place of the balls: resting stacks, so the CPU world has islands, contact pairs that go on from step to step and a warm start |
+# | 10 | pile | the examples/pile form (2D): a gameplay world where a ball drops every 15 steps (at most 40, then the oldest drops again), with a kick each 90 steps, and a cosmetic world of 12 chips that mirrors of the balls push. A turn is 100 frames of 1 step: the warm-up (600 steps) drops the 40 balls, and in the counted turns (800 steps) the oldest ball drops again each 15 steps onto a pile that the kicks stir, as in the late turns of the browser check. It does not use the entity count |
 #
 # The rocks of a wave live 6 to 18 steps, so each turn kills and spawns entities: `sweep`,
 # `spawn` into free slots and the `free` list run in the counted turns.
 
-Model : { rocks : Rocks, phys : Physics }
+Model : { rocks : Rocks, phys : Physics, pile : Pile }
 
 main : App(Model)
-main = App.{ cases: 10, init, turn }
+main = App.{ cases: 11, init, turn }
 
 # The fixed steps of each case in one turn.
 steps_of : U64 -> U64
-steps_of = |case| [1, 4, 5, 8, 1, 5, 1, 1, 8, 1].get(case) ?? 1
+steps_of = |case| [1, 4, 5, 8, 1, 5, 1, 1, 8, 1, 1].get(case) ?? 1
 
 init : U64, U64 -> Model
 init = |case, n| {
 	rocks: rocks_start(if (case < 4) n else 0),
 	# The CPU world holds at most 4,096 bodies: 400 and 4,000 balls.
-	phys: phys_start(if (case >= 4) n * 2 // 5 else 1, if (case == 6) 4 else 0, if (case == 7) 4 else 0, case == 9),
+	phys: phys_start(if (case >= 4 and case < 10) n * 2 // 5 else 1, if (case == 6) 4 else 0, if (case == 7) 4 else 0, case == 9),
+	pile: pile_start({}),
 }
 
 # One call of the case's turn, with the other part passed on as it is.
 turn : Model, U64 -> Model
 turn = |m, case| {
-	{ rocks, phys } = m
+	{ rocks, phys, pile } = m
 	k = steps_of(case)
 	if case < 4 {
-		{ rocks: rocks_turn(rocks, k), phys }
+		{ rocks: rocks_turn(rocks, k), phys, pile }
+	} else if case < 10 {
+		{ rocks, phys: phys_turn(phys, k), pile }
 	} else {
-		{ rocks, phys: phys_turn(phys, k) }
+		{ rocks, phys, pile: pile_turn(pile, pile_frames) }
 	}
 }
 
@@ -386,4 +390,204 @@ phys_turn = |p, k| {
 	}
 	d = draw.batch(game.user.balls, Game.alpha(game), game.user.limit).finish()
 	{ loop: { game, draw: d, contacts, effects, held }, now: now2 }
+}
+
+# ------------------------------------------------------------ pile (examples/pile)
+
+# The frames of one turn of the pile case.
+pile_frames : U64
+pile_frames = 100
+
+ball_cap : U64
+ball_cap = 40
+
+ball_every : U64
+ball_every = 15
+
+chip_count : U64
+chip_count = 12
+
+Chip := { at : Phys.Body, x : F32, y : F32 }.{
+	pose : Chip -> Store.Pose
+	pose = |c| { x: c.x, y: c.y, angle: 0 }
+
+	alive : Chip -> Bool
+	alive = |_c| True
+
+	body : Chip -> Phys.Body
+	body = |c| c.at
+
+	follow : Chip, Phys.Pose -> Chip
+	follow = |c, p| { ..c, x: p.x, y: p.y }
+
+	draw : Chip, Pen, Store.Pose -> Pen
+	draw = |_c, pen, at| pen.sprite(shot_sprite, at)
+}
+
+Drop := { at : Phys.Body, serial : U64, x : F32, y : F32, gone : Bool }.{
+	pose : Drop -> Store.Pose
+	pose = |b| { x: b.x, y: b.y, angle: 0 }
+
+	alive : Drop -> Bool
+	alive = |b| !b.gone
+
+	body : Drop -> Phys.Body
+	body = |b| b.at
+
+	follow : Drop, Phys.Pose -> Drop
+	follow = |b, p| { ..b, x: p.x, y: p.y }
+
+	draw : Drop, Pen, Store.Pose -> Pen
+	draw = |_b, pen, at| pen.sprite(rock_sprite, at)
+}
+
+PileW : { sim : Sim(Inline), fx : Sim(Inline), mirror : Mirror, handles : List(Phys.Body), spawned : U64, drops : Store(Drop), chips : Store(Chip), contacts : U64 }
+
+Pile : { loop : Loop.State(PileW, Bool), now : U64 }
+
+drops_lens : Game.Lens(PileW, Store(Drop))
+drops_lens = { get: |w| w.drops, over: |w, f| { ..w, drops: f(w.drops) } }
+
+chips_lens : Game.Lens(PileW, Store(Chip))
+chips_lens = { get: |w| w.chips, over: |w, f| { ..w, chips: f(w.chips) } }
+
+pile_config : Phys.Config
+pile_config = { ..Phys.config(64), dims: D2, hash_every: 1, events_cap: 128 }
+
+pile_fx_config : Phys.Config
+pile_fx_config = { ..Phys.config(80), dims: D2, class: Cosmetic, events_cap: 128 }
+
+solid : Phys.Kind, Phys.Shape, F32, F32 -> Phys.Spec
+solid = |kind, shape, x, y| { kind, shape, material: 0, layer: 1, mask: 1, report: True, bullet: False, at: { ..Phys.identity, x, y } }
+
+# The floor and the two walls.
+room : Sim(b) -> Sim(b)
+room = |s| {
+	(s1, _) = s.add(solid(Static, Box({ hx: 10.0, hy: 1.0, hz: 2.0 }), 0.0, -1.0))
+	(s2, _) = s1.add(solid(Static, Box({ hx: 1.0, hy: 8.0, hz: 2.0 }), -6.0, 6.0))
+	(s3, _) = s2.add(solid(Static, Box({ hx: 1.0, hy: 8.0, hz: 2.0 }), 6.0, 6.0))
+	s3
+}
+
+no_body : Phys.Body
+no_body = Phys.Body.make(0, 0xFFFFFFFF)
+
+drop_x : U64 -> F32
+drop_x = |n| (n * 7 % 17).to_f32() / 2 - 4
+
+# The script of examples/pile: a new ball every `ball_every` steps, and a kick now and then.
+# When there are `ball_cap` balls, the oldest one drops again from the top in place of a removal
+# and a new ball: in this build `Sim.remove` copies the slot table of phys `Bodies` (`if
+# !bodies.live(body)` keeps a second reference), which is not a copy of the CPU world.
+pile_script : Sim(Inline), U64, U64, List(Phys.Body) -> (Sim(Inline), Phys.Body)
+pile_script = |s, tick, spawned, handles| {
+	kicked = if (tick % 90 == 45) handles.get((spawned + 3) % ball_cap) ?? no_body else no_body
+	s2 = s.drive(kicked, Kick({ ix: 1.0, iy: 6.0, iz: 0.0 }))
+	if tick % ball_every != 1 {
+		(s2, Phys.Body.make(0, 0))
+	} else if spawned >= ball_cap {
+		oldest = handles.get(spawned % ball_cap) ?? no_body
+		(s2.drive(oldest, Place({ ..Phys.identity, x: drop_x(spawned), y: 8.0 })), oldest)
+	} else {
+		(s3, got) = s2.add(solid(Dynamic, Sphere({ r: 0.4 }), drop_x(spawned), 8.0))
+		(s3, got ?? Phys.Body.make(0, 0))
+	}
+}
+
+pile_poke : List(a), U64, a -> List(a)
+pile_poke = |list, i, v|
+	if i < list.len() {
+		list.set(i, v) ?? []
+	} else {
+		list
+	}
+
+pile_react : PileW, Game.Ctx(Bool) -> PileW
+pile_react = |w, c| {
+	{ sim, fx, mirror, handles, spawned, drops, chips, contacts } = w
+	(sim1, body) = pile_script(sim, c.tick, spawned, handles)
+	add = c.tick % ball_every == 1
+	newest = if (add) body else handles.get(spawned % ball_cap) ?? body
+	handles1 = pile_poke(handles, spawned % ball_cap, newest)
+	spawned1 = if (add) spawned + 1 else spawned
+	oldest = if (spawned1 > ball_cap) spawned1 - ball_cap else 0
+	retired = drops.each(oldest, |d, before| { ..d, gone: d.serial < before })
+	drop : Drop
+	drop = { at: body, serial: spawned, x: -100, y: -100, gone: !add }
+	(grown, _) = retired.spawn(drop)
+	{ sim: sim1, fx, mirror, handles: handles1, spawned: spawned1, drops: Link.follow(grown, sim1), chips: Link.follow(chips, fx), contacts }
+}
+
+pile_physics : Loop.Physics(PileW, Bool, {})
+pile_physics = {
+	turn: |w, kind, mail| {
+		{ sim, fx, mirror, handles, spawned, drops, chips, contacts } = w
+		{ sim: Link.turn(sim, kind, mail), fx: Link.turn(fx, kind, mail), mirror, handles, spawned, drops, chips, contacts }
+	},
+	ready: |w| {
+		{ sim, fx, mirror, handles, spawned, drops, chips, contacts } = w
+		(sim1, go) = Link.ready(sim)
+		({ sim: sim1, fx, mirror, handles, spawned, drops, chips, contacts }, go)
+	},
+	gate: |w, events| {
+		{ sim, fx, mirror, handles, spawned, drops, chips, contacts } = w
+		(sim1, found, _) = Link.gate(sim, events)
+		({ sim: sim1, fx, mirror, handles, spawned, drops, chips, contacts }, found)
+	},
+	seal: |w, pen, mail, events| {
+		{ sim, fx, mirror, handles, spawned, drops, chips, contacts } = w
+		(mirror1, fx1) = mirror.update(sim, fx, { layer: 1, mask: 1, report: True, take: ball_only })
+		(sim1, pen1) = Link.seal(sim, pen, mail)
+		(fx2, pen2, found) = Link.fx(fx1, pen1, mail, events)
+		({ sim: sim1, fx: fx2, mirror: mirror1, handles, spawned, drops, chips, contacts }, pen2, found)
+	},
+	react_contacts: |w, _, _| { ..w, contacts: w.contacts + 1 },
+	react_fx: |w, _, _| w,
+	held: |w| w.sim.held(),
+}
+
+pile_spec : Game.Spec(PileW, Bool)
+pile_spec = {
+	step_ns: 16666667,
+	max_steps: 4,
+	stores: [Game.store("drops", drops_lens), Game.store("chips", chips_lens)],
+	systems: [],
+	huds: [Game.hud("contacts", |w| w.contacts)],
+	react: pile_react,
+	merge: |a, b| a or b,
+}
+
+add_chips : Sim(Inline), Store(Chip), U64 -> (Sim(Inline), Store(Chip))
+add_chips = |fx, chips, i|
+	if i < chip_count {
+		x = i.to_f32() * 0.8 - 4.4
+		(fx1, got) = fx.add(solid(Dynamic, Box({ hx: 0.17, hy: 0.17, hz: 0.17 }), x, 0.2))
+		(chips1, _) = chips.spawn({ at: got ?? Phys.Body.make(0, 0), x, y: 0.2 })
+		add_chips(fx1, chips1, i + 1)
+	} else {
+		(fx, chips)
+	}
+
+pile_start : {} -> Pile
+pile_start = |_| {
+	sim = room(start_of(pile_config, Inline.new([])))
+	(fx, chips) = add_chips(room(start_of(pile_fx_config, Inline.new([]))), Store.with_capacity(chip_count), 0)
+	user = { sim, fx, mirror: Mirror.new(pile_config.capacity), handles: List.repeat(Phys.Body.make(0, 0), ball_cap), spawned: 0, drops: Store.with_capacity(ball_cap + 1), chips, contacts: 0 }
+	{ loop: Loop.start(pile_spec, user, Draw.new(65536 + Draw.instance_bytes([64, 16])).ready(scene)), now: start_ns }
+}
+
+pile_turn : Pile, U64 -> Pile
+pile_turn = |p, frames| {
+	var $p = p
+	var $f = 0.U64
+	while $f < frames {
+		{ loop, now } = $p
+		now2 = now + pile_spec.step_ns
+		s = Loop.advance(pile_spec, pile_physics, loop, { now_ns: now2, turn: Vsync, mail: {}, first: False, later: False, size })
+		{ game, draw, contacts, effects, held } = s
+		d = draw.batch(game.user.drops, Game.alpha(game), 64).batch(game.user.chips, Game.alpha(game), 16).finish()
+		$p = { loop: { game, draw: d, contacts, effects, held }, now: now2 }
+		$f = $f + 1
+	}
+	$p
 }

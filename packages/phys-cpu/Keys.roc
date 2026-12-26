@@ -2,9 +2,20 @@
 ## whose digit is the same in every key is left out. The caller keeps the work lists.
 Keys :: [].{
 
-	## (`keys` sorted ascending, the scratch list, the count list).
+	## The list with room for n items. It allocates only when the list has less room; callers
+	## give a room from the capacity of the world, so that a later step with more items does
+	## not grow the list (a turn of the browser checks makes at most 2 allocations).
+	room : List(a), U64 -> List(a)
+	room = |list, n| if (list.capacity() >= n) list else list.reserve(n - list.len())
+
+	## (`keys` sorted ascending, the scratch list, the count list). The two lists change
+	## places in the passes, so the scratch list gets the room of `keys`.
 	sort : List(U64), List(U64), List(U64) -> (List(U64), List(U64), List(U64))
-	sort = |keys, scratch, counts| {
+	sort = |keys, scratch0, counts0| {
+		# The rooms come first, also for a short list: so the first long list of a later step
+		# grows nothing.
+		scratch = Keys.room(scratch0, keys.capacity())
+		counts = Keys.room(counts0, 256)
 		n = keys.len()
 		if n < 2 {
 			return (keys, scratch, counts)

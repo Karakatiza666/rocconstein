@@ -21,6 +21,10 @@ Broad :: [].{
 	## The root is the last node.
 	Tree : { nodes : List(Broad.Node), leaves : List(U32), keys : List(U64), radix : List(U64), counts : List(U64) }
 
+	## The room of the cell list and of query results, a slot of the world.
+	cells_room : U64
+	cells_room = 8
+
 	empty_grid : Broad.Grid
 	empty_grid = { size: 1.0, mask: 0, counts: [], cells: [], big: [], ok: False }
 
@@ -45,13 +49,19 @@ Broad :: [].{
 			$buckets = $buckets * 2
 		}
 		mask = $buckets - 1
-		var $counts = counts0.clear()
+		# Room for the buckets of a grid of every slot (`lo` has a row for each slot) and for
+		# every slot in `big`, so that more bodies later do not grow the lists.
+		var $most = 64.U64
+		while $most < 2 * lo.len() {
+			$most = $most * 2
+		}
+		var $counts = Keys.room(counts0.clear(), $most + 1)
 		var $b = 0.U64
 		while $b <= $buckets {
 			$counts = $counts.append(0)
 			$b = $b + 1
 		}
-		var $big = big0.clear()
+		var $big = Keys.room(big0.clear(), lo.len())
 		var $total = 0.U32
 		for s in slots {
 			match cells_of(size, lo, hi, s, grow) {
@@ -86,9 +96,10 @@ Broad :: [].{
 			$b = $b + 1
 		}
 		$counts = $counts.set($buckets, $total) ?? []
-		# Room for 8 cells a body, so that a later step with more cells does not grow the list.
-		cells1 = cells0.clear()
-		var $cells = if (cells1.capacity() >= 8 * n) cells1 else cells1.reserve(8 * n)
+		# Room for `cells_room` cells a slot of the world, so that a later step with more bodies
+		# or more cells does not grow the list. A room by the body count grew the list at each
+		# new body (perf-010 W12: examples/pile).
+		var $cells = Keys.room(cells0.clear(), Broad.cells_room * lo.len())
 		var $e = 0.U32
 		while $e < $total {
 			$cells = $cells.append(0)

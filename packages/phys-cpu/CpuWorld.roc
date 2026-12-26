@@ -242,7 +242,14 @@ CpuWorld :: {
 		(space0, spaces1) = take_space(spaces0)
 		{ rows: rows0, keys: keys0, radix: radix0, counts: counts0, cuts: cuts0, kicks: kicks0 } = drives0
 		{ grid: grid0, temp: temp0, tree: tree0, near: near0, slo: slo0, shi: shi0, alo: alo0, ahi: ahi0, cache: cache0, spare: spare0, isl: isl0 } = space0
-		(read, near1) = read_batch({ setup: setup0, hot: hot0, cold: cold0, index: index0, rows: rows0.clear(), kicks: kicks0.clear(), solv: solv0, kept: kept0, past: past0, asks: asks0.clear(), meshes }, grid0, near0, batch, replay)
+		# The work lists get room from the capacity of the world (from step 2 on, after the
+		# Setup record), so that a later step with more bodies, pairs or drives grows none.
+		cap0 = hot0.flags.len()
+		near0r = room_near(near0, cap0)
+		rows0r = with_room(rows0.clear(), drives_room(cap0))
+		kicks0r = with_room(kicks0.clear(), drives_room(cap0))
+		asks0r = with_room(asks0.clear(), setup0.asks_cap.to_u64())
+		(read, near1) = read_batch({ setup: setup0, hot: hot0, cold: cold0, index: index0, rows: rows0r, kicks: kicks0r, solv: solv0, kept: kept0, past: past0, asks: asks0r, meshes }, grid0, near0r, batch, replay)
 		{ setup, hot: hot1, cold: cold1, index: index1, rows, kicks, solv: solv1, kept: kept1, past: past1, asks, ticket } = read
 		grid1 = grid0
 		dt = setup.step_ns.to_f32() / 1000000000.0
@@ -269,7 +276,7 @@ CpuWorld :: {
 		grid2 = Broad.build(grid1, index.moving, hot3.lo, hot3.hi, Collide.margin)
 		(pairs1, near2b) = pair_keys(pairs0, near2, grid2, tree, index.moving, hot3)
 		room = points_room * hot3.flags.len()
-		(hot4, cold3, swept) = sweep(hot3, cold2, pairs1, with_room(contacts0.clear(), room), scratch1, fresh0.clear(), meshes, dt)
+		(hot4, cold3, swept) = sweep(hot3, cold2, pairs1, with_room(contacts0.clear(), room), scratch1, with_room(fresh0.clear(), room), meshes, dt)
 		(pairs2, contacts1, scratch2, fresh1) = swept
 		fresh2 = carry(fresh1, touch, hot4.flags, cold3.gen)
 		warmed = warm(contacts1, cache0, cold3.gen)
@@ -277,7 +284,7 @@ CpuWorld :: {
 		(solv2, contacts2) = solve(build_solv(solv1, hot4, cold3, alive), warmed, isl1.order, lock)
 		(cache1, spare1) = keep_cache(cache0, spare0, contacts2, hot4.flags, cold3)
 		hot5 = take_velocities(hot4, cold3.kind, alive, solv2)
-		(cuts, near3) = bullets(hot5, cold3, alive, cuts0.clear(), near2b, grid2, tree, meshes, dt)
+		(cuts, near3) = bullets(hot5, cold3, alive, with_room(cuts0.clear(), hot5.flags.len()), near2b, grid2, tree, meshes, dt)
 		(hot6a, cold4a) = integrate(hot5, cold3, alive, rows, keys, cuts, dt)
 		(hot6, cold4, isl2) = sleep_islands(hot6a, cold4a, alive, isl1)
 		fresh3 = sorted(impulses(fresh2, contacts2))
@@ -499,7 +506,19 @@ points_room = 4
 
 ## The list with room for n items (an allocation only when it has less).
 with_room : List(a), U64 -> List(a)
-with_room = |list, n| if (list.capacity() >= n) list else list.reserve(n - list.len())
+with_room = |list, n| Keys.room(list, n)
+
+## The room of the drive rows and kicks of a step: one a slot, at least 64.
+drives_room : U64 -> U64
+drives_room = |cap| cap.max(64)
+
+## The work lists of queries with room for the cells of every slot of the world (a query
+## result holds a slot once for each cell of the query that holds it).
+room_near : CpuWorld.Near, U64 -> CpuWorld.Near
+room_near = |near, cap| {
+	{ found, radix, counts, stack } = near
+	{ found: with_room(found, Broad.cells_room * cap), radix: with_room(radix, Broad.cells_room * cap), counts, stack }
+}
 
 ## A dynamic body slower than this (squared, m/s and rad/s) for `sleep_steps` steps sleeps.
 slow : F32
@@ -600,7 +619,7 @@ gather = |near, grid, tree, statics, extra, lo, hi| {
 ## The keys (slot << 32 | row) of the drive rows, sorted: the rows of a slot in record order.
 sort_drives : List(Bodies.Drive), List(U64), List(U64), List(U64) -> (List(U64), List(U64), List(U64))
 sort_drives = |rows, keys, radix, counts| {
-	var $keys = keys.clear()
+	var $keys = with_room(keys.clear(), rows.capacity())
 	var $i = 0.U64
 	while $i < rows.len() {
 		r = rows.get($i) ?? no_row

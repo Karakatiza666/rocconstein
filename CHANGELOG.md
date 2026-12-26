@@ -6,6 +6,8 @@
   (at most 4 digits, not 8). `Lbvh` builds with 33 dispatches, not 45, at 20,000 boxes. A grid
   build has 2 passes fewer (no clear, no cursor). `Sort.table_words` is 16 times as large, and a
   grid counts stream is now 0 after a build.
+- `phys-gpu`: `GpuBack.bodies` and `GpuBack.body_layout` give the body buffer for draws. `phys-auto`: `Auto.bodies`. `phys`: `Sim.backend_of`.
+- `examples/prophunt3d`: the GPU effects world reads back no pose and draws its debris from the body buffer. One result is 2048 bytes, before 5120.
 
 ## 0.1.0 (2026-12-26)
 

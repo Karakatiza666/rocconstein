@@ -53,6 +53,10 @@ No game rule reads these. They are outside the lockstep hashes and the server.
 | Hit | 8 pieces of debris come out before the hit and fly back toward the shooter |
 | Curtains | two `cloth` sheets of 24 by 24 vertices in a wind, which mirror the near bodies (`Cloth.mirror_all`), drawn by `Solid.mesh_stream`; only with WebGPU |
 
+On the GPU the effects world reads back no pose (`NoPoses`): events and answers only. The debris
+is drawn from its body buffer, in three `Solid.stream` draws of every third slot (the balls are
+one third). On the CPU the debris follows its bodies and is drawn as a batch.
+
 The mirrors move only in a step that the effects world can seal. A slow GPU holds the world for
 some steps, and the game does not wait.
 
@@ -84,7 +88,7 @@ lock) and `nogpu` (no WebGPU; the look by a drag with the secondary button).
 | Lockstep | the state hashes of the two peers are equal in every compared step |
 | Server | snapshots come, the client corrects, the server gets the shots |
 | Effects world | it steps with mirrors, on the GPU (on the CPU in `nogpu`) |
-| Draws (WebGPU) | 9 indexed draws in each drawing turn, 10 in third person; none in `nogpu` |
+| Draws (WebGPU) | 10 indexed draws in each drawing turn, 11 in third person; none in `nogpu` |
 | Allocations | every turn allocates at most 2 times, also a turn of more steps; in `server`, a snapshot turn once more |
 | Warm-up | 240 steps, and with WebGPU until the effects world runs on the GPU and the curtains are loaded (its load task can end later; its first turn fills it, about 75 allocations once) |
 | Command list | it stays in its place (the example gives it 64 KB at the start of the worlds) |

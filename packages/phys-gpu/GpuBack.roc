@@ -127,8 +127,10 @@ GpuBack(b, p) :: {
 	## 30000 and 80 to 250 ms with 100000 (the higher times under the higher load). No world above
 	## this size runs near a game rate there. From 4000 bodies use `Fixed(2)`: at `Fixed(1)`, 44 of
 	## 1000 steps missed their frame with 4000 bodies and 246 with 10000; at `Fixed(2)`, 3.
-	## With every pose in the result, the readback limit of a frame refuses a smaller world first
-	## (`Phys.admit`: about 32000 bodies at `max_steps` 4).
+	## With poses in the result (`out.poses` is `All` or `Reporting`; both keep room for every
+	## body), the readback limit of a frame refuses a smaller world first (`Phys.admit`: about
+	## 32000 bodies at `max_steps` 4). With `NoPoses` the result holds events and answers only;
+	## draw the bodies from the stream (`body_layout`).
 	max_capacity : U32
 	max_capacity = 131072
 
@@ -373,6 +375,26 @@ GpuBack(b, p) :: {
 	## The stream of the bodies (doubled, records of `Kernels.body_words`).
 	stream_body : U32
 	stream_body = 0
+
+	## Where the position and the rotation are in a record of `stream_body`, for draws from that
+	## buffer (the layout of `Solid.stream` of `draw`). A 2D world has no rotation. Record i is
+	## slot i: a draw of the first n records also shows the removed bodies among them.
+	body_layout : GpuBack.Plan -> { stride : U32, position : [Xyz(U32), Xy(U32)], rotation : [NoRotation, Quat(U32)] }
+	body_layout = |pl|
+		if pl.dims3 {
+			{ stride: 4 * Kernels3.body_words, position: Xyz(0), rotation: Quat(12) }
+		} else {
+			{ stride: 4 * Kernels.body_words, position: Xy(0), rotation: NoRotation }
+		}
+
+	## The buffer with the bodies of the last step that `send` walked. It changes with each step:
+	## ask again for each draw.
+	bodies : GpuBack(b, p) -> Try(b, [Unused])
+	bodies = |back|
+		match back.store.current(stream_body) {
+			Ok(found) => Ok(found.buf)
+			Err(_) => Err(Unused)
+		}
 
 	## Hand over the batch of `step`: the writes of its records, the passes and one `ReadBuffer`
 	## of the result (tag of the options, stamp = the step).
@@ -1748,4 +1770,50 @@ expect {
 	v1 = view(r2).velocity(b) ?? still
 	v2 = view(ticks(r2, 100)).velocity(b) ?? still
 	v1.vx > 1.3 and close(v2.vx, v1.vx, 0.005) and close(pose_of(view(r2), b).y, 0.5, 0.001)
+}
+
+# Tests.
+
+drawn : [All, Reporting, NoPoses], [D2, D3] -> GpuBack.Plan
+drawn = |poses, dims|
+	GpuBack.plan({ ..Phys.config(96), dims, events_cap: 64, asks_cap: 4, out: { poses, velocities: Bool.False } }, GpuBack.options) ?? crash "plan"
+
+# The bytes of one result: with `NoPoses` no pose is copied or read back.
+expect drawn(All, D3).bytes == 5120
+expect drawn(NoPoses, D3).bytes == 2048 and drawn(NoPoses, D3).pose_cap == 0
+
+# The pose passes (flags, scan, scatter) are not in the graph without poses.
+expect GpuBack.graph(drawn(NoPoses, D3)).passes.len() < GpuBack.graph(drawn(All, D3)).passes.len()
+
+# Without poses a world of the largest capacity fits the readbacks of a frame.
+expect Phys.result_bytes({ ..Phys.config(GpuBack.max_capacity), out: { poses: NoPoses, velocities: Bool.False } }) * 4 < 4194304
+
+# The layout matches the records of the body stream.
+expect GpuBack.body_layout(drawn(All, D3)) == { stride: 76, position: Xyz(0), rotation: Quat(12) }
+expect GpuBack.body_layout(drawn(All, D2)).position == Xy(0)
+
+# Without poses the events still come back: a ball that falls onto a reporting floor begins to
+# touch it, and no body is in the view.
+expect {
+	config = { ..Phys.config(8), dims: D2, events_cap: 8, asks_cap: 4, out: { poses: NoPoses, velocities: Bool.False } }
+	r = GpuBack.cpu(config, GpuBack.options) ?? crash "cpu"
+	spec = |kind, shape, y| { kind, shape, material: 0, layer: 1, mask: 1, report: Bool.True, bullet: Bool.False, at: { ..Phys.identity, y } }
+	(s1, _) = (Sim.start(config, r.back) ?? crash "start").add(spec(Static, Box({ hx: 2.0, hy: 0.5, hz: 1.0 }), 0.0))
+	(s2, dropped) = s1.add(spec(Dynamic, Sphere({ r: 0.25 }), 0.9))
+	var $sim = s2
+	var $cpu = r.cpu
+	var $arrivals = Cpu.Arrivals.from_bytes([1, 0, 0, 0])
+	var $events = 0.U64
+	var $step = 0.U64
+	while $step < 40 {
+		(s3, _) = $sim.turn(Vsync).take($arrivals).gate()
+		$events = s3.fold_events($events, |n, _| n + 1)
+		(s4, cpu) = s3.seal($cpu)
+		(cpu2, arrivals) = cpu.end_frame()
+		$sim = s4
+		$cpu = cpu2
+		$arrivals = arrivals
+		$step = $step + 1
+	}
+	$events > 0 and $sim.pose(dropped ?? Phys.Body.make(0, 0)) == Err(NotInView)
 }

@@ -55,6 +55,19 @@ Auto(b, p) :: { on : [OnGpu, OnWorker, OnMain], gpu : Try(GpuBack(b, p), [Unused
 			_ => Inline.caps(a.main)
 		}
 
+	## The body buffer of the GPU world and the layout of its records (`GpuBack.body_layout`),
+	## for draws from it. `Unused` on the Worker and inline arms.
+	bodies : Auto(b, p) -> Try({ buf : b, layout : { stride : U32, position : [Xyz(U32), Xy(U32)], rotation : [NoRotation, Quat(U32)] } }, [Unused])
+	bodies = |a|
+		match (a.on, a.gpu) {
+			(OnGpu, Ok(g)) =>
+				match GpuBack.bodies(g) {
+					Ok(buf) => Ok({ buf, layout: GpuBack.body_layout(GpuBack.plan_of(g)) })
+					Err(Unused) => Err(Unused)
+				}
+			_ => Err(Unused)
+		}
+
 	## Hand the batch of `step` to the arm (see the backends for the pen methods they use).
 	## The arms are fields of a record, not the payloads of a tag union: a match that took the
 	## inline world out of a tag copied its lists in each step (PHINP2).

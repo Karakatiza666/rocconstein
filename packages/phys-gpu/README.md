@@ -6,7 +6,7 @@ The GPU backend of `phys`: a 2D world of circles and boxes, or a 3D world of sph
 
 | Limit | Value |
 | --- | --- |
-| Bodies | `max_capacity` is 131,072; with every pose in the result, the readback limit of a frame refuses a smaller world first (about 32,000 at `max_steps` 4) |
+| Bodies | `max_capacity` is 131,072; with `out.poses` `All` or `Reporting`, the readback limit of a frame refuses a smaller world first (about 32,000 at `max_steps` 4) |
 | Contacts | 3D: at most 8 points per body, 4 per box pair |
 | Events | at most one per slot and step; no `Hit` events; a removed body gives no `End` |
 | Not supported | capsules, hulls, meshes, state hash, snapshots, `correct` |
@@ -15,6 +15,25 @@ The GPU backend of `phys`: a 2D world of circles and boxes, or a 3D world of sph
 | Grid | wraps; at least 3 cells each way |
 | 3D gyroscopic term | none |
 | `Aim` on kinematic bodies | does not move them |
+
+## Read back less and draw from the GPU
+
+| `out.poses` | Result holds | Readback limit on bodies |
+| --- | --- | --- |
+| `All` | every pose, events, answers | about 32,000 |
+| `Reporting` | the poses of reporting bodies, events, answers; it keeps room for every body | about 32,000 |
+| `NoPoses` | events and answers | none below `max_capacity` |
+
+Use `NoPoses` for a world whose game rules read no pose. Then `Sim.pose` gives `NotInView`. Draw the bodies from the body buffer:
+
+| Part | Source |
+| --- | --- |
+| Buffer | `GpuBack.bodies`, or `Auto.bodies` through `Sim.backend_of`. It changes with each step, so ask for each draw |
+| Layout | `GpuBack.body_layout`, the layout for `Solid.stream_shape` of `draw` |
+| Records | record i is slot i. A removed body stays in the buffer and is drawn |
+| Before the first sealed step | every record is zero. Do not draw |
+
+A draw from the buffer shows the newest step. It does not interpolate. `examples/prophunt3d` draws its debris this way.
 
 ## Determinism
 

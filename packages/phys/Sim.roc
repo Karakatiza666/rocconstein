@@ -163,6 +163,11 @@ Sim(b) :: {
 		{ world, build: { step, epoch: epoch2, out: out2, bodies, ids, asks, tickets }, seen }
 	}
 
+	## The backend as it is now, for what lies outside `Sim` (a draw from the buffers of a GPU
+	## world). Do not keep it past the next `seal` or `take`: a second reference makes them copy.
+	backend_of : Sim(b) -> b
+	backend_of = |s| s.world.backend
+
 	## End of gameplay step `now`: hand its batch to the backend.
 	seal : Sim(b), p -> (Sim(b), p) where [b.send : b, p, U64, List(U8) -> (b, p)]
 	seal = |s, pen| {

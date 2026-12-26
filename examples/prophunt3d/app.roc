@@ -282,6 +282,11 @@ fx_config = { ..Phys.config(96), class: Cosmetic, latency: Fixed(2), events_cap:
 fx_options : GpuBack.Options
 fx_options = { ..GpuBack.options, substeps: 4, cell: 2.0, grid: { w: 16, h: 8 }, depth: 16, origin: { x: -16.0, y: -4.0 }, origin_z: -16.0, restitution: 0.6, linear_damping: 0.1, angular_damping: 0.3, tag: 0x4855 }
 
+# The effects world on the GPU: no pose comes back, the debris is drawn from its body buffer
+# (`draw_bits`). The CPU world keeps every pose.
+fx_gpu_config : Phys.Config
+fx_gpu_config = { ..fx_config, out: { poses: NoPoses, velocities: False } }
+
 # Debris: small cubes, every third one a ball.
 debris_spec : U64 -> Phys.Spec
 debris_spec = |i| {
@@ -491,7 +496,8 @@ set_mode = |w, mode| if (w.game.mode == Menu) arm({ ..w, game: { ..w.game, mode 
 install_fx : W, Fx -> W
 install_fx = |w, chosen| {
 	p = w.phys
-	{ ..w, phys: { ..p, fx: start_of(fx_config, chosen), mirror: Mirror.new(64), filled: False, debris: 0 } }
+	config = if (chosen.caps().determinism == Device) fx_gpu_config else fx_config
+	{ ..w, phys: { ..p, fx: start_of(config, chosen), mirror: Mirror.new(64), filled: False, debris: 0 } }
 }
 
 # ---- the frame order (Loop.Physics)
@@ -974,8 +980,9 @@ limits = [16, 40, 1, 40, 1, 1, 1]
 light : Solid.Light
 light = { ..Solid.sun, toward: { x: 0.3, y: 1.0, z: -0.6 } }
 
-# The game part of the model: the loop, the input beside it, the 3D drawing and the target size.
-Play : { loop : Loop.State(W, Actions(Act)), mapper : Mapper(Act), contexts : List(Source.Context(Act)), solid : Solid, size : { width : U32, height : U32 } }
+# The game part of the model: the loop, the input beside it, the 3D drawing and the target size;
+# `bits_pipeline`: the pipeline of the debris from the GPU body buffer (0: none).
+Play : { loop : Loop.State(W, Actions(Act)), mapper : Mapper(Act), contexts : List(Source.Context(Act)), solid : Solid, bits_pipeline : U64, size : { width : U32, height : U32 } }
 
 Model : { play : Play, note : Str }
 
@@ -1037,6 +1044,7 @@ init! = |_flags, ctx| {
 			contexts: bindings,
 			solid: Solid.new(65536 + Solid.instance_bytes(limits)),
 			size: { width: 800, height: 600 },
+			bits_pipeline: 0,
 		},
 		note: "",
 	}
@@ -1059,17 +1067,17 @@ open! = |io| {
 with_user : Model, (W -> W) -> Model
 with_user = |m, f| {
 	{ play, note } = m
-	{ loop, mapper, contexts, solid, size } = play
+	{ loop, mapper, contexts, solid, bits_pipeline, size } = play
 	{ game, draw, contacts, effects, held } = loop
 	{ user, engine } = game
-	{ play: { loop: { game: { user: f(user), engine }, draw, contacts, effects, held }, mapper, contexts, solid, size }, note }
+	{ play: { loop: { game: { user: f(user), engine }, draw, contacts, effects, held }, mapper, contexts, solid, bits_pipeline, size }, note }
 }
 
 with_solid : Model, (Solid -> Solid), { width : U32, height : U32 } -> Model
 with_solid = |m, f, size| {
 	{ play, note } = m
-	{ loop, mapper, contexts, solid, size: _ } = play
-	{ play: { loop, mapper, contexts, solid: f(solid), size }, note }
+	{ loop, mapper, contexts, solid, bits_pipeline, size: _ } = play
+	{ play: { loop, mapper, contexts, solid: f(solid), bits_pipeline, size }, note }
 }
 
 # The "locked" context is on while the pointer lock holds the mouse. The fallback of `set` names
@@ -1088,7 +1096,7 @@ hunter_pose = |s, alpha| s.fold_poses3(alpha, Phys.identity, |_, _, p| p)
 # One frame: input, fixed steps, the 3D draw; the list is the posts, then the draw.
 frame_step : Play, Frame.Input -> Play
 frame_step = |play, i| {
-	{ loop, mapper, contexts, solid, size } = play
+	{ loop, mapper, contexts, solid, bits_pipeline, size } = play
 	contexts1 = lock_contexts(contexts, i.controls.pointer_locked())
 	input = RoccoInput.eval(mapper, contexts1, i)
 	s = Loop.advance(spec, physics, loop, { now_ns: i.now_ns, turn: i.turn, mail: { mail: i.mail, readbacks: i.readbacks }, first: input.first, later: input.later, size })
@@ -1097,15 +1105,45 @@ frame_step = |play, i| {
 	{ user, engine } = game
 	{ phys, game: g, stats, things: t, me: m, marks: k, room, bits: bt, drape, near } = user
 	camera = Hunt3.camera(hunter_pose(m, alpha), g.yaw, g.pitch, g.view)
-	drawn = solid.begin(camera, size, light).quiet(i.turn != Vsync).batch(room, alpha, 16).batch(t, alpha, 40).batch(k, alpha, 1).batch(bt, alpha, 40)
+	drawn = solid.begin(camera, size, light).quiet(i.turn != Vsync).batch(room, alpha, 16).batch(t, alpha, 40).batch(k, alpha, 1)
+	bitted = draw_bits(drawn, bits_pipeline, phys.fx, bt, alpha)
 	third = g.view == Third
-	all = if (third) drawn.batch(m, alpha, 1) else drawn
+	all = if (third) bitted.batch(m, alpha, 1) else bitted
 	d = draw_curtains(all, drape).finish()
 	{ ports, armed, a, b, fx, mirror, filled, serving, debris, list } = phys
 	list1 = RoccoFrame.commands(list, d)
 	user1 = { phys: { ports, armed, a, b, fx, mirror, filled, serving, debris, list: list1 }, game: g, stats, things: t, me: m, marks: k, room, bits: bt, drape, near }
-	{ loop: { game: { user: user1, engine }, draw, contacts, effects, held }, mapper: input.mapper, contexts: contexts1, solid: d, size }
+	{ loop: { game: { user: user1, engine }, draw, contacts, effects, held }, mapper: input.mapper, contexts: contexts1, solid: d, bits_pipeline, size }
 }
+
+# The debris. A GPU effects world gives no poses back: draw its body buffer, once it has sealed
+# a step (before that the records are zero). Else draw the entities that follow the CPU world.
+draw_bits : Solid, U64, Sim(Fx), Store(Thing), F32 -> Solid
+draw_bits = |solid, pipeline, fx, bits, alpha|
+	if pipeline == 0 or fx.caps().determinism != Device {
+		solid.batch(bits, alpha, 40)
+	} else if fx.now() <= 1 {
+		solid
+	} else {
+		match fx.backend_of().bodies() {
+			Ok(found) => draw_thirds(solid, pipeline, found.buf.id, found.layout.stride)
+			Err(Unused) => solid
+		}
+	}
+
+# A stream has one look, and every third piece of debris is a ball: draw each third of the slots
+# with a stride of 3 records (`bits_layout`). Slots 0, 3, 6, ... are the balls.
+draw_thirds : Solid, U64, U64, U32 -> Solid
+draw_thirds = |solid, pipeline, buffer, stride| {
+	ball = bit_of(0).look
+	cube = bit_of(1).look
+	part = |s, k, look| s.stream({ pipeline, buffer, offset: k * stride.to_u64(), count: ((debris_count + 2 - k) // 3).to_u32_wrap(), look })
+	part(part(part(solid, 0, ball), 1, cube), 2, cube)
+}
+
+# The layout of every third record of a body buffer.
+thirds : Solid.Layout -> Solid.Layout
+thirds = |layout| { ..layout, stride: 3 * layout.stride }
 
 # The curtain meshes: the buffers of the last step, with the fixed index buffer. Before the first
 # step of the curtains there is nothing to draw.
@@ -1157,7 +1195,14 @@ scene! = |io| {
 		}
 		_ => io.write!(|m| { ..m, note: "curtains refused" })
 	}
-	back = GpuBack.new!(gpu, fx_config, fx_options, |buf| buf.id)
+	back = GpuBack.new!(gpu, fx_gpu_config, fx_options, |buf| buf.id)
+	match back {
+		Ok(world) => {
+			bits_pipe = render.pipeline!(Solid.stream_shape(Screen, thirds(GpuBack.body_layout(world.plan_of()))))?
+			io.write!(|m| with_bits_pipeline(m, bits_pipe.id))
+		}
+		Err(_) => {}
+	}
 	note =
 		match back {
 			Ok(_) => ""
@@ -1169,6 +1214,13 @@ scene! = |io| {
 		Err(Refused(why)) => io.write!(|m| { ..m, note: Str.join_with(why, "; ") })
 	}
 	RoccoGpu.follow_solid!(io, screen, scene, |m, t| with_solid(m, |sd| sd.retarget(t.target, t.depth), t.size))
+}
+
+with_bits_pipeline : Model, U64 -> Model
+with_bits_pipeline = |m, pipeline| {
+	{ play, note } = m
+	{ loop, mapper, contexts, solid, bits_pipeline: _, size } = play
+	{ play: { loop, mapper, contexts, solid, bits_pipeline: pipeline, size }, note }
 }
 
 number : Str, (Model -> Str) -> View(Model)

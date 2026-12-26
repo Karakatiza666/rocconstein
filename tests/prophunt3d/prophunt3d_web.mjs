@@ -163,6 +163,18 @@ if (RUN !== 'nogpu') {
   check(red > 0, `a curtain shows in the pixels (${red} of ${grid.length} points dark red)`);
 }
 
+// The debris of the GPU effects world is drawn from its body buffer, with no pose read back: some
+// point of a fine grid is its orange (no other thing of the room has so little blue for its red).
+if (RUN !== 'nogpu') {
+  check(await until(async () => { const h = await hud(); return h.fxgpu === 1 && h.fxsteps > 60; }, 120000), 'the effects world runs on the GPU');
+  await sleep(500);
+  const fine = [];
+  for (let y = 0; y < 120; y++) for (let x = 0; x < 160; x++) fine.push([(x + 0.5) / 160, (y + 0.5) / 120]);
+  const px = await page.evaluate((p) => window.boinkPresented(p), fine);
+  const orange = px.filter(([r, g, b]) => r > 90 && g > 0.6 * r && g < 0.85 * r && b < 0.22 * r).length;
+  check(orange > 0, `the debris shows in the pixels (${orange} of ${fine.length} points orange)`);
+}
+
 // The pointer lock: a click on the canvas asks for it (the click also fires once).
 const box = await page.$eval('canvas', (c) => {
   const r = c.getBoundingClientRect();
@@ -290,7 +302,7 @@ if (MODE === 'server') {
 }
 if (MODE === 'lockstep') check(delta('compared') > TURNS / 3 && after.different === 0, `the hashes of the two peers are equal in every step (compared ${delta('compared')}, different ${after.different})`);
 if (RUN === 'nogpu') check(drawing.length === 0 && /no GPU/.test(await text('note')), `with no WebGPU nothing is drawn and the note says so (${drawing.length} drawing turns)`);
-else check(drawing.length > TURNS / 4 && drawing.every((t) => t.draws === 9 || t.draws === 10), `9 indexed draws in each drawing turn (room, props, marker, debris, two curtains), 10 in third person (${JSON.stringify(counts(drawing.map((t) => t.draws)))})`);
+else check(drawing.length > TURNS / 4 && drawing.every((t) => t.draws === 10 || t.draws === 11), `10 indexed draws in each drawing turn (room, props, marker, three thirds of the debris, two curtains), 11 in third person (${JSON.stringify(counts(drawing.map((t) => t.draws)))})`);
 if (RUN !== 'nogpu') check(drawing.length > 0 && drawing.every((t) => t.curtain === 2), `both curtains are drawn in each drawing turn (${JSON.stringify(counts(drawing.map((t) => t.curtain)))} curtain draws per turn)`);
 
 await browser.close();

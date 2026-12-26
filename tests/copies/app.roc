@@ -37,6 +37,7 @@ import phys.Sim
 # | 6 | physh | phys1 with a history of 4 steps in the gameplay world (`history: 4`, `keep: 4`: the rows for `correct` and `Past` asks) |
 # | 7 | fxh | phys1 with a history of 4 steps in the cosmetic world (a known copy: bounds.txt) |
 # | 8 | phys8 | phys1 with 8 steps a turn (a catch-up frame, P21: steps 5 to 8 run in the recursion of `Game.step_with`) |
+# | 9 | physi | phys1 with columns of 4 boxes in place of the balls: resting stacks, so the CPU world has islands, contact pairs that go on from step to step and a warm start |
 #
 # The rocks of a wave live 6 to 18 steps, so each turn kills and spawns entities: `sweep`,
 # `spawn` into free slots and the `free` list run in the counted turns.
@@ -44,17 +45,17 @@ import phys.Sim
 Model : { rocks : Rocks, phys : Physics }
 
 main : App(Model)
-main = App.{ cases: 9, init, turn }
+main = App.{ cases: 10, init, turn }
 
 # The fixed steps of each case in one turn.
 steps_of : U64 -> U64
-steps_of = |case| [1, 4, 5, 8, 1, 5, 1, 1, 8].get(case) ?? 1
+steps_of = |case| [1, 4, 5, 8, 1, 5, 1, 1, 8, 1].get(case) ?? 1
 
 init : U64, U64 -> Model
 init = |case, n| {
 	rocks: rocks_start(if (case < 4) n else 0),
 	# The CPU world holds at most 4,096 bodies: 400 and 4,000 balls.
-	phys: phys_start(if (case >= 4) n * 2 // 5 else 1, if (case == 6) 4 else 0, if (case == 7) 4 else 0),
+	phys: phys_start(if (case >= 4) n * 2 // 5 else 1, if (case == 6) 4 else 0, if (case == 7) 4 else 0, case == 9),
 }
 
 # One call of the case's turn, with the other part passed on as it is.
@@ -283,30 +284,41 @@ ball_spec = |i, s| {
 	at: { ..Phys.identity, x: 1.2 * (i % s).to_f32(), y: 0.5, z: 1.2 * (i // s).to_f32() },
 }
 
+# Box i of the stacks: columns of 4 boxes of 1 m, each box on the one below it.
+box_spec : U64, U64 -> Phys.Spec
+box_spec = |i, s| {
+	col = i // 4
+	{
+		..ball_spec(col, s),
+		shape: Box({ hx: 0.5, hy: 0.5, hz: 0.5 }),
+		at: { ..Phys.identity, x: 1.2 * (col % s).to_f32(), y: 0.5 + (i % 4).to_f32(), z: 1.2 * (col // s).to_f32() },
+	}
+}
+
 slab_spec : U64 -> Phys.Spec
 slab_spec = |s| {
 	half = 0.6 * s.to_f32() + 1
 	{ kind: Static, shape: Box({ hx: half, hy: 1, hz: half }), material: 0, layer: 1, mask: 1, report: False, bullet: False, at: { ..Phys.identity, x: half - 1, y: -1, z: half - 1 } }
 }
 
-phys_start : U64, U32, U32 -> Physics
-phys_start = |n, history, fx_history| {
-	s = side_of(n)
+phys_start : U64, U32, U32, Bool -> Physics
+phys_start = |n, history, fx_history, stacks| {
+	s = side_of(if (stacks) (n + 3) // 4 else n)
 	cap = n.to_u32_wrap()
 	(sim0, _) = start_of(phys_config(cap, history), Inline.new([])).add(slab_spec(s))
-	(sim, balls) = add_balls(sim0, Store.with_capacity(n), 0, n, s)
+	(sim, balls) = add_balls(sim0, Store.with_capacity(n), 0, n, s, stacks)
 	fx = start_of({ ..phys_config(cap, fx_history), class: Cosmetic }, Inline.new([]))
 	user = { sim, fx, mirror: Mirror.new(cap + 1), balls, contacts: 0, sparks: 0, limit: cap }
 	{ loop: Loop.start(phys_spec, user, Draw.new(65536 + Draw.instance_bytes([cap])).ready(scene)), now: start_ns }
 }
 
-add_balls : Sim(Inline), Store(Ball), U64, U64, U64 -> (Sim(Inline), Store(Ball))
-add_balls = |w, store, i, n, s|
+add_balls : Sim(Inline), Store(Ball), U64, U64, U64, Bool -> (Sim(Inline), Store(Ball))
+add_balls = |w, store, i, n, s, stacks|
 	if i < n {
-		(w2, got) = w.add(ball_spec(i, s))
+		(w2, got) = w.add(if (stacks) box_spec(i, s) else ball_spec(i, s))
 		body = got ?? Phys.Body.make(0, 0)
 		(store2, _) = store.spawn({ at: body, x: 0, y: 0 })
-		add_balls(w2, store2, i + 1, n, s)
+		add_balls(w2, store2, i + 1, n, s, stacks)
 	} else {
 		(w, store)
 	}

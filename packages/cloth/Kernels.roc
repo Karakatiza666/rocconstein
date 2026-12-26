@@ -242,7 +242,7 @@ solve_twin = |d, windows| {
 	[params, input, state.out, lambda_in, state.lambdas, colliders]
 }
 
-# v turned by the unit quaternion (qx, qy, qz, w), as `turn` of collide.wgsl.
+# v turned by the unit quaternion (qx, qy, qz, w), as `turn` of solve.wgsl.
 turn : Point, F32, F32, F32, F32 -> Point
 turn = |v, qx, qy, qz, w| {
 	tx = 2 * (qy * v.z - qz * v.y)

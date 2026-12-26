@@ -1,5 +1,5 @@
 // Start of a substep: each free vertex moves with its velocity and gravity, and the position
-// that it had goes to `motion`, where `velocity.wgsl` left its velocity. The lambdas of its 12
+// that it had goes to `motion`, where the step before left its velocity (`finish.wgsl`). The lambdas of its 12
 // constraints are zeroed.
 struct Params {
   h : f32,

@@ -1295,27 +1295,33 @@ meet = |m, seen, sa, sb, meshes, dt| {
 	first = contacts.len()
 	var $contacts = contacts
 	if dyn_a or dyn_b {
+		(k0, k1, k2, k3) = four(got)
+		var $at = 0.U64
 		for c in got {
-			n = c.normal
-			t1 = Vec3.normalize(if (n.x.abs() < 0.57735) Vec3.cross(n, ex) else Vec3.cross(n, ey))
-			vmin = if (c.depth < 0.0) c.depth / dt else push_back * (c.depth - slop).max(0.0) / dt
-			$contacts = $contacts.append({
-				a: sa.to_u32_wrap(),
-				b: sb.to_u32_wrap(),
-				ra: Vec3.sub(c.point, pa),
-				rb: Vec3.sub(c.point, pb),
-				n,
-				t1,
-				t2: Vec3.cross(n, t1),
-				mn: 0.0,
-				mt1: 0.0,
-				mt2: 0.0,
-				vmin,
-				jn: 0.0,
-				jt1: 0.0,
-				jt2: 0.0,
-				id: c.id,
-			})
+			chosen = $at == k0 or $at == k1 or $at == k2 or $at == k3
+			$at = $at + 1
+			if chosen {
+				n = c.normal
+				t1 = Vec3.normalize(if (n.x.abs() < 0.57735) Vec3.cross(n, ex) else Vec3.cross(n, ey))
+				vmin = if (c.depth < 0.0) c.depth / dt else push_back * (c.depth - slop).max(0.0) / dt
+				$contacts = $contacts.append({
+					a: sa.to_u32_wrap(),
+					b: sb.to_u32_wrap(),
+					ra: Vec3.sub(c.point, pa),
+					rb: Vec3.sub(c.point, pb),
+					n,
+					t1,
+					t2: Vec3.cross(n, t1),
+					mn: 0.0,
+					mt1: 0.0,
+					mt2: 0.0,
+					vmin,
+					jn: 0.0,
+					jt1: 0.0,
+					jt2: 0.0,
+					id: c.id,
+				})
+			}
 		}
 	}
 	fresh2 =
@@ -1325,6 +1331,70 @@ meet = |m, seen, sa, sb, meshes, dt| {
 			fresh
 		}
 	{ flags: flags2, still: still2, contacts: $contacts, scratch: got, fresh: fresh2 }
+}
+
+## At most 4 points of a pair (positions in `got`; `none_found` for no point): all of them when
+## there are 4 or fewer; else the deepest, the one furthest from it, the one that makes the
+## largest triangle with those two, and the one furthest out of an edge of that triangle.
+four : List(Collide.Contact) -> (U64, U64, U64, U64)
+four = |got| {
+	n = got.len()
+	if n <= 4 {
+		return (0, 1, 2, 3)
+	}
+	no = { point: zero, normal: ey, depth: 0.0, id: 0 }
+	var $i0 = 0.U64
+	var $best = -F32.infinity
+	var $k = 0.U64
+	for c in got {
+		if c.depth > $best {
+			$best = c.depth
+			$i0 = $k
+		}
+		$k = $k + 1
+	}
+	p0 = (got.get($i0) ?? no).point
+	var $i1 = none_found
+	$best = -1.0
+	$k = 0
+	for c in got {
+		d = Vec3.sub(c.point, p0)
+		far = Vec3.dot(d, d)
+		if $k != $i0 and far > $best {
+			$best = far
+			$i1 = $k
+		}
+		$k = $k + 1
+	}
+	p1 = (got.get($i1) ?? no).point
+	normal = (got.get($i0) ?? no).normal
+	var $i2 = none_found
+	$best = -1.0
+	$k = 0
+	for c in got {
+		area = Vec3.dot(Vec3.cross(Vec3.sub(p1, p0), Vec3.sub(c.point, p0)), normal).abs()
+		if $k != $i0 and $k != $i1 and area > $best {
+			$best = area
+			$i2 = $k
+		}
+		$k = $k + 1
+	}
+	p2 = (got.get($i2) ?? no).point
+	turn = if (Vec3.dot(Vec3.cross(Vec3.sub(p1, p0), Vec3.sub(p2, p0)), normal) < 0.0) -1.0 else 1.0
+	out_of = |a, b, x| -turn * Vec3.dot(Vec3.cross(Vec3.sub(b, a), Vec3.sub(x, a)), normal)
+	var $i3 = none_found
+	$best = -F32.infinity
+	$k = 0
+	for c in got {
+		x = c.point
+		o = out_of(p0, p1, x).max(out_of(p1, p2, x)).max(out_of(p2, p0, x))
+		if $k != $i0 and $k != $i1 and $k != $i2 and o > $best {
+			$best = o
+			$i3 = $k
+		}
+		$k = $k + 1
+	}
+	($i0, $i1, $i2, $i3)
 }
 
 ## The touches of the step before whose bodies both rest: no pair of them was tested.
@@ -2985,4 +3055,23 @@ expect {
 		}
 	ids = cache.map(|c| c.id)
 	cache.len() >= 4 and cache.all(|c| c.key == 1 and c.jn > 0.0) and ids.all(|i| ids.keep_if(|j| j == i).len() == 1)
+}
+
+# At most 4 points a pair (S6): of the 8 corners of a square ring, the deepest point and three
+# others that span the square; 4 or fewer points stay as they are.
+expect {
+	ring = [
+		{ x: -1.0, z: -1.0, d: 0.01 },
+		{ x: 0.0, z: -1.0, d: 0.02 },
+		{ x: 1.0, z: -1.0, d: 0.01 },
+		{ x: 1.0, z: 0.0, d: 0.01 },
+		{ x: 1.0, z: 1.0, d: 0.03 },
+		{ x: 0.0, z: 1.0, d: 0.01 },
+		{ x: -1.0, z: 1.0, d: 0.01 },
+		{ x: -1.0, z: 0.0, d: 0.01 },
+	]
+	got = ring.map(|r| { point: { x: r.x, y: 0.0, z: r.z }, normal: ey, depth: r.d, id: 0 })
+	(a, b, c, d) = four(got)
+	picked = [a, b, c, d]
+	a == 4 and b == 0 and picked.all(|i| i < 8) and picked.all(|i| picked.keep_if(|j| j == i).len() == 1) and four(got.take_first(3)) == (0, 1, 2, 3)
 }

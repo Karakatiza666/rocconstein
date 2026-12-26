@@ -4,6 +4,7 @@
 
 - `phys-cpu`: the bodies are lists by field (`Bodies`), loops go over the live slots, and the drives of a step are rows sorted by slot (no 13 drive fields to clear on each body). The results are the same (perf-010 W12 S1).
 - `phys-cpu`: characters, bullets, asks and the wake of a placed body find their bodies in a hashed grid of the moving bodies and a tree of the static bodies (`Broad`), not by a walk over all bodies. The results are the same (perf-010 W12 S2).
+- `phys-cpu`: a world with a history keeps a copy of each batch, so `Sim` can clear its batch in place again (no allocation a step; the copy check rows `physh` and `fxh` are 0).
 - `gpu`: indirect dispatch. A pass with `items: Indirect({ window, most })` takes its workgroups from params window `window` (`DispatchIndirect`), so its work follows a live count. `Store.groups` writes the words from the CPU, and a pass of `Rg.groups_kernel` (`Rg.groups_pass`) writes them on the GPU from a count word. With `Limits.indirect` false, the pass runs as `Count(most)`. `Rg.new!` gives the params buffer the `Indirect` usage. New problem `IndirectArgs`. Breaking for a pen of its own: `Rg.GpuPen` needs `dispatch_indirect` (`core.Encoder` of roc-boink 0.0.9 and `Cpu` have it); a `where` clause over `Rg.step` adds it.
 - `gpu`: `Cpu.dispatch_indirect`, and `Rg.cpu_limits` has `indirect`.
 - `crowd`: the agent passes of `Steer` run for the agents in use (`Steer.params` `count`), not for all of `agents`. The store has a fifth params window.

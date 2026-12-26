@@ -1996,7 +1996,16 @@ keep_batch = |kept, n, batch| {
 	}
 	row = n % rows
 	match kept.replace(row, { step: 0, batch: [] }) {
-		Ok({ list, prev }) => list.set(row, { step: n, batch: prev.batch.clear().concat(batch) }) ?? []
+		Ok({ list, prev }) => {
+			# Not `prev.batch.clear().concat(batch)`: a concat onto an empty list gives `batch`
+			# itself, and the row then shares the batch of `Sim`, whose next `clear` copies it.
+			kept_bytes =
+				match batch.first() {
+					Ok(b0) => prev.batch.clear().append(b0).concat(batch.drop_first(1))
+					Err(_) => prev.batch.clear()
+				}
+			list.set(row, { step: n, batch: kept_bytes }) ?? []
+		}
 		# Not taken: `row` is in range. Naming `kept` here would copy it on each step.
 		Err(_) => []
 	}

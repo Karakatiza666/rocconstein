@@ -35,7 +35,7 @@ import phys.Sim
 # | 4 | phys1 | (400 and 4,000 balls) `Loop.advance` with an `Inline` world, a cosmetic world fed by `Mirror.update`, a store that follows the bodies, then `Draw.batch`: 1 step |
 # | 5 | phys5 | the same with 5 steps a turn |
 # | 6 | physh | phys1 with a history of 4 steps in the gameplay world (`history: 4`, `keep: 4`: the rows for `correct` and `Past` asks) |
-# | 7 | fxh | phys1 with a history of 4 steps in the cosmetic world (a known copy: bounds.txt) |
+# | 7 | fxh | phys1 with a history of 4 steps in the cosmetic world |
 # | 8 | phys8 | phys1 with 8 steps a turn (a catch-up frame, P21: steps 5 to 8 run in the recursion of `Game.step_with`) |
 # | 9 | physi | phys1 with columns of 4 boxes in place of the balls: resting stacks, so the CPU world has islands, contact pairs that go on from step to step and a warm start |
 #

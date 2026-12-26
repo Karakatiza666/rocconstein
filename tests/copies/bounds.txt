@@ -9,7 +9,7 @@ rocks5 0 0 0
 rocks8 0 0 0
 phys1 0 0 0
 phys5 0 0 0
-physh 1 24 24 known: a gameplay world with history > 0 allocates one block of 24 bytes (x64; 20 on wasm32) in each step: CpuWorld.keep_batch does `prev.batch.clear().concat(batch)`, a concat onto an empty list gives the batch itself, so the next `clear` in Sim.seal allocates the batch head again (owner: phys-cpu)
-fxh 1 176024 176024 known: a cosmetic world (Mirror.update, Link.fx) with history > 0 allocates one batch of 44 bytes a body (x64; 4,000 bodies here) in each step, for the same cause as physh
+physh 0 0 0
+fxh 0 0 0
 phys8 0 0 0
 physi 0 0 0

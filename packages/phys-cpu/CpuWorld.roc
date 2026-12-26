@@ -268,7 +268,8 @@ CpuWorld :: {
 		hot3 = prepare(hot2, cold2, alive, rows, keys, meshes, setup.gravity, dt, lock)
 		grid2 = Broad.build(grid1, index.moving, hot3.lo, hot3.hi, Collide.margin)
 		(pairs1, near2b) = pair_keys(pairs0, near2, grid2, tree, index.moving, hot3)
-		(hot4, cold3, swept) = sweep(hot3, cold2, pairs1, contacts0.clear(), scratch1, fresh0.clear(), meshes, dt)
+		room = points_room * hot3.flags.len()
+		(hot4, cold3, swept) = sweep(hot3, cold2, pairs1, with_room(contacts0.clear(), room), scratch1, fresh0.clear(), meshes, dt)
 		(pairs2, contacts1, scratch2, fresh1) = swept
 		fresh2 = carry(fresh1, touch, hot4.flags, cold3.gen)
 		warmed = warm(contacts1, cache0, cold3.gen)
@@ -489,6 +490,16 @@ slop = 0.005
 ## The most speculative gap of a contact, in m.
 ahead : F32
 ahead = 0.1
+
+## The room of the lists of pairs and points a step: this many for each slot of the world, so
+## that a pile that grows after the start does not grow those lists in a later step (a turn of
+## the browser checks makes at most 2 allocations).
+points_room : U64
+points_room = 4
+
+## The list with room for n items (an allocation only when it has less).
+with_room : List(a), U64 -> List(a)
+with_room = |list, n| if (list.capacity() >= n) list else list.reserve(n - list.len())
 
 ## A dynamic body slower than this (squared, m/s and rad/s) for `sleep_steps` steps sleeps.
 slow : F32
@@ -1213,7 +1224,7 @@ prepare = |hot, cold, alive, rows, keys, meshes, gravity, dt, lock| {
 pair_keys : List(U64), CpuWorld.Near, Broad.Grid, Broad.Tree, List(U32), Bodies.Hot -> (List(U64), CpuWorld.Near)
 pair_keys = |pairs, near, grid, tree, moving, hot| {
 	{ found, radix, counts, stack } = near
-	var $keys = Broad.pairs(grid, moving, hot.lo, hot.hi, Collide.margin, pairs.clear())
+	var $keys = Broad.pairs(grid, moving, hot.lo, hot.hi, Collide.margin, with_room(pairs.clear(), points_room * hot.flags.len()))
 	var $found = found
 	var $stack = stack
 	if !tree.nodes.is_empty() {
@@ -1229,7 +1240,7 @@ pair_keys = |pairs, near, grid, tree, moving, hot| {
 			}
 		}
 	}
-	(sorted_keys, radix2, counts2) = Keys.sort($keys, radix, counts)
+	(sorted_keys, radix2, counts2) = Keys.sort($keys, with_room(radix, points_room * hot.flags.len()), counts)
 	(sorted_keys, { found: $found, radix: radix2, counts: counts2, stack: $stack })
 }
 
@@ -1535,7 +1546,7 @@ keep_cache = |cache, spare, contacts, flags, cold| {
 	old = cache
 	var $at = 0.U64
 	var $k = 0.U64
-	var $rows = spare.clear()
+	var $rows = with_room(spare.clear(), points_room * flags.len())
 	while $k < contacts.len() or $at < old.len() {
 		c = contacts.get($k) ?? no_contact
 		ckey = if ($k < contacts.len()) c.a.to_u64().shl_wrap(32).bitwise_or(c.b.to_u64()) else none_found
@@ -1844,7 +1855,7 @@ islands_of = |isl, contacts, flags, kind| {
 			$parent = Islands.join($parent, c.a, c.b)
 		}
 	}
-	var $roots = roots0.clear()
+	var $roots = with_room(roots0.clear(), points_room * cap)
 	for c in contacts {
 		body = if (moving(c.a.to_u64())) c.a else c.b
 		(p, r) = Islands.find($parent, body)

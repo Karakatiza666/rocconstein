@@ -86,7 +86,9 @@ Broad :: [].{
 			$b = $b + 1
 		}
 		$counts = $counts.set($buckets, $total) ?? []
-		var $cells = cells0.clear()
+		# Room for 8 cells a body, so that a later step with more cells does not grow the list.
+		cells1 = cells0.clear()
+		var $cells = if (cells1.capacity() >= 8 * n) cells1 else cells1.reserve(8 * n)
 		var $e = 0.U32
 		while $e < $total {
 			$cells = $cells.append(0)

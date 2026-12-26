@@ -81,7 +81,8 @@ Islands :: [].{
 			$counts = $counts.set($i, ($counts.get($i) ?? 0) + ($counts.get($i - 1) ?? 0)) ?? []
 			$i = $i + 1
 		}
-		var $order = order0.clear()
+		order1 = order0.clear()
+		var $order = if (order1.capacity() >= roots.capacity()) order1 else order1.reserve(roots.capacity())
 		for _ in roots {
 			$order = $order.append(0)
 		}

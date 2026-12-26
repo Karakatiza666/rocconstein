@@ -1,0 +1,98 @@
+## A sort of U64 keys with no allocation after warm-up: LSD radix, 8 bits a pass. A pass
+## whose digit is the same in every key is left out. The caller keeps the work lists.
+Keys :: [].{
+
+	## (`keys` sorted ascending, the scratch list, the count list).
+	sort : List(U64), List(U64), List(U64) -> (List(U64), List(U64), List(U64))
+	sort = |keys, scratch, counts| {
+		n = keys.len()
+		if n < 2 {
+			return (keys, scratch, counts)
+		}
+		var $src = keys
+		var $dst = scratch.clear()
+		var $i = 0.U64
+		while $i < n {
+			$dst = $dst.append(0)
+			$i = $i + 1
+		}
+		var $counts = counts.clear()
+		$i = 0
+		while $i < 256 {
+			$counts = $counts.append(0)
+			$i = $i + 1
+		}
+		var $shift = 0.U8
+		while $shift < 64 {
+			$i = 0
+			while $i < 256 {
+				$counts = $counts.set($i, 0) ?? []
+				$i = $i + 1
+			}
+			$i = 0
+			while $i < n {
+				d = digit($src.get($i) ?? 0, $shift)
+				$counts = $counts.set(d, ($counts.get(d) ?? 0) + 1) ?? []
+				$i = $i + 1
+			}
+			first = digit($src.get(0) ?? 0, $shift)
+			if ($counts.get(first) ?? 0) != n {
+				var $sum = 0.U64
+				$i = 0
+				while $i < 256 {
+					c = $counts.get($i) ?? 0
+					$counts = $counts.set($i, $sum) ?? []
+					$sum = $sum + c
+					$i = $i + 1
+				}
+				$i = 0
+				while $i < n {
+					k = $src.get($i) ?? 0
+					d = digit(k, $shift)
+					at = $counts.get(d) ?? 0
+					$dst = $dst.set(at, k) ?? []
+					$counts = $counts.set(d, at + 1) ?? []
+					$i = $i + 1
+				}
+				t = $src
+				$src = $dst
+				$dst = t
+			}
+			$shift = $shift + 8
+		}
+		($src, $dst, $counts)
+	}
+}
+
+digit : U64, U8 -> U64
+digit = |k, shift| k.shr_zf_wrap(shift).bitwise_and(255)
+
+# Tests.
+
+## A small generator of keys (xorshift).
+keys_of : U64, U64 -> List(U64)
+keys_of = |n, seed| {
+	var $x = seed
+	var $out = []
+	var $i = 0.U64
+	while $i < n {
+		$x = $x.bitwise_xor($x.shl_wrap(13))
+		$x = $x.bitwise_xor($x.shr_zf_wrap(7))
+		$x = $x.bitwise_xor($x.shl_wrap(17))
+		$out = $out.append(if ($i % 3 == 0) $x.bitwise_and(0xFFFF) else $x)
+		$i = $i + 1
+	}
+	$out
+}
+
+by_value : U64, U64 -> [Before, Same, After]
+by_value = |a, b| if (a < b) Before else if (a > b) After else Same
+
+# The radix sort equals a sort by value, also with equal keys and small keys.
+expect {
+	ks = keys_of(500, 88172645463325252)
+	(got, _, _) = Keys.sort(ks.concat(ks.take_first(40)), [], [])
+	got == ks.concat(ks.take_first(40)).sort_with(by_value)
+}
+expect Keys.sort([], [], []).0 == [] and Keys.sort([5], [], []).0 == [5]
+expect Keys.sort([3, 1, 2, 1], [9, 9], []).0 == [1, 1, 2, 3]

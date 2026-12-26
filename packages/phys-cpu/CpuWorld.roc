@@ -5,10 +5,12 @@
 ##
 ## | Part | How |
 ## | --- | --- |
+## | bodies | one list for each field (`Bodies`); loops go over the live slots in slot order |
 ## | broad phase | the bounds of each body, sorted by their low x, then a sweep |
 ## | contacts | `Collide`, with a margin: a gap below it is a contact, so a contact at rest stays |
 ## | solver | sequential impulses, 8 passes, friction 0.5, no bounce |
 ## | sleep | a dynamic body that is slow for 60 steps; a contact with a moving body wakes it |
+## | drives | `Push`, `Aim`, `Move` and the `Place` of a kinematic body are rows of one step, sorted by slot; `Kick` and other `Place` act when read |
 ## | `Move` | (dx, dz): the speed of a character in m/s; dy: the speed of a jump from the ground |
 ## | `Mesh` | static: a mesh body never moves, whatever its kind |
 ## | `correct` | restore step n, run the kept batches of n + 1 to now - 1, then the batch of now |
@@ -20,14 +22,19 @@ import phys.Hash
 import phys.Phys
 import phys.Snapshot
 import phys.Wire
+import Bodies
 import Collide
+import Keys
 import Mesh
 
 CpuWorld :: {
 	setup : Wire.Setup,
 	meshes : Mesh.Table,
 	step : U64,
-	bodies : List(CpuWorld.Slot),
+	hot : Bodies.Hot,
+	cold : Bodies.Cold,
+	index : CpuWorld.Index,
+	drives : CpuWorld.Drives,
 	order : List(CpuWorld.Entry),
 	solv : List(CpuWorld.Solv),
 	contacts : List(CpuWorld.Contact),
@@ -37,50 +44,21 @@ CpuWorld :: {
 	asks : List({ id : U32, ask : Phys.Ask }),
 	kept : List({ step : U64, batch : List(U8) }),
 	past : List({ step : U64, bodies : List(CpuWorld.Past) }),
-	kicks : List(CpuWorld.Kick),
 }.{
+
+	## The live slots in ascending order and the live characters. `dirty`: a spawn or a
+	## removal since they were made.
+	Index : { alive : List(U32), chars : List(U32), dirty : Bool }
+
+	## The drives of one step: `rows` in record order, `keys` (slot, row) sorted, the work
+	## lists of the sort, the cuts of bullets (slot order) and the kicks of the batch.
+	Drives : { rows : List(Bodies.Drive), keys : List(U64), radix : List(U64), counts : List(U64), cuts : List(CpuWorld.Cut), kicks : List(CpuWorld.Kick) }
 
 	## A `Kick` drive of a batch, applied after its other records.
 	Kick : { slot : U32, gen : U32, drive : Phys.Drive }
 
-	## One body slot. `kind`: 0 static, 1 kinematic, 2 dynamic, 3 character (as on the wire).
-	## `act`: the body moves in this step (set before the contacts). The fields from `force`
-	## to `cut_n` hold the drives of one step.
-	Slot : {
-		live : Bool,
-		gen : U32,
-		kind : U32,
-		shape : Phys.Shape,
-		material : U32,
-		layer : U32,
-		mask : U32,
-		report : Bool,
-		bullet : Bool,
-		p : Vec3.Vec3,
-		q : Quat.Quat,
-		v : Vec3.Vec3,
-		w : Vec3.Vec3,
-		inv_m : F32,
-		inv_i : Vec3.Vec3,
-		asleep : Bool,
-		still : U32,
-		act : Bool,
-		ground : Bool,
-		fall : F32,
-		lo : Vec3.Vec3,
-		hi : Vec3.Vec3,
-		force : Vec3.Vec3,
-		aim : Vec3.Vec3,
-		aim_force : F32,
-		aiming : Bool,
-		walk : Vec3.Vec3,
-		jump : Bool,
-		placed : Bool,
-		goal_p : Vec3.Vec3,
-		goal_q : Quat.Quat,
-		cut : F32,
-		cut_n : Vec3.Vec3,
-	}
+	## A bullet that stops at a share `cut` of its motion, on a body with normal `n`.
+	Cut : { slot : U32, cut : F32, n : Vec3.Vec3 }
 
 	## A body in the broad phase: its bounds and what the sweep tests before it reads the body.
 	Entry : { slot : U32, x : F32, lo : Vec3.Vec3, hi : Vec3.Vec3, act : Bool, layer : U32, mask : U32 }
@@ -154,7 +132,10 @@ CpuWorld :: {
 		},
 		meshes: Mesh.table(sources),
 		step: 0,
-		bodies: [],
+		hot: Bodies.empty_hot,
+		cold: Bodies.empty_cold,
+		index: { alive: [], chars: [], dirty: False },
+		drives: { rows: List.with_capacity(64), keys: List.with_capacity(64), radix: List.with_capacity(64), counts: List.with_capacity(256), cuts: List.with_capacity(16), kicks: List.with_capacity(64) },
 		order: [],
 		solv: [],
 		contacts: List.with_capacity(1024),
@@ -164,7 +145,6 @@ CpuWorld :: {
 		asks: List.with_capacity(64),
 		kept: [],
 		past: [],
-		kicks: List.with_capacity(64),
 	}
 
 	## The last step that ran.
@@ -198,23 +178,23 @@ CpuWorld :: {
 				var $k = n + 1
 				var $more = True
 				while $more and $k < upto {
-					{ setup, meshes, step, bodies, order, solv, contacts, scratch, touch, fresh, asks, kept, past, kicks } = $w
+					{ setup, meshes, step, hot, cold, index, drives, order, solv, contacts, scratch, touch, fresh, asks, kept, past } = $w
 					rows = kept.len()
 					row = if (rows == 0) 0 else $k % rows
 					match kept.replace(row, { step: 0, batch: [] }) {
 						Ok({ list, prev }) =>
 							if prev.step == $k {
-								w2 = { setup, meshes, step, bodies, order, solv, contacts, scratch, touch, fresh, asks, kept: list, past, kicks }
+								w2 = { setup, meshes, step, hot, cold, index, drives, order, solv, contacts, scratch, touch, fresh, asks, kept: list, past }
 								(w3, o3) = CpuWorld.once(w2, prev.batch, $k, epoch, True, $out)
 								$w = w3
 								$out = o3
 								$k = $k + 1
 							} else {
-								$w = { setup, meshes, step, bodies, order, solv, contacts, scratch, touch, fresh, asks, kept: list.set(row, prev) ?? [], past, kicks }
+								$w = { setup, meshes, step, hot, cold, index, drives, order, solv, contacts, scratch, touch, fresh, asks, kept: list.set(row, prev) ?? [], past }
 								$more = False
 							}
 						Err(_) => {
-							$w = { setup, meshes, step, bodies, order, solv, contacts, scratch, touch, fresh, asks, kept: [], past, kicks }
+							$w = { setup, meshes, step, hot, cold, index, drives, order, solv, contacts, scratch, touch, fresh, asks, kept: [], past }
 							$more = False
 						}
 					}
@@ -227,29 +207,35 @@ CpuWorld :: {
 	## sleep; then the result. `replay`: a step that runs again (no snapshot is written).
 	once : CpuWorld, List(U8), U64, U32, Bool, Wire.Writer -> (CpuWorld, Wire.Writer)
 	once = |world, batch, n, epoch, replay, out| {
-		{ setup: setup0, meshes, step: _, bodies: bodies0, order: order0, solv: solv0, contacts: contacts0, scratch: scratch0, touch, fresh: fresh0, asks: asks0, kept: kept0, past: past0, kicks: kicks0 } = world
-		read = read_batch({ setup: setup0, bodies: bodies0, order: order0, solv: solv0, kept: kept0, past: past0, asks: asks0.clear(), kicks: kicks0.clear(), meshes }, batch, replay)
-		{ setup, bodies: bodies1, order: order1, solv: solv1, kept: kept1, past: past1, asks, kicks, ticket } = read
+		{ setup: setup0, meshes, step: _, hot: hot0, cold: cold0, index: index0, drives: drives0, order: order0, solv: solv0, contacts: contacts0, scratch: scratch0, touch, fresh: fresh0, asks: asks0, kept: kept0, past: past0 } = world
+		{ rows: rows0, keys: keys0, radix: radix0, counts: counts0, cuts: cuts0, kicks: kicks0 } = drives0
+		read = read_batch({ setup: setup0, hot: hot0, cold: cold0, index: index0, rows: rows0.clear(), kicks: kicks0.clear(), order: order0, solv: solv0, kept: kept0, past: past0, asks: asks0.clear(), meshes }, batch, replay)
+		{ setup, hot: hot1, cold: cold1, index: index1, rows, kicks, order: order1, solv: solv1, kept: kept1, past: past1, asks, ticket } = read
+		index = reindex(index1, hot1.flags, cold1.kind)
+		alive = index.alive
+		(keys, radix, counts) = sort_drives(rows, keys0, radix0, counts0)
 		dt = setup.step_ns.to_f32() / 1000000000.0
 		lock = setup.dims == D2
-		(bodies2, scratch1) = characters(bodies1, scratch0, meshes, setup.gravity, dt, lock)
-		bodies3 = prepare(bodies2, meshes, setup.gravity, dt, lock)
-		order2 = sort_order(order1, bodies3)
-		swept = sweep({ bodies: bodies3, order: order2, contacts: contacts0.clear(), scratch: scratch1, fresh: fresh0.clear(), meshes, dt })
-		{ bodies: bodies4, order: order3, contacts: contacts1, scratch: scratch2, fresh: fresh1 } = swept
-		fresh2 = carry(fresh1, touch, bodies4)
-		(solv2, contacts2) = solve(build_solv(solv1, bodies4), contacts1, lock)
-		bodies5 = bullets(take_velocities(bodies4, solv2), meshes, dt)
-		bodies6 = integrate(bodies5, dt)
+		(hot2, cold2, scratch1) = characters({ hot: hot1, cold: cold1, scratch: scratch0 }, index.chars, alive, rows, keys, meshes, setup.gravity, dt, lock)
+		hot3 = prepare(hot2, cold2, alive, rows, keys, meshes, setup.gravity, dt, lock)
+		order2 = sort_order(order1, hot3)
+		swept = sweep({ hot: hot3, cold: cold2, order: order2, contacts: contacts0.clear(), scratch: scratch1, fresh: fresh0.clear(), meshes, dt })
+		{ hot: hot4, cold: cold3, order: order3, contacts: contacts1, scratch: scratch2, fresh: fresh1 } = swept
+		fresh2 = carry(fresh1, touch, hot4.flags, cold3.gen)
+		(solv2, contacts2) = solve(build_solv(solv1, hot4, cold3, alive), contacts1, lock)
+		hot5 = take_velocities(hot4, cold3.kind, alive, solv2)
+		cuts = bullets(hot5, cold3, alive, cuts0.clear(), meshes, dt)
+		(hot6, cold4) = integrate(hot5, cold3, alive, rows, keys, cuts, dt)
 		fresh3 = sorted(impulses(fresh2, contacts2))
 		# The result.
-		hash = if (Hash.due(n, setup.hash_every)) hash_of(bodies6) else 0
-		o1 = write_poses(out.begin(n, epoch, hash), bodies6, setup.out)
+		hash = if (Hash.due(n, setup.hash_every)) hash_of(hot6, cold4.gen, alive) else 0
+		o1 = write_poses(out.begin(n, epoch, hash), hot6, alive, setup.out)
 		o2 = write_events(o1, touch, fresh3, setup.events_cap.to_u64())
-		o3 = write_answers(o2, asks, bodies6, past1, meshes)
+		o3 = write_answers(o2, asks, hot6, cold4, alive, past1, meshes)
 		kept2 = keep_batch(kept1, n, batch)
-		past2 = keep_poses(past1, n, bodies6)
-		world2 = { setup, meshes, step: n, bodies: bodies6, order: order3, solv: solv2, contacts: contacts2, scratch: scratch2, touch: fresh3, fresh: touch, asks, kept: kept2, past: past2, kicks }
+		past2 = keep_poses(past1, n, hot6, cold4, alive)
+		drives = { rows, keys, radix, counts, cuts, kicks }
+		world2 = { setup, meshes, step: n, hot: hot6, cold: cold4, index, drives, order: order3, solv: solv2, contacts: contacts2, scratch: scratch2, touch: fresh3, fresh: touch, asks, kept: kept2, past: past2 }
 		if ticket != 0 and !replay {
 			snap = CpuWorld.snapshot(world2)
 			(world2, o3.snapshot(ticket, snap).end())
@@ -261,29 +247,32 @@ CpuWorld :: {
 	## The state after the last step, as a snapshot with the private block of this backend.
 	snapshot : CpuWorld -> List(U8)
 	snapshot = |w| {
+		hot = w.hot
+		cold = w.cold
 		var $list = []
 		var $private = Wire.put([], 0)
 		var $count = 0.U32
 		var $i = 0.U64
-		while $i < w.bodies.len() {
-			b = w.bodies.get($i) ?? vacant
-			if b.live {
-				kind = if (b.kind == 0) Static else if (b.kind == 1) Kinematic else if (b.kind == 2) Dynamic else Character
+		while $i < hot.flags.len() {
+			f = hot.flags.get($i) ?? 0
+			if Bodies.is_on(f, Bodies.live) {
+				k = cold.kind.get($i) ?? 0
+				kind = if (k == 0) Static else if (k == 1) Kinematic else if (k == 2) Dynamic else Character
 				$list = $list.append({
 					slot: $i.to_u32_wrap(),
-					gen: b.gen,
+					gen: cold.gen.get($i) ?? 0,
 					kind,
-					shape: b.shape,
-					material: b.material,
-					layer: b.layer,
-					mask: b.mask,
-					report: b.report,
-					bullet: b.bullet,
-					pose: pose_of(b),
-					velocity: velocity_of(b),
-					asleep: b.asleep,
+					shape: cold.shape.get($i) ?? Bodies.no_shape,
+					material: cold.material.get($i) ?? 0,
+					layer: hot.layer.get($i) ?? 0,
+					mask: hot.mask.get($i) ?? 0,
+					report: Bodies.is_on(f, Bodies.report),
+					bullet: Bodies.is_on(f, Bodies.bullet),
+					pose: pose_at(hot, $i),
+					velocity: velocity_at(hot, $i),
+					asleep: Bodies.is_on(f, Bodies.asleep),
 				})
-				$private = Wire.put_f32(Wire.put(Wire.put(Wire.put($private, $i.to_u32_wrap()), b.still), if (b.ground) 1 else 0), b.fall)
+				$private = Wire.put_f32(Wire.put(Wire.put(Wire.put($private, $i.to_u32_wrap()), cold.still.get($i) ?? 0), if (cold.ground.get($i) ?? False) 1 else 0), cold.fall.get($i) ?? 0.0)
 				$count = $count + 1
 			}
 			$i = $i + 1
@@ -301,37 +290,59 @@ CpuWorld :: {
 	restore : CpuWorld, List(U8) -> Try(CpuWorld, [BadSnapshot])
 	restore = |w, data| {
 		s = Snapshot.decode(data)?
-		{ setup, meshes, step: _, bodies: _, order, solv, contacts, scratch, touch: _, fresh, asks, kept, past, kicks } = w
-		var $bodies = List.repeat(vacant, setup.capacity.to_u64())
+		{ setup, meshes, step: _, hot: _, cold: _, index: index0, drives, order, solv, contacts, scratch, touch: _, fresh, asks, kept, past } = w
+		cap = setup.capacity.to_u64()
+		var $hot = Bodies.sized_hot(cap)
+		var $cold = Bodies.sized_cold(cap)
 		for sb in s.bodies {
-			kind = match sb.kind {
-				Static => 0
-				Kinematic => 1
-				Dynamic => 2
-				Character => 3
+			i = sb.slot.to_u64()
+			if i < cap {
+				kind = match sb.kind {
+					Static => 0
+					Kinematic => 1
+					Dynamic => 2
+					Character => 3
+				}
+				spec = { kind: sb.kind, shape: sb.shape, material: sb.material, layer: sb.layer, mask: sb.mask, report: sb.report, bullet: sb.bullet, at: sb.pose }
+				(h0, c0) = Bodies.spawn($hot, $cold, meshes, i, spec, sb.gen, setup.dims == D2)
+				{ p, q, v, w: spin, lo, hi, flags, layer, mask } = h0
+				{ gen, kind: kinds, shape, material, inv_m, inv_i, still, ground, fall } = c0
+				vel = sb.velocity
+				f = flags.get(i) ?? 0
+				$hot = {
+					p,
+					q,
+					v: v.set(i, { x: vel.vx, y: vel.vy, z: vel.vz }) ?? [],
+					w: spin.set(i, { x: vel.wx, y: vel.wy, z: vel.wz }) ?? [],
+					lo,
+					hi,
+					flags: flags.set(i, Bodies.set_bit(f, Bodies.asleep, sb.asleep)) ?? [],
+					layer,
+					mask,
+				}
+				$cold = { gen, kind: kinds.set(i, kind) ?? [], shape, material, inv_m, inv_i, still, ground, fall }
 			}
-			spec = { kind: sb.kind, shape: sb.shape, material: sb.material, layer: sb.layer, mask: sb.mask, report: sb.report, bullet: sb.bullet, at: sb.pose }
-			b0 = spawned(meshes, spec, sb.gen, setup.dims == D2)
-			v = sb.velocity
-			b = { ..b0, kind, v: { x: v.vx, y: v.vy, z: v.vz }, w: { x: v.wx, y: v.wy, z: v.wz }, asleep: sb.asleep }
-			$bodies = $bodies.set(sb.slot.to_u64(), b) ?? []
 		}
 		var $touch = []
 		match Snapshot.private_for(s, CpuWorld.name, CpuWorld.version) {
 			Ok(p) => {
 				count = Wire.word_at(p, 0).to_u64()
+				{ gen, kind, shape, material, inv_m, inv_i, still: still0, ground: ground0, fall: fall0 } = $cold
+				var $still = still0
+				var $ground = ground0
+				var $fall = fall0
 				var $i = 0.U64
 				while $i < count {
 					at = 4 + $i * 16
 					slot = Wire.word_at(p, at).to_u64()
-					match $bodies.get(slot) {
-						Ok(b) => {
-							$bodies = $bodies.set(slot, { ..b, still: Wire.word_at(p, at + 4), ground: Wire.word_at(p, at + 8) != 0, fall: Wire.f32_at(p, at + 12) }) ?? []
-						}
-						Err(_) => {}
+					if slot < $still.len() and Bodies.is_on($hot.flags.get(slot) ?? 0, Bodies.live) {
+						$still = $still.set(slot, Wire.word_at(p, at + 4)) ?? []
+						$ground = $ground.set(slot, Wire.word_at(p, at + 8) != 0) ?? []
+						$fall = $fall.set(slot, Wire.f32_at(p, at + 12)) ?? []
 					}
 					$i = $i + 1
 				}
+				$cold = { gen, kind, shape, material, inv_m, inv_i, still: $still, ground: $ground, fall: $fall }
 				t_at = 4 + count * 16
 				pairs = Wire.word_at(p, t_at).to_u64()
 				$i = 0
@@ -343,7 +354,8 @@ CpuWorld :: {
 			}
 			Err(_) => {}
 		}
-		Ok({ setup, meshes, step: s.step, bodies: $bodies, order, solv, contacts, scratch, touch: $touch, fresh, asks, kept, past, kicks })
+		index = reindex({ ..index0, dirty: True }, $hot.flags, $cold.kind)
+		Ok({ setup, meshes, step: s.step, hot: $hot, cold: $cold, index, drives, order, solv, contacts, scratch, touch: $touch, fresh, asks, kept, past })
 	}
 }
 
@@ -364,16 +376,16 @@ zero : V
 zero = Vec3.zero
 
 kind_static : U32
-kind_static = 0
+kind_static = Bodies.kind_static
 
 kind_kinematic : U32
-kind_kinematic = 1
+kind_kinematic = Bodies.kind_kinematic
 
 kind_dynamic : U32
-kind_dynamic = 2
+kind_dynamic = Bodies.kind_dynamic
 
 kind_character : U32
-kind_character = 3
+kind_character = Bodies.kind_character
 
 ## Solver passes, friction, and the share of a penetration that one step removes.
 passes : U64
@@ -399,54 +411,137 @@ slow = 0.0025
 sleep_steps : U32
 sleep_steps = 60
 
-vacant : CpuWorld.Slot
-vacant = {
-	live: False,
-	gen: 0,
-	kind: 0,
-	shape: Sphere({ r: 0.0 }),
-	material: 0,
-	layer: 0,
-	mask: 0,
-	report: False,
-	bullet: False,
-	p: zero,
-	q: Quat.identity,
-	v: zero,
-	w: zero,
-	inv_m: 0.0,
-	inv_i: zero,
-	asleep: False,
-	still: 0,
-	act: False,
-	ground: False,
-	fall: 0.0,
-	lo: zero,
-	hi: zero,
-	force: zero,
-	aim: zero,
-	aim_force: 0.0,
-	aiming: False,
-	walk: zero,
-	jump: False,
-	placed: False,
-	goal_p: zero,
-	goal_q: Quat.identity,
-	cut: 1.0,
-	cut_n: zero,
-}
-
 no_entry : CpuWorld.Entry
 no_entry = { slot: 0, x: F32.infinity, lo: zero, hi: zero, act: False, layer: 0, mask: 0 }
 
 no_solv : CpuWorld.Solv
 no_solv = { v: zero, w: zero, inv_m: 0.0, ii: { xx: 0.0, xy: 0.0, xz: 0.0, yy: 0.0, yz: 0.0, zz: 0.0 } }
 
-pose_of : CpuWorld.Slot -> Phys.Pose
-pose_of = |b| { x: b.p.x, y: b.p.y, z: b.p.z, qx: b.q.x, qy: b.q.y, qz: b.q.z, qw: b.q.w }
+no_row : Bodies.Drive
+no_row = { slot: 0xFFFFFFFF, drive: Push({ fx: 0.0, fy: 0.0, fz: 0.0 }) }
 
-velocity_of : CpuWorld.Slot -> Phys.Velocity
-velocity_of = |b| { vx: b.v.x, vy: b.v.y, vz: b.v.z, wx: b.w.x, wy: b.w.y, wz: b.w.z }
+pose_at : Bodies.Hot, U64 -> Phys.Pose
+pose_at = |hot, i| Bodies.pose_of(hot.p.get(i) ?? zero, hot.q.get(i) ?? Quat.identity)
+
+velocity_at : Bodies.Hot, U64 -> Phys.Velocity
+velocity_at = |hot, i| Bodies.velocity_of(hot.v.get(i) ?? zero, hot.w.get(i) ?? zero)
+
+is_live : List(U8), U64 -> Bool
+is_live = |flags, i| Bodies.is_on(flags.get(i) ?? 0, Bodies.live)
+
+## The index after a spawn or a removal; else the same index.
+reindex : CpuWorld.Index, List(U8), List(U32) -> CpuWorld.Index
+reindex = |index, flags, kind| {
+	{ alive, chars, dirty } = index
+	if dirty {
+		(a, c) = Bodies.index(flags, kind, alive, chars)
+		{ alive: a, chars: c, dirty: False }
+	} else {
+		{ alive, chars, dirty }
+	}
+}
+
+## The keys (slot << 32 | row) of the drive rows, sorted: the rows of a slot in record order.
+sort_drives : List(Bodies.Drive), List(U64), List(U64), List(U64) -> (List(U64), List(U64), List(U64))
+sort_drives = |rows, keys, radix, counts| {
+	var $keys = keys.clear()
+	var $i = 0.U64
+	while $i < rows.len() {
+		r = rows.get($i) ?? no_row
+		$keys = $keys.append(r.slot.to_u64().shl_wrap(32).bitwise_or($i))
+		$i = $i + 1
+	}
+	Keys.sort($keys, radix, counts)
+}
+
+key_slot : U64 -> U64
+key_slot = |k| k.shr_zf_wrap(32)
+
+key_row : U64 -> U64
+key_row = |k| k.bitwise_and(0xFFFFFFFF)
+
+## The first key at or after `at` whose slot is not below `slot`.
+seek : List(U64), U64, U64 -> U64
+seek = |keys, at, slot| {
+	var $at = at
+	while $at < keys.len() and key_slot(keys.get($at) ?? 0) < slot {
+		$at = $at + 1
+	}
+	$at
+}
+
+## The last of the step drives of a slot that `pick` takes, from key `at` on.
+last_drive : List(Bodies.Drive), List(U64), U64, U64, (Phys.Drive -> Bool) -> [None, Some(Phys.Drive)]
+last_drive = |rows, keys, at, slot, pick| {
+	var $found = None
+	var $k = at
+	var $more = True
+	while $more and $k < keys.len() {
+		key = keys.get($k) ?? 0
+		if key_slot(key) == slot {
+			d = (rows.get(key_row(key)) ?? no_row).drive
+			if pick(d) {
+				$found = Some(d)
+			}
+			$k = $k + 1
+		} else {
+			$more = False
+		}
+	}
+	$found
+}
+
+is_move : Phys.Drive -> Bool
+is_move = |d|
+	match d {
+		Move(_) => True
+		_ => False
+	}
+
+is_aim : Phys.Drive -> Bool
+is_aim = |d|
+	match d {
+		Aim(_) => True
+		_ => False
+	}
+
+is_place : Phys.Drive -> Bool
+is_place = |d|
+	match d {
+		Place(_) => True
+		_ => False
+	}
+
+## The sum of the `Push` rows of a slot in record order, from zero.
+pushes : List(Bodies.Drive), List(U64), U64, U64 -> V
+pushes = |rows, keys, at, slot| {
+	var $force = zero
+	var $k = at
+	var $more = True
+	while $more and $k < keys.len() {
+		key = keys.get($k) ?? 0
+		if key_slot(key) == slot {
+			match (rows.get(key_row(key)) ?? no_row).drive {
+				Push(f) => {
+					$force = Vec3.add($force, { x: f.fx, y: f.fy, z: f.fz })
+				}
+				_ => {}
+			}
+			$k = $k + 1
+		} else {
+			$more = False
+		}
+	}
+	$force
+}
+
+## The goal pose of a placed kinematic body.
+goal_of : List(Bodies.Drive), List(U64), U64, U64 -> [None, Some((V, Q))]
+goal_of = |rows, keys, at, slot|
+	match last_drive(rows, keys, at, slot, is_place) {
+		Some(Place(pose)) => Some(({ x: pose.x, y: pose.y, z: pose.z }, { x: pose.qx, y: pose.qy, z: pose.qz, w: pose.qw }))
+		_ => None
+	}
 
 ## The last `Correct` record of a batch.
 correction : List(U8) -> Try({ step : U64, at : U64, len : U64 }, [NoCorrection])
@@ -471,103 +566,55 @@ correction = |batch| {
 	$found
 }
 
-## Mass is the volume of the 3D shape (density 1); in 2D (`flat`) a box has depth 1. Static,
-## kinematic and character bodies and meshes do not move by impulses.
-mass_of : Phys.Shape, U32, Bool -> (F32, V)
-mass_of = |shape, kind, flat| {
-	pi = 3.1415927
-	(m, ix, iy, iz) =
-		match shape {
-			Sphere(s) => {
-				mass = 4.0 / 3.0 * pi * s.r * s.r * s.r
-				i = 0.4 * mass * s.r * s.r
-				(mass, i, i, i)
-			}
-			Box(h) => {
-				hz = if (flat) 0.5 else h.hz
-				mass = 8.0 * h.hx * h.hy * hz
-				(mass, mass / 3.0 * (h.hy * h.hy + hz * hz), mass / 3.0 * (h.hx * h.hx + hz * hz), mass / 3.0 * (h.hx * h.hx + h.hy * h.hy))
-			}
-			Capsule(c) => {
-				r2 = c.r * c.r
-				m_cyl = pi * r2 * 2.0 * c.half
-				m_cap = 4.0 / 3.0 * pi * r2 * c.r
-				side = m_cyl * (3.0 * r2 + 4.0 * c.half * c.half) / 12.0 + m_cap * (0.4 * r2 + c.half * c.half)
-				(m_cyl + m_cap, side, 0.5 * m_cyl * r2 + 0.4 * m_cap * r2, side)
-			}
-			_ => (0.0, 0.0, 0.0, 0.0)
-		}
-	inv = |x| if (x > 0.0) 1.0 / x else 0.0
-	if kind != kind_dynamic or m <= 0.0 {
-		(0.0, zero)
-	} else {
-		(inv(m), { x: inv(ix), y: inv(iy), z: inv(iz) })
-	}
-}
-
-is_mesh : Phys.Shape -> Bool
-is_mesh = |s|
-	match s {
-		Mesh(_) => True
-		_ => False
-	}
-
-## A new body from its spec.
-spawned : Mesh.Table, Phys.Spec, U32, Bool -> CpuWorld.Slot
-spawned = |meshes, spec, gen, flat| {
-	kind0 = match spec.kind {
-		Static => kind_static
-		Kinematic => kind_kinematic
-		Dynamic => kind_dynamic
-		Character => kind_character
-	}
-	kind = if (is_mesh(spec.shape)) kind_static else kind0
-	(inv_m, inv_i) = mass_of(spec.shape, kind, flat)
-	p = { x: spec.at.x, y: spec.at.y, z: spec.at.z }
-	q = { x: spec.at.qx, y: spec.at.qy, z: spec.at.qz, w: spec.at.qw }
-	(lo, hi) = Collide.bounds(meshes, spec.shape, p, q)
-	{ ..vacant, live: True, gen, kind, shape: spec.shape, material: spec.material, layer: spec.layer, mask: spec.mask, report: spec.report, bullet: spec.bullet, p, q, inv_m, inv_i, lo, hi }
-}
-
 overlaps : V, V, V, V -> Bool
 overlaps = |lo_a, hi_a, lo_b, hi_b| lo_a.x <= hi_b.x and hi_a.x >= lo_b.x and lo_a.y <= hi_b.y and hi_a.y >= lo_b.y and lo_a.z <= hi_b.z and hi_a.z >= lo_b.z
 
 ## Wake the sleeping dynamic bodies whose bounds touch these, as their support may be gone.
-wake_around : List(CpuWorld.Slot), V, V -> List(CpuWorld.Slot)
-wake_around = |bodies, lo0, hi0| {
+## `alive` may be from before the spawns of this batch: a new body does not sleep.
+wake_around : List(U8), List(U32), List(V), List(V), List(U32), V, V -> (List(U8), List(U32))
+wake_around = |flags, still, lo_of, hi_of, alive, lo0, hi0| {
 	m = { x: Collide.margin, y: Collide.margin, z: Collide.margin }
 	lo = Vec3.sub(lo0, m)
 	hi = Vec3.add(hi0, m)
-	var $bodies = bodies
-	var $i = 0.U64
-	while $i < $bodies.len() {
-		b = $bodies.get($i) ?? vacant
-		if b.live and b.asleep and overlaps(lo, hi, b.lo, b.hi) {
-			$bodies = $bodies.set($i, { ..b, asleep: False, still: 0 }) ?? []
+	var $flags = flags
+	var $still = still
+	for s in alive {
+		i = s.to_u64()
+		f = $flags.get(i) ?? 0
+		if Bodies.is_on(f, Bodies.live) and Bodies.is_on(f, Bodies.asleep) and overlaps(lo, hi, lo_of.get(i) ?? zero, hi_of.get(i) ?? zero) {
+			$flags = $flags.set(i, Bodies.set_bit(f, Bodies.asleep, False)) ?? []
+			$still = $still.set(i, 0) ?? []
 		}
-		$i = $i + 1
 	}
-	$bodies
+	($flags, $still)
 }
 
 Read : {
 	setup : Wire.Setup,
-	bodies : List(CpuWorld.Slot),
+	hot : Bodies.Hot,
+	cold : Bodies.Cold,
+	index : CpuWorld.Index,
+	rows : List(Bodies.Drive),
+	kicks : List(CpuWorld.Kick),
 	order : List(CpuWorld.Entry),
 	solv : List(CpuWorld.Solv),
 	kept : List({ step : U64, batch : List(U8) }),
 	past : List({ step : U64, bodies : List(CpuWorld.Past) }),
 	asks : List({ id : U32, ask : Phys.Ask }),
-	kicks : List(CpuWorld.Kick),
 	meshes : Mesh.Table,
 }
 
 ## Apply the records of a batch. `Setup` sizes the tables (a second one keeps the bodies).
-read_batch : Read, List(U8), Bool -> { setup : Wire.Setup, bodies : List(CpuWorld.Slot), order : List(CpuWorld.Entry), solv : List(CpuWorld.Solv), kept : List({ step : U64, batch : List(U8) }), past : List({ step : U64, bodies : List(CpuWorld.Past) }), asks : List({ id : U32, ask : Phys.Ask }), kicks : List(CpuWorld.Kick), ticket : U32 }
+read_batch : Read, List(U8), Bool -> { setup : Wire.Setup, hot : Bodies.Hot, cold : Bodies.Cold, index : CpuWorld.Index, rows : List(Bodies.Drive), kicks : List(CpuWorld.Kick), order : List(CpuWorld.Entry), solv : List(CpuWorld.Solv), kept : List({ step : U64, batch : List(U8) }), past : List({ step : U64, bodies : List(CpuWorld.Past) }), asks : List({ id : U32, ask : Phys.Ask }), ticket : U32 }
 read_batch = |r, batch, replay| {
-	{ setup: setup0, bodies: bodies0, order: order0, solv: solv0, kept: kept0, past: past0, asks: asks0, kicks: kicks0, meshes } = r
+	{ setup: setup0, hot: hot0, cold: cold0, index: index0, rows: rows0, kicks: kicks0, order: order0, solv: solv0, kept: kept0, past: past0, asks: asks0, meshes } = r
+	{ alive: alive0, chars, dirty: dirty0 } = index0
 	var $setup = setup0
-	var $bodies = bodies0
+	var $hot = hot0
+	var $cold = cold0
+	var $alive = alive0
+	var $dirty = dirty0
+	var $rows = rows0
 	var $order = order0
 	var $solv = solv0
 	var $kept = kept0
@@ -587,8 +634,11 @@ read_batch = |r, batch, replay| {
 					Setup(s) => {
 						$setup = s
 						cap = s.capacity.to_u64()
-						if $bodies.len() != cap {
-							$bodies = List.repeat(vacant, cap)
+						if $hot.flags.len() != cap {
+							$hot = Bodies.sized_hot(cap)
+							$cold = Bodies.sized_cold(cap)
+							$alive = $alive.clear()
+							$dirty = True
 							$order = List.repeat(no_entry, cap).map_with_index(|e, i| { ..e, slot: i.to_u32_wrap() })
 							$solv = List.repeat(no_solv, cap)
 						}
@@ -600,25 +650,41 @@ read_batch = |r, batch, replay| {
 					}
 					Spawn(s) => {
 						slot = s.slot.to_u64()
-						if slot < $bodies.len() {
-							$bodies = $bodies.set(slot, spawned(meshes, s.spec, s.gen, $setup.dims == D2)) ?? []
+						if slot < $hot.flags.len() {
+							(h, c) = Bodies.spawn($hot, $cold, meshes, slot, s.spec, s.gen, $setup.dims == D2)
+							$hot = h
+							$cold = c
+							$rows = forget($rows, s.slot)
+							$dirty = True
 						}
 					}
 					Remove(x) => {
-						b = $bodies.get(x.slot.to_u64()) ?? vacant
-						if b.live and b.gen == x.gen {
-							$bodies = wake_around($bodies.set(x.slot.to_u64(), { ..b, live: False }) ?? [], b.lo, b.hi)
+						i = x.slot.to_u64()
+						{ p, q, v, w, lo, hi, flags, layer, mask } = $hot
+						{ gen, kind, shape, material, inv_m, inv_i, still, ground, fall } = $cold
+						f = flags.get(i) ?? 0
+						if Bodies.is_on(f, Bodies.live) and (gen.get(i) ?? 0) == x.gen {
+							(flags2, still2) = wake_around(flags.set(i, Bodies.set_bit(f, Bodies.live, False)) ?? [], still, lo, hi, $alive, lo.get(i) ?? zero, hi.get(i) ?? zero)
+							$hot = { p, q, v, w, lo, hi, flags: flags2, layer, mask }
+							$cold = { gen, kind, shape, material, inv_m, inv_i, still: still2, ground, fall }
+							$dirty = True
+						} else {
+							$hot = { p, q, v, w, lo, hi, flags, layer, mask }
+							$cold = { gen, kind, shape, material, inv_m, inv_i, still, ground, fall }
 						}
 					}
 					Drive(d) => {
-						b = $bodies.get(d.slot.to_u64()) ?? vacant
-						if b.live and b.gen == d.gen {
+						i = d.slot.to_u64()
+						if is_live($hot.flags, i) and ($cold.gen.get(i) ?? 0) == d.gen {
 							match d.drive {
 								Kick(_) => {
 									$kicks = $kicks.append(d)
 								}
 								_ => {
-									$bodies = drive($bodies, d.slot.to_u64(), b, d.drive, meshes)
+									(h, c, rs) = drive($hot, $cold, $rows, $alive, i, d.drive, meshes)
+									$hot = h
+									$cold = c
+									$rows = rs
 								}
 							}
 						}
@@ -643,38 +709,78 @@ read_batch = |r, batch, replay| {
 		}
 	}
 	for d in $kicks {
-		b = $bodies.get(d.slot.to_u64()) ?? vacant
-		if b.live and b.gen == d.gen {
-			$bodies = drive($bodies, d.slot.to_u64(), b, d.drive, meshes)
+		i = d.slot.to_u64()
+		if is_live($hot.flags, i) and ($cold.gen.get(i) ?? 0) == d.gen {
+			(h, c, rs) = drive($hot, $cold, $rows, $alive, i, d.drive, meshes)
+			$hot = h
+			$cold = c
+			$rows = rs
 		}
 	}
-	{ setup: $setup, bodies: $bodies, order: $order, solv: $solv, kept: $kept, past: $past, asks: $asks, kicks: $kicks, ticket: $ticket }
+	{ setup: $setup, hot: $hot, cold: $cold, index: { alive: $alive, chars, dirty: $dirty }, rows: $rows, kicks: $kicks, order: $order, solv: $solv, kept: $kept, past: $past, asks: $asks, ticket: $ticket }
 }
 
-## One drive on a live body. A dynamic body wakes.
-drive : List(CpuWorld.Slot), U64, CpuWorld.Slot, Phys.Drive, Mesh.Table -> List(CpuWorld.Slot)
-drive = |bodies, slot, b0, what, meshes| {
-	b = if (b0.kind == kind_dynamic) { ..b0, asleep: False, still: 0 } else b0
-	match what {
-		Push(f) => bodies.set(slot, { ..b, force: Vec3.add(b.force, { x: f.fx, y: f.fy, z: f.fz }) }) ?? []
-		Kick(i) => bodies.set(slot, { ..b, v: Vec3.add(b.v, Vec3.scale({ x: i.ix, y: i.iy, z: i.iz }, b.inv_m)) }) ?? []
-		Aim(a) => bodies.set(slot, { ..b, aim: { x: a.vx, y: a.vy, z: a.vz }, aim_force: a.max_force, aiming: True }) ?? []
-		Move(m) => bodies.set(slot, { ..b, walk: { x: m.dx, y: m.dy, z: m.dz }, jump: m.jump }) ?? []
-		Place(pose) => {
-			p = { x: pose.x, y: pose.y, z: pose.z }
-			q = { x: pose.qx, y: pose.qy, z: pose.qz, w: pose.qw }
-			if b.kind == kind_kinematic {
-				bodies.set(slot, { ..b, placed: True, goal_p: p, goal_q: q }) ?? []
-			} else if is_mesh(b.shape) and b.kind == kind_static {
-				# A mesh moves only as a static body: at once.
-				(lo, hi) = Collide.bounds(meshes, b.shape, p, q)
-				wake_around(bodies.set(slot, { ..b, p, q, lo, hi }) ?? [], b.lo, b.hi)
-			} else {
-				(lo, hi) = Collide.bounds(meshes, b.shape, p, q)
-				fall = if (b.kind == kind_character) 0.0 else b.fall
-				wake_around(bodies.set(slot, { ..b, p, q, v: zero, w: zero, lo, hi, fall }) ?? [], b.lo, b.hi)
-			}
+## A spawn ends the drives of the body that was in the slot before.
+forget : List(Bodies.Drive), U32 -> List(Bodies.Drive)
+forget = |rows, slot| {
+	var $rows = rows
+	var $i = 0.U64
+	while $i < $rows.len() {
+		r = $rows.get($i) ?? no_row
+		if r.slot == slot {
+			$rows = $rows.set($i, no_row) ?? []
 		}
+		$i = $i + 1
+	}
+	$rows
+}
+
+## One drive on live body i. A dynamic body wakes. `Push`, `Aim`, `Move` and the `Place` of a
+## kinematic body are rows for the step; `Kick` and other `Place` drives act now.
+drive : Bodies.Hot, Bodies.Cold, List(Bodies.Drive), List(U32), U64, Phys.Drive, Mesh.Table -> (Bodies.Hot, Bodies.Cold, List(Bodies.Drive))
+drive = |hot, cold, rows, alive, i, what, meshes| {
+	{ p, q, v, w, lo, hi, flags: flags0, layer, mask } = hot
+	{ gen, kind, shape, material, inv_m, inv_i, still: still0, ground, fall } = cold
+	k = kind.get(i) ?? 0
+	f0 = flags0.get(i) ?? 0
+	(flags, still) =
+		if k == kind_dynamic {
+			(flags0.set(i, Bodies.set_bit(f0, Bodies.asleep, False)) ?? [], still0.set(i, 0) ?? [])
+		} else {
+			(flags0, still0)
+		}
+	row = { slot: i.to_u32_wrap(), drive: what }
+	match what {
+		Push(_) => ({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall }, rows.append(row))
+		Aim(_) => ({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall }, rows.append(row))
+		Move(_) => ({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall }, rows.append(row))
+		Kick(x) => {
+			v0 = v.get(i) ?? zero
+			v1 = Vec3.add(v0, Vec3.scale({ x: x.ix, y: x.iy, z: x.iz }, inv_m.get(i) ?? 0.0))
+			({ p, q, v: v.set(i, v1) ?? [], w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall }, rows)
+		}
+		Place(pose) =>
+			if k == kind_kinematic {
+				({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall }, rows.append(row))
+			} else {
+				at_p = { x: pose.x, y: pose.y, z: pose.z }
+				at_q = { x: pose.qx, y: pose.qy, z: pose.qz, w: pose.qw }
+				s = shape.get(i) ?? Bodies.no_shape
+				old_lo = lo.get(i) ?? zero
+				old_hi = hi.get(i) ?? zero
+				(l, h) = Collide.bounds(meshes, s, at_p, at_q)
+				lo2 = lo.set(i, l) ?? []
+				hi2 = hi.set(i, h) ?? []
+				if Bodies.is_mesh(s) and k == kind_static {
+					# A mesh moves only as a static body: at once.
+					(flags2, still2) = wake_around(flags, still, lo2, hi2, alive, old_lo, old_hi)
+					({ p: p.set(i, at_p) ?? [], q: q.set(i, at_q) ?? [], v, w, lo: lo2, hi: hi2, flags: flags2, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still: still2, ground, fall }, rows)
+				} else {
+					fall2 = if (k == kind_character) fall.set(i, 0.0) ?? [] else fall
+					(flags2, still2) = wake_around(flags, still, lo2, hi2, alive, old_lo, old_hi)
+					({ p: p.set(i, at_p) ?? [], q: q.set(i, at_q) ?? [], v: v.set(i, zero) ?? [], w: w.set(i, zero) ?? [], lo: lo2, hi: hi2, flags: flags2, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still: still2, ground, fall: fall2 }, rows)
+				}
+			}
 	}
 }
 
@@ -691,60 +797,89 @@ thin = |s|
 ## Move and slide: each character moves by its walk, its fall and its jump in steps of at
 ## most half its radius, and after each step leaves the bodies that it is in. A dynamic
 ## body is also pushed by the contact solver. A contact whose normal points up (more than 0.7) is ground.
-characters : List(CpuWorld.Slot), List(Collide.Contact), Mesh.Table, V, F32, Bool -> (List(CpuWorld.Slot), List(Collide.Contact))
-characters = |bodies, scratch, meshes, gravity, dt, lock| {
-	var $bodies = bodies
-	var $scratch = scratch
-	var $i = 0.U64
-	while $i < $bodies.len() {
-		b = $bodies.get($i) ?? vacant
-		if b.live and b.kind == kind_character {
-			vy = if (b.jump and b.ground) b.walk.y else b.fall + gravity.y * dt
-			motion = { x: b.walk.x * dt, y: vy * dt, z: if (lock) 0.0 else b.walk.z * dt }
-			r = thin(b.shape).max(0.01)
-			len = Vec3.length(motion)
-			var $parts = 1.U64
-			while $parts < 8 and $parts.to_f32() * r * 0.5 < len {
-				$parts = $parts + 1
-			}
-			part = Vec3.scale(motion, 1.0 / $parts.to_f32())
-			var $p = b.p
-			var $ground = False
-			var $roof = False
-			var $k = 0.U64
-			while $k < $parts {
-				$p = Vec3.add($p, part)
-				var $pass = 0.U64
-				while $pass < 3 {
-					got = slide($bodies, $i, b, $p, $scratch, meshes)
-					$p = got.p
-					$scratch = got.scratch
-					$ground = $ground or got.ground
-					$roof = $roof or got.roof
-					$pass = $pass + 1
-				}
-				$k = $k + 1
-			}
-			fall =
-				if $ground {
-					if (vy < 0.0) 0.0 else vy
-				} else if $roof {
-					vy.min(0.0)
-				} else {
-					vy
-				}
-			v = Vec3.scale(Vec3.sub($p, b.p), 1.0 / dt)
-			(lo, hi) = Collide.bounds(meshes, b.shape, $p, b.q)
-			$bodies = $bodies.set($i, { ..b, p: $p, v, w: zero, ground: $ground, fall, lo, hi }) ?? []
-		}
-		$i = $i + 1
+characters : { hot : Bodies.Hot, cold : Bodies.Cold, scratch : List(Collide.Contact) }, List(U32), List(U32), List(Bodies.Drive), List(U64), Mesh.Table, V, F32, Bool -> (Bodies.Hot, Bodies.Cold, List(Collide.Contact))
+characters = |state, chars, alive, rows, keys, meshes, gravity, dt, lock| {
+	{ hot, cold, scratch } = state
+	if chars.is_empty() {
+		return (hot, cold, scratch)
 	}
-	($bodies, $scratch)
+	{ p: p0, q, v: v0, w: w0, lo: lo0, hi: hi0, flags, layer, mask } = hot
+	{ gen, kind, shape, material, inv_m, inv_i, still, ground: ground0, fall: fall0 } = cold
+	var $p_of = p0
+	var $v_of = v0
+	var $w_of = w0
+	var $lo_of = lo0
+	var $hi_of = hi0
+	var $ground_of = ground0
+	var $fall_of = fall0
+	var $scratch = scratch
+	var $at = 0.U64
+	for s in chars {
+		i = s.to_u64()
+		$at = seek(keys, $at, i)
+		(walk_v, jump) =
+			match last_drive(rows, keys, $at, i, is_move) {
+				Some(Move(m)) => ({ x: m.dx, y: m.dy, z: m.dz }, m.jump)
+				_ => (zero, False)
+			}
+		start = $p_of.get(i) ?? zero
+		c = { shape: shape.get(i) ?? Bodies.no_shape, q: q.get(i) ?? Quat.identity, layer: layer.get(i) ?? 0, mask: mask.get(i) ?? 0 }
+		vy = if (jump and ($ground_of.get(i) ?? False)) walk_v.y else ($fall_of.get(i) ?? 0.0) + gravity.y * dt
+		motion = { x: walk_v.x * dt, y: vy * dt, z: if (lock) 0.0 else walk_v.z * dt }
+		r = thin(c.shape).max(0.01)
+		len = Vec3.length(motion)
+		var $parts = 1.U64
+		while $parts < 8 and $parts.to_f32() * r * 0.5 < len {
+			$parts = $parts + 1
+		}
+		part = Vec3.scale(motion, 1.0 / $parts.to_f32())
+		var $p = start
+		var $ground = False
+		var $roof = False
+		var $k = 0.U64
+		while $k < $parts {
+			$p = Vec3.add($p, part)
+			var $pass = 0.U64
+			while $pass < 3 {
+				got = slide({ p: $p_of, q, lo: $lo_of, hi: $hi_of, flags, layer, mask, shape }, alive, i, c, $p, $scratch, meshes)
+				$p = got.p
+				$scratch = got.scratch
+				$ground = $ground or got.ground
+				$roof = $roof or got.roof
+				$pass = $pass + 1
+			}
+			$k = $k + 1
+		}
+		fall =
+			if $ground {
+				if (vy < 0.0) 0.0 else vy
+			} else if $roof {
+				vy.min(0.0)
+			} else {
+				vy
+			}
+		v = Vec3.scale(Vec3.sub($p, start), 1.0 / dt)
+		(lo, hi) = Collide.bounds(meshes, c.shape, $p, c.q)
+		$p_of = $p_of.set(i, $p) ?? []
+		$v_of = $v_of.set(i, v) ?? []
+		$w_of = $w_of.set(i, zero) ?? []
+		$lo_of = $lo_of.set(i, lo) ?? []
+		$hi_of = $hi_of.set(i, hi) ?? []
+		$ground_of = $ground_of.set(i, $ground) ?? []
+		$fall_of = $fall_of.set(i, fall) ?? []
+	}
+	(
+		{ p: $p_of, q, v: $v_of, w: $w_of, lo: $lo_of, hi: $hi_of, flags, layer, mask },
+		{ gen, kind, shape, material, inv_m, inv_i, still, ground: $ground_of, fall: $fall_of },
+		$scratch,
+	)
 }
 
+Seen : { p : List(V), q : List(Q), lo : List(V), hi : List(V), flags : List(U8), layer : List(U32), mask : List(U32), shape : List(Phys.Shape) }
+
 ## One pass out of the bodies that character i at p is in: the deepest contact of each body.
-slide : List(CpuWorld.Slot), U64, CpuWorld.Slot, V, List(Collide.Contact), Mesh.Table -> { p : V, scratch : List(Collide.Contact), ground : Bool, roof : Bool }
-slide = |bodies, i, c, p0, scratch, meshes| {
+slide : Seen, List(U32), U64, { shape : Phys.Shape, q : Q, layer : U32, mask : U32 }, V, List(Collide.Contact), Mesh.Table -> { p : V, scratch : List(Collide.Contact), ground : Bool, roof : Bool }
+slide = |seen, alive, i, c, p0, scratch, meshes| {
 	(lo0, hi0) = Collide.bounds(meshes, c.shape, p0, c.q)
 	m = { x: Collide.margin, y: Collide.margin, z: Collide.margin }
 	lo = Vec3.sub(lo0, m)
@@ -753,11 +888,12 @@ slide = |bodies, i, c, p0, scratch, meshes| {
 	var $scratch = scratch
 	var $ground = False
 	var $roof = False
-	var $j = 0.U64
-	while $j < bodies.len() {
-		o = bodies.get($j) ?? vacant
-		if $j != i and o.live and filter(c, o) and overlaps(lo, hi, o.lo, o.hi) {
-			$scratch = Collide.pair($scratch.clear(), meshes, Collide.margin, c.shape, $p, c.q, o.shape, o.p, o.q)
+	for s in alive {
+		j = s.to_u64()
+		o_layer = seen.layer.get(j) ?? 0
+		o_mask = seen.mask.get(j) ?? 0
+		if j != i and is_live(seen.flags, j) and c.mask.bitwise_and(o_layer) != 0 and o_mask.bitwise_and(c.layer) != 0 and overlaps(lo, hi, seen.lo.get(j) ?? zero, seen.hi.get(j) ?? zero) {
+			$scratch = Collide.pair($scratch.clear(), meshes, Collide.margin, c.shape, $p, c.q, seen.shape.get(j) ?? Bodies.no_shape, seen.p.get(j) ?? zero, seen.q.get(j) ?? Quat.identity)
 			var $deep = { point: zero, normal: ey, depth: -F32.infinity }
 			for x in $scratch {
 				if x.depth > $deep.depth {
@@ -774,14 +910,9 @@ slide = |bodies, i, c, p0, scratch, meshes| {
 				}
 			}
 		}
-		$j = $j + 1
 	}
 	{ p: $p, scratch: $scratch, ground: $ground, roof: $roof }
 }
-
-## The two bodies may touch: each one's mask has a bit of the other's layer.
-filter : CpuWorld.Slot, CpuWorld.Slot -> Bool
-filter = |a, b| a.mask.bitwise_and(b.layer) != 0 and b.mask.bitwise_and(a.layer) != 0
 
 locked : V, Bool -> V
 locked = |v, lock| if (lock) { ..v, z: 0.0 } else v
@@ -791,71 +922,94 @@ spin_locked = |w, lock| if (lock) { x: 0.0, y: 0.0, z: w.z } else w
 
 ## Velocities from gravity and drives, the velocity of a placed kinematic body, the bounds
 ## (with the margin and the motion of this step), and `act`.
-prepare : List(CpuWorld.Slot), Mesh.Table, V, F32, Bool -> List(CpuWorld.Slot)
-prepare = |bodies, meshes, gravity, dt, lock| {
-	var $bodies = bodies
-	var $i = 0.U64
-	while $i < $bodies.len() {
-		b0 = $bodies.get($i) ?? vacant
-		if b0.live {
-			b =
-				if b0.kind == kind_kinematic {
-					if b0.placed {
-						v = Vec3.scale(Vec3.sub(b0.goal_p, b0.p), 1.0 / dt)
-						d0 = Quat.mul(b0.goal_q, Quat.conjugate(b0.q))
+prepare : Bodies.Hot, Bodies.Cold, List(U32), List(Bodies.Drive), List(U64), Mesh.Table, V, F32, Bool -> Bodies.Hot
+prepare = |hot, cold, alive, rows, keys, meshes, gravity, dt, lock| {
+	{ p, q, v: v0, w: w0, lo: lo0, hi: hi0, flags: flags0, layer, mask } = hot
+	var $v_of = v0
+	var $w_of = w0
+	var $lo_of = lo0
+	var $hi_of = hi0
+	var $flags = flags0
+	var $at = 0.U64
+	for s in alive {
+		i = s.to_u64()
+		$at = seek(keys, $at, i)
+		k = cold.kind.get(i) ?? 0
+		f = $flags.get(i) ?? 0
+		sleeping = Bodies.is_on(f, Bodies.asleep)
+		bp = p.get(i) ?? zero
+		bq = q.get(i) ?? Quat.identity
+		placed =
+			if k == kind_kinematic {
+				match goal_of(rows, keys, $at, i) {
+					Some((goal_p, goal_q)) => {
+						vk = Vec3.scale(Vec3.sub(goal_p, bp), 1.0 / dt)
+						d0 = Quat.mul(goal_q, Quat.conjugate(bq))
 						d = if (d0.w < 0.0) { x: -d0.x, y: -d0.y, z: -d0.z, w: -d0.w } else d0
-						{ ..b0, v, w: Vec3.scale({ x: d.x, y: d.y, z: d.z }, 2.0 / dt) }
-					} else {
-						{ ..b0, v: zero, w: zero }
+						$v_of = $v_of.set(i, vk) ?? []
+						$w_of = $w_of.set(i, Vec3.scale({ x: d.x, y: d.y, z: d.z }, 2.0 / dt)) ?? []
+						True
 					}
-				} else if b0.kind == kind_dynamic and !b0.asleep {
-					accel = Vec3.add(gravity, Vec3.scale(b0.force, b0.inv_m))
-					v1 = Vec3.add(b0.v, Vec3.scale(accel, dt))
+					None => {
+						$v_of = $v_of.set(i, zero) ?? []
+						$w_of = $w_of.set(i, zero) ?? []
+						False
+					}
+				}
+			} else {
+				if k == kind_dynamic and !sleeping {
+					im = cold.inv_m.get(i) ?? 0.0
+					accel = Vec3.add(gravity, Vec3.scale(pushes(rows, keys, $at, i), im))
+					v1 = Vec3.add($v_of.get(i) ?? zero, Vec3.scale(accel, dt))
 					v2 =
-						if b0.aiming {
-							dv = Vec3.sub(b0.aim, v1)
-							len = Vec3.length(dv)
-							most = b0.aim_force * dt * b0.inv_m
-							Vec3.add(v1, if (len > most and len > 0.0) Vec3.scale(dv, most / len) else dv)
-						} else {
-							v1
+						match last_drive(rows, keys, $at, i, is_aim) {
+							Some(Aim(a)) => {
+								dv = Vec3.sub({ x: a.vx, y: a.vy, z: a.vz }, v1)
+								len = Vec3.length(dv)
+								most = a.max_force * dt * im
+								Vec3.add(v1, if (len > most and len > 0.0) Vec3.scale(dv, most / len) else dv)
+							}
+							_ => v1
 						}
-					{ ..b0, v: locked(v2, lock), w: spin_locked(b0.w, lock) }
-				} else {
-					b0
+					$v_of = $v_of.set(i, locked(v2, lock)) ?? []
+					$w_of = $w_of.set(i, spin_locked($w_of.get(i) ?? zero, lock)) ?? []
 				}
-			(lo0, hi0) = Collide.bounds(meshes, b.shape, b.p, b.q)
-			step = Vec3.scale(b.v, dt)
-			m = Collide.margin
-			lo = { x: lo0.x - m + step.x.min(0.0), y: lo0.y - m + step.y.min(0.0), z: lo0.z - m + step.z.min(0.0) }
-			hi = { x: hi0.x + m + step.x.max(0.0), y: hi0.y + m + step.y.max(0.0), z: hi0.z + m + step.z.max(0.0) }
-			act =
-				if b.kind == kind_dynamic {
-					!b.asleep
-				} else if b.kind == kind_character {
-					True
-				} else if b.kind == kind_kinematic {
-					b.placed
-				} else {
-					False
-				}
-			$bodies = $bodies.set($i, { ..b, lo, hi, act }) ?? []
-		}
-		$i = $i + 1
+				False
+			}
+		(b_lo, b_hi) = Collide.bounds(meshes, cold.shape.get(i) ?? Bodies.no_shape, bp, bq)
+		step = Vec3.scale($v_of.get(i) ?? zero, dt)
+		m = Collide.margin
+		lo = { x: b_lo.x - m + step.x.min(0.0), y: b_lo.y - m + step.y.min(0.0), z: b_lo.z - m + step.z.min(0.0) }
+		hi = { x: b_hi.x + m + step.x.max(0.0), y: b_hi.y + m + step.y.max(0.0), z: b_hi.z + m + step.z.max(0.0) }
+		act =
+			if k == kind_dynamic {
+				!sleeping
+			} else if k == kind_character {
+				True
+			} else if k == kind_kinematic {
+				placed
+			} else {
+				False
+			}
+		$lo_of = $lo_of.set(i, lo) ?? []
+		$hi_of = $hi_of.set(i, hi) ?? []
+		$flags = $flags.set(i, Bodies.set_bit(f, Bodies.act, act)) ?? []
 	}
-	$bodies
+	{ p, q, v: $v_of, w: $w_of, lo: $lo_of, hi: $hi_of, flags: $flags, layer, mask }
 }
 
 ## Insertion sort of the slots by (low x, slot); dead slots go last. In place, and fast for
 ## the order of the step before.
-sort_order : List(CpuWorld.Entry), List(CpuWorld.Slot) -> List(CpuWorld.Entry)
-sort_order = |order, bodies| {
+sort_order : List(CpuWorld.Entry), Bodies.Hot -> List(CpuWorld.Entry)
+sort_order = |order, hot| {
 	var $order = order
 	var $i = 0.U64
 	while $i < $order.len() {
 		e = $order.get($i) ?? no_entry
-		b = bodies.get(e.slot.to_u64()) ?? vacant
-		$order = $order.set($i, { slot: e.slot, x: if (b.live) b.lo.x else F32.infinity, lo: b.lo, hi: b.hi, act: b.act, layer: b.layer, mask: b.mask }) ?? []
+		s = e.slot.to_u64()
+		f = hot.flags.get(s) ?? 0
+		lo = hot.lo.get(s) ?? zero
+		$order = $order.set($i, { slot: e.slot, x: if (Bodies.is_on(f, Bodies.live)) lo.x else F32.infinity, lo, hi: hot.hi.get(s) ?? zero, act: Bodies.is_on(f, Bodies.act), layer: hot.layer.get(s) ?? 0, mask: hot.mask.get(s) ?? 0 }) ?? []
 		$i = $i + 1
 	}
 	before = |a, b| a.x < b.x or (a.x == b.x and a.slot < b.slot)
@@ -882,7 +1036,8 @@ sort_order = |order, bodies| {
 }
 
 Sweep : {
-	bodies : List(CpuWorld.Slot),
+	hot : Bodies.Hot,
+	cold : Bodies.Cold,
 	order : List(CpuWorld.Entry),
 	contacts : List(CpuWorld.Contact),
 	scratch : List(Collide.Contact),
@@ -892,13 +1047,13 @@ Sweep : {
 }
 
 ## The pairs whose bounds overlap, by the sorted low x; their contacts.
-sweep : Sweep -> { bodies : List(CpuWorld.Slot), order : List(CpuWorld.Entry), contacts : List(CpuWorld.Contact), scratch : List(Collide.Contact), fresh : List(CpuWorld.Touch) }
+sweep : Sweep -> { hot : Bodies.Hot, cold : Bodies.Cold, order : List(CpuWorld.Entry), contacts : List(CpuWorld.Contact), scratch : List(Collide.Contact), fresh : List(CpuWorld.Touch) }
 sweep = |s| {
-	{ bodies, order, contacts, scratch, fresh, meshes, dt } = s
-	var $bodies = bodies
-	var $contacts = contacts
-	var $scratch = scratch
-	var $fresh = fresh
+	{ hot, cold, order, contacts, scratch, fresh, meshes, dt } = s
+	{ p, q, v, w, lo, hi, flags: flags0, layer, mask } = hot
+	{ gen, kind, shape, material, inv_m, inv_i, still: still0, ground, fall } = cold
+	seen = { p, q, v, gen, kind, shape }
+	var $m = { flags: flags0, still: still0, contacts, scratch, fresh }
 	count = order.len()
 	var $i = 0.U64
 	var $more = True
@@ -915,19 +1070,12 @@ sweep = |s| {
 					$inner = False
 				} else {
 					if (ei.act or ej.act) and overlaps(ei.lo, ei.hi, ej.lo, ej.hi) and ei.mask.bitwise_and(ej.layer) != 0 and ej.mask.bitwise_and(ei.layer) != 0 {
-						bi = $bodies.get(ei.slot.to_u64()) ?? vacant
-						bj = $bodies.get(ej.slot.to_u64()) ?? vacant
-						got =
+						$m =
 							if ei.slot < ej.slot {
-								meet({ bodies: $bodies, contacts: $contacts, scratch: $scratch, fresh: $fresh }, ei.slot, bi, ej.slot, bj, meshes, dt)
+								meet($m, seen, ei.slot.to_u64(), ej.slot.to_u64(), meshes, dt)
 							} else {
-								meet({ bodies: $bodies, contacts: $contacts, scratch: $scratch, fresh: $fresh }, ej.slot, bj, ei.slot, bi, meshes, dt)
+								meet($m, seen, ej.slot.to_u64(), ei.slot.to_u64(), meshes, dt)
 							}
-						{ bodies: b2, contacts: c2, scratch: s2, fresh: f2 } = got
-						$bodies = b2
-						$contacts = c2
-						$scratch = s2
-						$fresh = f2
 					}
 					$j = $j + 1
 				}
@@ -935,31 +1083,51 @@ sweep = |s| {
 			$i = $i + 1
 		}
 	}
-	{ bodies: $bodies, order, contacts: $contacts, scratch: $scratch, fresh: $fresh }
+	{ flags, still, contacts: contacts2, scratch: scratch2, fresh: fresh2 } = $m
+	{
+		hot: { p, q, v, w, lo, hi, flags, layer, mask },
+		cold: { gen, kind, shape, material, inv_m, inv_i, still, ground, fall },
+		order,
+		contacts: contacts2,
+		scratch: scratch2,
+		fresh: fresh2,
+	}
 }
 
-Meet : { bodies : List(CpuWorld.Slot), contacts : List(CpuWorld.Contact), scratch : List(Collide.Contact), fresh : List(CpuWorld.Touch) }
+Meet : { flags : List(U8), still : List(U32), contacts : List(CpuWorld.Contact), scratch : List(Collide.Contact), fresh : List(CpuWorld.Touch) }
+
+Pairing : { p : List(V), q : List(Q), v : List(V), gen : List(U32), kind : List(U32), shape : List(Phys.Shape) }
 
 ## The contacts of bodies a and b (slot a below slot b). A sleeping body in contact wakes.
 ## Solver contacts only when one of them is dynamic; a touch for events when one reports.
-meet : Meet, U32, CpuWorld.Slot, U32, CpuWorld.Slot, Mesh.Table, F32 -> Meet
-meet = |m, sa, a, sb, b, meshes, dt| {
-	{ bodies, contacts, scratch, fresh } = m
-	dyn_a = a.kind == kind_dynamic
-	dyn_b = b.kind == kind_dynamic
-	if !dyn_a and !dyn_b and !a.report and !b.report {
-		return { bodies, contacts, scratch, fresh }
+meet : Meet, Pairing, U64, U64, Mesh.Table, F32 -> Meet
+meet = |m, seen, sa, sb, meshes, dt| {
+	{ flags, still, contacts, scratch, fresh } = m
+	fa = flags.get(sa) ?? 0
+	fb = flags.get(sb) ?? 0
+	dyn_a = (seen.kind.get(sa) ?? 0) == kind_dynamic
+	dyn_b = (seen.kind.get(sb) ?? 0) == kind_dynamic
+	rep_a = Bodies.is_on(fa, Bodies.report)
+	rep_b = Bodies.is_on(fb, Bodies.report)
+	if !dyn_a and !dyn_b and !rep_a and !rep_b {
+		return { flags, still, contacts, scratch, fresh }
 	}
+	pa = seen.p.get(sa) ?? zero
+	pb = seen.p.get(sb) ?? zero
 	# A speculative gap: the bodies may close in by their relative motion in this step, up
 	# to `ahead` (a faster body needs `bullet`).
-	gap = Collide.margin + (Vec3.length(Vec3.sub(b.v, a.v)) * dt).min(ahead)
-	got = Collide.pair(scratch.clear(), meshes, gap, a.shape, a.p, a.q, b.shape, b.p, b.q)
+	gap = Collide.margin + (Vec3.length(Vec3.sub(seen.v.get(sb) ?? zero, seen.v.get(sa) ?? zero)) * dt).min(ahead)
+	got = Collide.pair(scratch.clear(), meshes, gap, seen.shape.get(sa) ?? Bodies.no_shape, pa, seen.q.get(sa) ?? Quat.identity, seen.shape.get(sb) ?? Bodies.no_shape, pb, seen.q.get(sb) ?? Quat.identity)
 	if got.is_empty() {
-		return { bodies, contacts, scratch: got, fresh }
+		return { flags, still, contacts, scratch: got, fresh }
 	}
 	touching = got.any(|c| c.depth > -Collide.margin)
-	wake = |list, slot, x| if (touching and x.kind == kind_dynamic and x.asleep) list.set(slot.to_u64(), { ..x, asleep: False, still: 0 }) ?? [] else list
-	bodies2 = wake(wake(bodies, sa, a), sb, b)
+	wake_a = touching and dyn_a and Bodies.is_on(fa, Bodies.asleep)
+	wake_b = touching and dyn_b and Bodies.is_on(fb, Bodies.asleep)
+	flags1 = if (wake_a) flags.set(sa, Bodies.set_bit(fa, Bodies.asleep, False)) ?? [] else flags
+	still1 = if (wake_a) still.set(sa, 0) ?? [] else still
+	flags2 = if (wake_b) flags1.set(sb, Bodies.set_bit(fb, Bodies.asleep, False)) ?? [] else flags1
+	still2 = if (wake_b) still1.set(sb, 0) ?? [] else still1
 	first = contacts.len()
 	var $contacts = contacts
 	if dyn_a or dyn_b {
@@ -968,10 +1136,10 @@ meet = |m, sa, a, sb, b, meshes, dt| {
 			t1 = Vec3.normalize(if (n.x.abs() < 0.57735) Vec3.cross(n, ex) else Vec3.cross(n, ey))
 			vmin = if (c.depth < 0.0) c.depth / dt else push_back * (c.depth - slop).max(0.0) / dt
 			$contacts = $contacts.append({
-				a: sa,
-				b: sb,
-				ra: Vec3.sub(c.point, a.p),
-				rb: Vec3.sub(c.point, b.p),
+				a: sa.to_u32_wrap(),
+				b: sb.to_u32_wrap(),
+				ra: Vec3.sub(c.point, pa),
+				rb: Vec3.sub(c.point, pb),
 				n,
 				t1,
 				t2: Vec3.cross(n, t1),
@@ -986,22 +1154,22 @@ meet = |m, sa, a, sb, b, meshes, dt| {
 		}
 	}
 	fresh2 =
-		if touching and (a.report or b.report) {
-			fresh.append({ a: sa, ga: a.gen, b: sb, gb: b.gen, first: first.to_u32_wrap(), count: ($contacts.len() - first).to_u32_wrap(), impulse: 0.0 })
+		if touching and (rep_a or rep_b) {
+			fresh.append({ a: sa.to_u32_wrap(), ga: seen.gen.get(sa) ?? 0, b: sb.to_u32_wrap(), gb: seen.gen.get(sb) ?? 0, first: first.to_u32_wrap(), count: ($contacts.len() - first).to_u32_wrap(), impulse: 0.0 })
 		} else {
 			fresh
 		}
-	{ bodies: bodies2, contacts: $contacts, scratch: got, fresh: fresh2 }
+	{ flags: flags2, still: still2, contacts: $contacts, scratch: got, fresh: fresh2 }
 }
 
 ## The touches of the step before whose bodies both rest: no pair of them was tested.
-carry : List(CpuWorld.Touch), List(CpuWorld.Touch), List(CpuWorld.Slot) -> List(CpuWorld.Touch)
-carry = |fresh, touch, bodies| {
+carry : List(CpuWorld.Touch), List(CpuWorld.Touch), List(U8), List(U32) -> List(CpuWorld.Touch)
+carry = |fresh, touch, flags, gen| {
 	var $fresh = fresh
 	for t in touch {
-		a = bodies.get(t.a.to_u64()) ?? vacant
-		b = bodies.get(t.b.to_u64()) ?? vacant
-		if a.live and b.live and a.gen == t.ga and b.gen == t.gb and !a.act and !b.act {
+		fa = flags.get(t.a.to_u64()) ?? 0
+		fb = flags.get(t.b.to_u64()) ?? 0
+		if Bodies.is_on(fa, Bodies.live) and Bodies.is_on(fb, Bodies.live) and (gen.get(t.a.to_u64()) ?? 0) == t.ga and (gen.get(t.b.to_u64()) ?? 0) == t.gb and !Bodies.is_on(fa, Bodies.act) and !Bodies.is_on(fb, Bodies.act) {
 			$fresh = $fresh.append({ ..t, first: 0, count: 0, impulse: 0.0 })
 		}
 	}
@@ -1010,24 +1178,22 @@ carry = |fresh, touch, bodies| {
 
 ## The solver velocities: a moving dynamic body has mass; any other body moves at its own
 ## velocity, as if it had no end of mass.
-build_solv : List(CpuWorld.Solv), List(CpuWorld.Slot) -> List(CpuWorld.Solv)
-build_solv = |solv, bodies| {
+build_solv : List(CpuWorld.Solv), Bodies.Hot, Bodies.Cold, List(U32) -> List(CpuWorld.Solv)
+build_solv = |solv, hot, cold, alive| {
 	var $solv = solv
-	var $i = 0.U64
-	while $i < bodies.len() {
-		b = bodies.get($i) ?? vacant
-		s =
-			if !b.live {
-				no_solv
-			} else if b.kind == kind_dynamic and !b.asleep {
-				{ v: b.v, w: b.w, inv_m: b.inv_m, ii: world_inertia(b.q, b.inv_i) }
-			} else if b.kind == kind_dynamic {
+	for s in alive {
+		i = s.to_u64()
+		k = cold.kind.get(i) ?? 0
+		sleeping = Bodies.is_on(hot.flags.get(i) ?? 0, Bodies.asleep)
+		x =
+			if k == kind_dynamic and !sleeping {
+				{ v: hot.v.get(i) ?? zero, w: hot.w.get(i) ?? zero, inv_m: cold.inv_m.get(i) ?? 0.0, ii: world_inertia(hot.q.get(i) ?? Quat.identity, cold.inv_i.get(i) ?? zero) }
+			} else if k == kind_dynamic {
 				no_solv
 			} else {
-				{ ..no_solv, v: b.v, w: b.w }
+				{ ..no_solv, v: hot.v.get(i) ?? zero, w: hot.w.get(i) ?? zero }
 			}
-		$solv = $solv.set($i, s) ?? []
-		$i = $i + 1
+		$solv = $solv.set(i, x) ?? []
 	}
 	$solv
 }
@@ -1131,72 +1297,76 @@ no_contact : CpuWorld.Contact
 no_contact = { a: 0, b: 0, ra: zero, rb: zero, n: ey, t1: ex, t2: ez, mn: 0.0, mt1: 0.0, mt2: 0.0, vmin: 0.0, jn: 0.0, jt1: 0.0, jt2: 0.0 }
 
 ## The solved velocities back into the moving dynamic bodies.
-take_velocities : List(CpuWorld.Slot), List(CpuWorld.Solv) -> List(CpuWorld.Slot)
-take_velocities = |bodies, solv| {
-	var $bodies = bodies
-	var $i = 0.U64
-	while $i < $bodies.len() {
-		b = $bodies.get($i) ?? vacant
-		if b.live and b.kind == kind_dynamic and !b.asleep {
-			s = solv.get($i) ?? no_solv
-			$bodies = $bodies.set($i, { ..b, v: s.v, w: s.w }) ?? []
+take_velocities : Bodies.Hot, List(U32), List(U32), List(CpuWorld.Solv) -> Bodies.Hot
+take_velocities = |hot, kind, alive, solv| {
+	{ p, q, v: v0, w: w0, lo, hi, flags, layer, mask } = hot
+	var $v_of = v0
+	var $w_of = w0
+	for s in alive {
+		i = s.to_u64()
+		if (kind.get(i) ?? 0) == kind_dynamic and !Bodies.is_on(flags.get(i) ?? 0, Bodies.asleep) {
+			x = solv.get(i) ?? no_solv
+			$v_of = $v_of.set(i, x.v) ?? []
+			$w_of = $w_of.set(i, x.w) ?? []
 		}
-		$i = $i + 1
 	}
-	$bodies
+	{ p, q, v: $v_of, w: $w_of, lo, hi, flags, layer, mask }
 }
 
 ## Continuous collision: a moving `bullet` body that would pass more than half its radius in
 ## this step casts a sphere of its radius along its motion. It stops at the first body that
-## the sphere hits (`cut`), and loses its speed into that body (`integrate`).
-bullets : List(CpuWorld.Slot), Mesh.Table, F32 -> List(CpuWorld.Slot)
-bullets = |bodies, meshes, dt| {
-	var $bodies = bodies
-	var $i = 0.U64
-	while $i < $bodies.len() {
-		b = $bodies.get($i) ?? vacant
-		r = thin(b.shape)
-		motion = Vec3.scale(b.v, dt)
-		len = Vec3.length(motion)
-		if b.live and b.bullet and b.kind == kind_dynamic and !b.asleep and len > r * 0.5 {
-			dir = Vec3.scale(motion, 1.0 / len)
-			var $best = len
-			var $normal = zero
-			var $j = 0.U64
-			while $j < $bodies.len() {
-				o = $bodies.get($j) ?? vacant
-				if $j != $i and o.live and !o.bullet and filter(b, o) {
-					got = sphere_cast(meshes, o, b.p, dir, $best, r)
-					match got {
-						Hit(h) =>
-							if h.t < $best {
-								$best = h.t
-								$normal = h.normal
-							}
-						Miss => {}
+## the sphere hits (a cut, in slot order), and loses its speed into that body (`integrate`).
+bullets : Bodies.Hot, Bodies.Cold, List(U32), List(CpuWorld.Cut), Mesh.Table, F32 -> List(CpuWorld.Cut)
+bullets = |hot, cold, alive, cuts, meshes, dt| {
+	var $cuts = cuts
+	for s in alive {
+		i = s.to_u64()
+		f = hot.flags.get(i) ?? 0
+		if Bodies.is_on(f, Bodies.bullet) and (cold.kind.get(i) ?? 0) == kind_dynamic and !Bodies.is_on(f, Bodies.asleep) {
+			r = thin(cold.shape.get(i) ?? Bodies.no_shape)
+			motion = Vec3.scale(hot.v.get(i) ?? zero, dt)
+			len = Vec3.length(motion)
+			if len > r * 0.5 {
+				from = hot.p.get(i) ?? zero
+				layer = hot.layer.get(i) ?? 0
+				mask = hot.mask.get(i) ?? 0
+				dir = Vec3.scale(motion, 1.0 / len)
+				var $best = len
+				var $normal = zero
+				for t in alive {
+					j = t.to_u64()
+					fo = hot.flags.get(j) ?? 0
+					if j != i and Bodies.is_on(fo, Bodies.live) and !Bodies.is_on(fo, Bodies.bullet) and mask.bitwise_and(hot.layer.get(j) ?? 0) != 0 and (hot.mask.get(j) ?? 0).bitwise_and(layer) != 0 {
+						got = sphere_cast(meshes, cold.shape.get(j) ?? Bodies.no_shape, hot.p.get(j) ?? zero, hot.q.get(j) ?? Quat.identity, from, dir, $best, r)
+						match got {
+							Hit(h) =>
+								if h.t < $best {
+									$best = h.t
+									$normal = h.normal
+								}
+							Miss => {}
+						}
 					}
 				}
-				$j = $j + 1
-			}
-			if $best < len {
-				$bodies = $bodies.set($i, { ..b, cut: $best / len, cut_n: $normal }) ?? []
+				if $best < len {
+					$cuts = $cuts.append({ slot: s, cut: $best / len, n: $normal })
+				}
 			}
 		}
-		$i = $i + 1
 	}
-	$bodies
+	$cuts
 }
 
 ## A sphere of radius r from `from` along `dir` against body o: a ray against o grown by r.
-sphere_cast : Mesh.Table, CpuWorld.Slot, V, V, F32, F32 -> Cast.Hit
-sphere_cast = |meshes, o, from, dir, len, r| {
-	pose = pose_of(o)
-	match o.shape {
+sphere_cast : Mesh.Table, Phys.Shape, V, Q, V, V, F32, F32 -> Cast.Hit
+sphere_cast = |meshes, shape, op, oq, from, dir, len, r| {
+	pose = Bodies.pose_of(op, oq)
+	match shape {
 		Sphere(s) => Cast.ray(Sphere({ r: s.r + r }), pose, from, dir, len)
 		Capsule(c) => Cast.ray(Capsule({ r: c.r + r, half: c.half }), pose, from, dir, len)
 		Box(h) => Cast.ray(Box({ hx: h.hx + r, hy: h.hy + r, hz: h.hz + r }), pose, from, dir, len)
 		Mesh(id) =>
-			match mesh_ray(meshes, id, o.p, o.q, from, dir, len + r) {
+			match mesh_ray(meshes, id, op, oq, from, dir, len + r) {
 				Hit(h) => {
 					back = r / Vec3.dot(dir, h.normal).abs().max(0.1)
 					t = (h.t - back).max(0.0)
@@ -1275,39 +1445,66 @@ mesh_overlap = |meshes, id, pm, qm, centre, r|
 	}
 
 ## Positions from velocities; a placed kinematic body goes to its pose; a dynamic body that
-## stays slow falls asleep. The drives of the step end.
-integrate : List(CpuWorld.Slot), F32 -> List(CpuWorld.Slot)
-integrate = |bodies, dt| {
-	var $bodies = bodies
-	var $i = 0.U64
-	while $i < $bodies.len() {
-		b = $bodies.get($i) ?? vacant
-		if b.live {
-			moved =
-				if b.kind == kind_dynamic and !b.asleep {
-					p = Vec3.add(b.p, Vec3.scale(b.v, dt * b.cut))
-					# A bullet that hit loses its speed into the body.
-					into = Vec3.dot(b.v, b.cut_n)
-					v = if (b.cut < 1.0 and into < 0.0) Vec3.sub(b.v, Vec3.scale(b.cut_n, into)) else b.v
-					spin = Quat.mul({ x: b.w.x, y: b.w.y, z: b.w.z, w: 0.0 }, b.q)
-					h = 0.5 * dt
-					q = Quat.normalize({ x: b.q.x + spin.x * h, y: b.q.y + spin.y * h, z: b.q.z + spin.z * h, w: b.q.w + spin.w * h })
-					still = if (Vec3.dot(v, v) < slow and Vec3.dot(b.w, b.w) < slow) b.still + 1 else 0
-					if still >= sleep_steps {
-						{ ..b, p, q, v: zero, w: zero, still, asleep: True }
-					} else {
-						{ ..b, p, q, v, still }
-					}
-				} else if b.kind == kind_kinematic and b.placed {
-					{ ..b, p: b.goal_p, q: b.goal_q }
-				} else {
-					b
+## stays slow falls asleep.
+integrate : Bodies.Hot, Bodies.Cold, List(U32), List(Bodies.Drive), List(U64), List(CpuWorld.Cut), F32 -> (Bodies.Hot, Bodies.Cold)
+integrate = |hot, cold, alive, rows, keys, cuts, dt| {
+	{ p: p0, q: q0, v: v0, w: w0, lo, hi, flags: flags0, layer, mask } = hot
+	{ gen, kind, shape, material, inv_m, inv_i, still: still0, ground, fall } = cold
+	var $p_of = p0
+	var $q_of = q0
+	var $v_of = v0
+	var $w_of = w0
+	var $flags = flags0
+	var $still = still0
+	var $at = 0.U64
+	var $cut_at = 0.U64
+	for s in alive {
+		i = s.to_u64()
+		k = kind.get(i) ?? 0
+		f = $flags.get(i) ?? 0
+		if k == kind_dynamic and !Bodies.is_on(f, Bodies.asleep) {
+			while $cut_at < cuts.len() and (cuts.get($cut_at) ?? { slot: 0, cut: 1.0, n: zero }).slot < s {
+				$cut_at = $cut_at + 1
+			}
+			x = cuts.get($cut_at) ?? { slot: 0xFFFFFFFF, cut: 1.0, n: zero }
+			(cut, cut_n) = if (x.slot == s) (x.cut, x.n) else (1.0, zero)
+			bp = $p_of.get(i) ?? zero
+			bq = $q_of.get(i) ?? Quat.identity
+			bv = $v_of.get(i) ?? zero
+			bw = $w_of.get(i) ?? zero
+			p = Vec3.add(bp, Vec3.scale(bv, dt * cut))
+			# A bullet that hit loses its speed into the body.
+			into = Vec3.dot(bv, cut_n)
+			v = if (cut < 1.0 and into < 0.0) Vec3.sub(bv, Vec3.scale(cut_n, into)) else bv
+			spin = Quat.mul({ x: bw.x, y: bw.y, z: bw.z, w: 0.0 }, bq)
+			h = 0.5 * dt
+			q = Quat.normalize({ x: bq.x + spin.x * h, y: bq.y + spin.y * h, z: bq.z + spin.z * h, w: bq.w + spin.w * h })
+			still = if (Vec3.dot(v, v) < slow and Vec3.dot(bw, bw) < slow) ($still.get(i) ?? 0) + 1 else 0
+			$p_of = $p_of.set(i, p) ?? []
+			$q_of = $q_of.set(i, q) ?? []
+			$still = $still.set(i, still) ?? []
+			if still >= sleep_steps {
+				$v_of = $v_of.set(i, zero) ?? []
+				$w_of = $w_of.set(i, zero) ?? []
+				$flags = $flags.set(i, Bodies.set_bit(f, Bodies.asleep, True)) ?? []
+			} else {
+				$v_of = $v_of.set(i, v) ?? []
+			}
+		} else if k == kind_kinematic {
+			$at = seek(keys, $at, i)
+			match goal_of(rows, keys, $at, i) {
+				Some((goal_p, goal_q)) => {
+					$p_of = $p_of.set(i, goal_p) ?? []
+					$q_of = $q_of.set(i, goal_q) ?? []
 				}
-			$bodies = $bodies.set($i, { ..moved, force: zero, aim: zero, aim_force: 0.0, aiming: False, walk: zero, jump: False, placed: False, goal_p: zero, goal_q: Quat.identity, cut: 1.0, cut_n: zero }) ?? []
+				None => {}
+			}
 		}
-		$i = $i + 1
 	}
-	$bodies
+	(
+		{ p: $p_of, q: $q_of, v: $v_of, w: $w_of, lo, hi, flags: $flags, layer, mask },
+		{ gen, kind, shape, material, inv_m, inv_i, still: $still, ground, fall },
+	)
 }
 
 ## The normal impulse of each touch, from its solver contacts.
@@ -1360,35 +1557,29 @@ sorted = |list| {
 	$list
 }
 
-hash_of : List(CpuWorld.Slot) -> U64
-hash_of = |bodies| {
+hash_of : Bodies.Hot, List(U32), List(U32) -> U64
+hash_of = |hot, gen, alive| {
 	var $h = Hash.start
-	var $i = 0.U64
-	while $i < bodies.len() {
-		b = bodies.get($i) ?? vacant
-		if b.live {
-			$h = Hash.body($h, $i.to_u32_wrap(), b.gen, pose_of(b), velocity_of(b))
-		}
-		$i = $i + 1
+	for s in alive {
+		i = s.to_u64()
+		$h = Hash.body($h, s, gen.get(i) ?? 0, pose_at(hot, i), velocity_at(hot, i))
 	}
 	$h
 }
 
 ## Every body of the view set, sleeping ones too, in slot order.
-write_poses : Wire.Writer, List(CpuWorld.Slot), Phys.Out -> Wire.Writer
-write_poses = |out, bodies, set| {
+write_poses : Wire.Writer, Bodies.Hot, List(U32), Phys.Out -> Wire.Writer
+write_poses = |out, hot, alive, set| {
 	if set.poses == NoPoses {
 		return out
 	}
 	only_report = set.poses == Reporting
 	var $out = out
-	var $i = 0.U64
-	while $i < bodies.len() {
-		b = bodies.get($i) ?? vacant
-		if b.live and (b.report or !only_report) {
-			$out = if (set.velocities) $out.moving($i.to_u32_wrap(), pose_of(b), velocity_of(b)) else $out.pose($i.to_u32_wrap(), pose_of(b))
+	for s in alive {
+		i = s.to_u64()
+		if Bodies.is_on(hot.flags.get(i) ?? 0, Bodies.report) or !only_report {
+			$out = if (set.velocities) $out.moving(s, pose_at(hot, i), velocity_at(hot, i)) else $out.pose(s, pose_at(hot, i))
 		}
-		$i = $i + 1
 	}
 	$out
 }
@@ -1438,21 +1629,17 @@ write_events = |out, old, new, cap| {
 
 ## The answers of the asks of this step, in their order, against the state after the step
 ## (`Now`) or the pose history (`Past(n)`; a step out of it gives `Miss`).
-write_answers : Wire.Writer, List({ id : U32, ask : Phys.Ask }), List(CpuWorld.Slot), List({ step : U64, bodies : List(CpuWorld.Past) }), Mesh.Table -> Wire.Writer
-write_answers = |out, asks, bodies, past, meshes| {
+write_answers : Wire.Writer, List({ id : U32, ask : Phys.Ask }), Bodies.Hot, Bodies.Cold, List(U32), List({ step : U64, bodies : List(CpuWorld.Past) }), Mesh.Table -> Wire.Writer
+write_answers = |out, asks, hot, cold, alive, past, meshes| {
 	var $out = out
 	for a in asks {
 		answer =
 			match a.ask.at {
 				Now => {
 					var $best = Nothing
-					var $i = 0.U64
-					while $i < bodies.len() {
-						b = bodies.get($i) ?? vacant
-						if b.live {
-							$best = nearest($best, a.ask, $i.to_u32_wrap(), b.gen, b.layer, b.shape, pose_of(b), meshes)
-						}
-						$i = $i + 1
+					for s in alive {
+						i = s.to_u64()
+						$best = nearest($best, a.ask, s, cold.gen.get(i) ?? 0, hot.layer.get(i) ?? 0, cold.shape.get(i) ?? Bodies.no_shape, pose_at(hot, i), meshes)
 					}
 					$best
 				}
@@ -1531,8 +1718,8 @@ keep_batch = |kept, n, batch| {
 }
 
 ## The poses of step n, for `Past` asks.
-keep_poses : List({ step : U64, bodies : List(CpuWorld.Past) }), U64, List(CpuWorld.Slot) -> List({ step : U64, bodies : List(CpuWorld.Past) })
-keep_poses = |past, n, bodies| {
+keep_poses : List({ step : U64, bodies : List(CpuWorld.Past) }), U64, Bodies.Hot, Bodies.Cold, List(U32) -> List({ step : U64, bodies : List(CpuWorld.Past) })
+keep_poses = |past, n, hot, cold, alive| {
 	rows = past.len()
 	if rows == 0 {
 		return past
@@ -1541,13 +1728,9 @@ keep_poses = |past, n, bodies| {
 	match past.replace(row, { step: 0, bodies: [] }) {
 		Ok({ list, prev }) => {
 			var $kept = prev.bodies.clear()
-			var $i = 0.U64
-			while $i < bodies.len() {
-				b = bodies.get($i) ?? vacant
-				if b.live {
-					$kept = $kept.append({ slot: $i.to_u32_wrap(), gen: b.gen, layer: b.layer, shape: b.shape, pose: pose_of(b) })
-				}
-				$i = $i + 1
+			for s in alive {
+				i = s.to_u64()
+				$kept = $kept.append({ slot: s, gen: cold.gen.get(i) ?? 0, layer: hot.layer.get(i) ?? 0, shape: cold.shape.get(i) ?? Bodies.no_shape, pose: pose_at(hot, i) })
 			}
 			list.set(row, { step: n, bodies: $kept }) ?? []
 		}
@@ -1599,8 +1782,27 @@ idle = |w, more| {
 stepped : CpuWorld, (List(U8) -> List(U8)) -> CpuWorld
 stepped = |w, records| w.run(records(Wire.put_batch_head([], w.step + 1, 0)), Wire.Writer.new(4096)).0
 
-body_of : CpuWorld, U64 -> CpuWorld.Slot
-body_of = |w, i| w.bodies.get(i) ?? vacant
+## The fields of body i that the tests read.
+body_of : CpuWorld, U64 -> { live : Bool, gen : U32, kind : U32, p : V, q : Q, v : V, w : V, asleep : Bool, ground : Bool, inv_m : F32 }
+body_of = |world, i| {
+	f = world.hot.flags.get(i) ?? 0
+	{
+		live: Bodies.is_on(f, Bodies.live),
+		gen: world.cold.gen.get(i) ?? 0,
+		kind: world.cold.kind.get(i) ?? 0,
+		p: world.hot.p.get(i) ?? zero,
+		q: world.hot.q.get(i) ?? Quat.identity,
+		v: world.hot.v.get(i) ?? zero,
+		w: world.hot.w.get(i) ?? zero,
+		asleep: Bodies.is_on(f, Bodies.asleep),
+		ground: world.cold.ground.get(i) ?? False,
+		inv_m: world.cold.inv_m.get(i) ?? 0.0,
+	}
+}
+
+## Every slot of a world, as `body_of` gives it.
+bodies_of : CpuWorld -> List({ live : Bool, gen : U32, kind : U32, p : V, q : Q, v : V, w : V, asleep : Bool, ground : Bool, inv_m : F32 })
+bodies_of = |world| indices(world.hot.flags.len()).map(|i| body_of(world, i))
 
 about : F32, F32, F32 -> Bool
 about = |a, b, tol| (a - b).abs() <= tol
@@ -1940,7 +2142,7 @@ expect {
 	(b, out) = b0.run(Wire.put_correct(Wire.patch(script(9), 12, 1), 4, snap), Wire.Writer.new(4096))
 	hashes_a = results.drop_first(4).map(|r| (heads_in(r).get(0) ?? (0, 0, 0)).2)
 	heads = heads_in(out.bytes())
-	b0.bodies != a.bodies and b.bodies == a.bodies and heads.map(|(n, e, _)| (n, e)) == [(5, 1), (6, 1), (7, 1), (8, 1), (9, 1)] and heads.map(|(_, _, h)| h) == hashes_a
+	bodies_of(b0) != bodies_of(a) and bodies_of(b) == bodies_of(a) and heads.map(|(n, e, _)| (n, e)) == [(5, 1), (6, 1), (7, 1), (8, 1), (9, 1)] and heads.map(|(_, _, h)| h) == hashes_a
 }
 
 # Beyond the history: the snapshot is restored and only the step of the batch runs.
@@ -1958,7 +2160,7 @@ expect {
 	(b, out) = a.run(Wire.put_correct(script(7), 4, [1, 2, 3]), Wire.Writer.new(4096))
 	(c, out2) = a.run([1, 2, 3], Wire.Writer.new(4096))
 	(d, _) = a.run(script(7), Wire.Writer.new(4096))
-	heads_in(out.bytes()).map(|(n, _, _)| n) == [7] and b.bodies == d.bodies and out2.bytes() == [] and c.step == 6
+	heads_in(out.bytes()).map(|(n, _, _)| n) == [7] and bodies_of(b) == bodies_of(d) and out2.bytes() == [] and c.step == 6
 }
 
 # A snapshot restores to the same bits: the next step gives the same result.
@@ -1976,7 +2178,7 @@ expect {
 	(a, _) = script_run(CpuWorld.new([]), 1, 30, script)
 	world = Snapshot.decode(CpuWorld.snapshot(a)) ?? { step: 0, bodies: [], private: NoPrivate }
 	b = CpuWorld.restore(a, Snapshot.encode({ ..world, private: Private({ backend: "other", version: 1, bytes: [] }) })) ?? a
-	b.touch == [] and b.bodies.map(|x| x.p) == a.bodies.map(|x| x.p) and b.step == 30
+	b.touch == [] and b.hot.p == a.hot.p and b.step == 30
 }
 
 # The same batches give the same bytes.
@@ -1991,13 +2193,13 @@ expect {
 	(a, results) = script_run(CpuWorld.new([]), 1, 3, |n| if (n == 1) Wire.put_setup(script(1), { ..conf, hash_every: 2 }) else script(n))
 	hashes = results.map(|r| Wire.u64_at(r, 16))
 	match hashes {
-		[h1, h2, h3] => h1 == 0 and h3 == 0 and h2 != 0 and h2 != Hash.start and hash_of(a.bodies) != h2
+		[h1, h2, h3] => h1 == 0 and h3 == 0 and h2 != 0 and h2 != Hash.start and hash_of(a.hot, a.cold.gen, a.index.alive) != h2
 		_ => False
 	}
 }
 expect {
 	(a, results) = script_run(CpuWorld.new([]), 1, 3, script)
-	Wire.u64_at(results.get(2) ?? [], 16) == hash_of(a.bodies)
+	Wire.u64_at(results.get(2) ?? [], 16) == hash_of(a.hot, a.cold.gen, a.index.alive)
 }
 
 # The pose set: every body, the reporting ones, or none; with velocities 14 words a pose.
@@ -2067,8 +2269,7 @@ expect {
 expect {
 	w0 = world_of(weightless, [ball(0.5, 0.0, 0.0, 0.0)], 0)
 	m = 1.0 / body_of(w0, 0).inv_m
-	spun = { ..body_of(w0, 0), v: { x: 3.0, y: 0.0, z: 1.0 }, w: { x: 0.0, y: 2.0, z: 5.0 } }
-	w1 = { ..w0, bodies: w0.bodies.set(0, spun) ?? [] }
+	w1 = { ..w0, hot: { ..w0.hot, v: w0.hot.v.set(0, { x: 3.0, y: 0.0, z: 1.0 }) ?? [], w: w0.hot.w.set(0, { x: 0.0, y: 2.0, z: 5.0 }) ?? [] } }
 	place = |b| Wire.put_drive(b, 0, 0, Place({ ..Phys.identity, x: 8.0 }))
 	still = body_of(stepped(w1, place), 0)
 	before = body_of(stepped(w1, |b| place(kick(0, 2.0 * m, 0.0, 0.0)(b))), 0)

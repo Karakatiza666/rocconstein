@@ -67,8 +67,11 @@ Narrow :: [].{
 	## The parts of the pairs that the narrow phase tests (as `sweep` picks them): a part
 	## closes at a weight of `chunk` (a pair weighs 1, 8 with a mesh), at most `most` parts
 	## (then the weight of a part grows). No pair: no part. The parts depend only on the state.
-	parts : List(U64), Bodies.Hot, Bodies.Cold, F32, U64, U64 -> List(List(U8))
-	parts = |pairs, hot, cold, dt, chunk, most| {
+	## The parts are written into the lists of `pool` (the answers of the last fork), then into
+	## those of `spare`, so a step with no more parts than before allocates nothing; the pool
+	## lists past the last part go to `spare`.
+	parts : List(List(U8)), List(List(U8)), List(U64), Bodies.Hot, Bodies.Cold, F32, U64, U64 -> (List(List(U8)), List(List(U8)))
+	parts = |pool, spare, pairs, hot, cold, dt, chunk, most| {
 		var $total = 0.U64
 		var $last = none_found
 		for key in pairs {
@@ -80,11 +83,14 @@ Narrow :: [].{
 			}
 		}
 		if $total == 0 {
-			return []
+			return Narrow.cut(pool, spare, 0)
 		}
 		size = chunk.max(($total + most - 1) // most.max(1)).max(1)
-		var $out = []
-		var $part = start_part(dt)
+		(first, pool1, spare1) = Narrow.take(pool, spare, 0)
+		var $out = pool1
+		var $spare = spare1
+		var $n = 0.U64
+		var $part = start_part(first, dt)
 		var $count = 0.U32
 		var $w = 0.U64
 		$last = none_found
@@ -96,8 +102,12 @@ Narrow :: [].{
 					$count = $count + 1
 					$w = $w + weight(cold.shape, key)
 					if $w >= size {
-						$out = $out.append(Wire.patch($part, 8, $count))
-						$part = start_part(dt)
+						$out = Narrow.give($out, $n, Wire.patch($part, 8, $count))
+						$n = $n + 1
+						(next, out2, spare2) = Narrow.take($out, $spare, $n)
+						$out = out2
+						$spare = spare2
+						$part = start_part(next, dt)
 						$count = 0
 						$w = 0
 					}
@@ -105,27 +115,57 @@ Narrow :: [].{
 			}
 		}
 		if $count > 0 {
-			$out = $out.append(Wire.patch($part, 8, $count))
+			$out = Narrow.give($out, $n, Wire.patch($part, 8, $count))
+			$n = $n + 1
 		}
-		$out
+		Narrow.cut($out, $spare, $n)
 	}
 
+	## The work lists of `run` on a lane: kept from part to part, so a lane that ran parts
+	## before allocates less. `run` clears each of them first, so the answer does not depend
+	## on the parts that the lane ran before.
+	Lane : {
+		p : List(Vec3.Vec3),
+		q : List(Quat.Quat),
+		v : List(Vec3.Vec3),
+		gen : List(U32),
+		kind : List(U32),
+		shape : List(Phys.Shape),
+		flags : List(U8),
+		still : List(U32),
+		slots : List(U32),
+		contacts : List(Narrow.Contact),
+		scratch : List(Collide.Contact),
+		fresh : List(Narrow.Touch),
+	}
+
+	## A lane with no work lists yet.
+	lane : Narrow.Lane
+	lane = { p: [], q: [], v: [], gen: [], kind: [], shape: [], flags: [], still: [], slots: [], contacts: [], scratch: [], fresh: [] }
+
 	## The points of the pairs of a part: `meet` on a table of the bodies of the part (body 2k
-	## and 2k + 1 are the bodies of pair k). A pure function of the bytes and the meshes.
-	run : Mesh.Table, List(U8) -> List(U8)
-	run = |meshes, part| {
+	## and 2k + 1 are the bodies of pair k). A pure function of the bytes and the meshes. The
+	## answer is written into the list of the part, after the part is read into the lane.
+	run : Narrow.Lane, Mesh.Table, List(U8) -> (Narrow.Lane, List(U8))
+	run = |lane0, meshes, part| {
 		dt = Wire.f32_at(part, 4)
 		count = Wire.word_at(part, 8).to_u64()
-		var $p = []
-		var $q = []
-		var $v = []
-		var $gen = []
-		var $kind = []
-		var $shape = []
-		var $flags = []
-		var $still = []
+		{ p: p0, q: q0, v: v0, gen: gen0, kind: kind0, shape: shape0, flags: flags0, still: still0, slots: slots0, contacts: contacts0, scratch, fresh: fresh0 } = lane0
+		var $p = p0.clear()
+		var $q = q0.clear()
+		var $v = v0.clear()
+		var $gen = gen0.clear()
+		var $kind = kind0.clear()
+		var $shape = shape0.clear()
+		var $flags = flags0.clear()
+		var $still = still0.clear()
+		var $slots = slots0.clear()
 		var $k = 0.U64
 		while $k < 2 * count {
+			if $k % 2 == 0 {
+				pair_at = 12 + ($k // 2) * pair_bytes
+				$slots = $slots.append(Wire.word_at(part, pair_at)).append(Wire.word_at(part, pair_at + 4))
+			}
 			at = 12 + ($k // 2) * pair_bytes + 8 + ($k % 2) * body_bytes
 			$kind = $kind.append(Wire.word_at(part, at))
 			$flags = $flags.append(Wire.word_at(part, at + 4).to_u8_wrap())
@@ -138,24 +178,23 @@ Narrow :: [].{
 			$k = $k + 1
 		}
 		seen = { p: $p, q: $q, v: $v, gen: $gen, kind: $kind, shape: $shape }
-		var $m = { flags: $flags, still: $still, contacts: [], scratch: [], fresh: [] }
-		var $out = Wire.put([], count.to_u32_wrap())
+		var $m = { flags: $flags, still: $still, contacts: contacts0.clear(), scratch, fresh: fresh0.clear() }
+		var $out = Wire.put(part.clear(), count.to_u32_wrap())
 		$k = 0
 		while $k < count {
-			at = 12 + $k * pair_bytes
 			first = $m.contacts.len()
 			touches = $m.fresh.len()
 			sa = 2 * $k
 			sb = 2 * $k + 1
-			asleep_a = Bodies.is_on(Wire.word_at(part, at + 12).to_u8_wrap(), Bodies.asleep)
-			asleep_b = Bodies.is_on(Wire.word_at(part, at + 8 + body_bytes + 4).to_u8_wrap(), Bodies.asleep)
+			asleep_a = Bodies.is_on($m.flags.get(sa) ?? 0, Bodies.asleep)
+			asleep_b = Bodies.is_on($m.flags.get(sb) ?? 0, Bodies.asleep)
 			$m = meet($m, seen, sa, sb, meshes, dt)
 			woke_a = asleep_a and !Bodies.is_on($m.flags.get(sa) ?? 0, Bodies.asleep)
 			woke_b = asleep_b and !Bodies.is_on($m.flags.get(sb) ?? 0, Bodies.asleep)
 			wakes = (if (woke_a) 1.U32 else 0).bitwise_or(if (woke_b) 2 else 0)
 			touch = if ($m.fresh.len() > touches) 1 else 0
 			n = $m.contacts.len() - first
-			$out = Wire.put(Wire.put(Wire.put(Wire.put(Wire.put($out, Wire.word_at(part, at)), Wire.word_at(part, at + 4)), wakes), touch), n.to_u32_wrap())
+			$out = Wire.put(Wire.put(Wire.put(Wire.put(Wire.put($out, $slots.get(sa) ?? 0), $slots.get(sb) ?? 0), wakes), touch), n.to_u32_wrap())
 			var $i = first
 			while $i < first + n {
 				c = $m.contacts.get($i) ?? Narrow.no_contact
@@ -165,7 +204,47 @@ Narrow :: [].{
 			}
 			$k = $k + 1
 		}
-		$out
+		{ p, q, v, gen, kind, shape } = seen
+		{ flags, still, contacts, scratch: scratch2, fresh } = $m
+		({ p, q, v, gen, kind, shape, flags, still, slots: $slots, contacts, scratch: scratch2, fresh }, $out)
+	}
+
+	## List `i` of a pool, cleared, and the pool with an empty list in its place; past the end
+	## of the pool, the last list of `spare` (or a new list).
+	take : List(List(U8)), List(List(U8)), U64 -> (List(U8), List(List(U8)), List(List(U8)))
+	take = |pool, spare, i|
+		match pool.replace(i, []) {
+			Ok({ list, prev }) => (prev.clear(), list, spare)
+			Err(_) =>
+				match spare.last() {
+					Ok(b) => (b.clear(), pool, spare.drop_last(1))
+					Err(_) => ([], pool, spare)
+				}
+		}
+
+	## List `i` of a pool as it is, and the pool with an empty list in its place.
+	take_whole : List(List(U8)), U64 -> (List(U8), List(List(U8)))
+	take_whole = |pool, i|
+		match pool.replace(i, []) {
+			Ok({ list, prev }) => (prev, list)
+			Err(_) => ([], pool)
+		}
+
+	## The pool with `b` as list `i` (at the end past it).
+	give : List(List(U8)), U64, List(U8) -> List(List(U8))
+	give = |pool, i, b| if (i < pool.len()) (pool.set(i, b) ?? []) else pool.append(b)
+
+	## The first `n` lists of a pool (in place: a unique pool shrinks); the others go to `spare`.
+	cut : List(List(U8)), List(List(U8)), U64 -> (List(List(U8)), List(List(U8)))
+	cut = |pool, spare, n| {
+		var $pool = pool
+		var $spare = spare
+		while $pool.len() > n {
+			(b, rest) = Narrow.take_whole($pool, $pool.len() - 1)
+			$spare = $spare.append(b)
+			$pool = rest.drop_last(1)
+		}
+		($pool, $spare)
 	}
 
 	## Append the points of the answer of a part (`run`), with the wakes and touches, as
@@ -294,8 +373,8 @@ weight = |shapes, key| {
 	if (is_mesh(key.shr_zf_wrap(32)) or is_mesh(key.bitwise_and(0xFFFFFFFF))) 8 else 1
 }
 
-start_part : F32 -> List(U8)
-start_part = |dt| Wire.put(Wire.put_f32(Wire.put([], Narrow.tag), dt), 0)
+start_part : List(U8), F32 -> List(U8)
+start_part = |b, dt| Wire.put(Wire.put_f32(Wire.put(b, Narrow.tag), dt), 0)
 
 put_pair : List(U8), Bodies.Hot, Bodies.Cold, U64 -> List(U8)
 put_pair = |part, hot, cold, key| {

@@ -43,6 +43,18 @@ expect same_in_worker(Ground)
 expect same_in_worker(Rewind)
 expect Scenes.gaps.all(|s| same_in_worker(s))
 
+# The Worker with each step in parts (the fork path of a host with a pool,
+# docs/design/perf/cpu-physics.md 8.2) gives the bits of the CPU world at every step.
+same_in_parts : Scenes.Scene -> Bool
+same_in_parts = |scene| {
+	here = inline(scene)
+	there = Rig.port_parts(Rig.plan(scene))
+	here.log.len() == Scenes.steps(scene) and Compare.bits(here.log, there.log) and there.holds == 0 and there.lost == []
+}
+
+expect [Fall, Drives, Rest, Shove, Touch, Asks, Slots, Pile, Coast, Steer, Weight, Teleport, Solid, Walker, Bullet, Ground, Rewind].all(|s| same_in_parts(s))
+expect Scenes.gaps.all(|s| same_in_parts(s))
+
 # The GPU world on the same scenes, with no hold, no fault and no lost step.
 ran : Rig.Run, Scenes.Scene -> Bool
 ran = |run, scene| run.log.len() == Scenes.steps(scene) and run.faults == 0 and run.holds == 0 and run.lost == []

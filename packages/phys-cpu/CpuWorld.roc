@@ -61,7 +61,15 @@ CpuWorld :: {
 	## step, `temp` for the queries of characters and asks, `tree` of the static bodies with
 	## the bounds `slo`, `shi` (by position in `statics`), and the work lists of a query.
 	## `alo`, `ahi`: the bounds of the poses at the end of a step, for asks.
-	Space : { grid : Broad.Grid, temp : Broad.Grid, tree : Broad.Tree, near : CpuWorld.Near, slo : List(Vec3.Vec3), shi : List(Vec3.Vec3), alo : List(Vec3.Vec3), ahi : List(Vec3.Vec3), cache : List(CpuWorld.Cached), spare : List(CpuWorld.Cached), isl : Islands.Work }
+	Space : { grid : Broad.Grid, temp : Broad.Grid, tree : Broad.Tree, near : CpuWorld.Near, slo : List(Vec3.Vec3), shi : List(Vec3.Vec3), alo : List(Vec3.Vec3), ahi : List(Vec3.Vec3), cache : List(CpuWorld.Cached), spare : List(CpuWorld.Cached), isl : Islands.Work, pools : CpuWorld.Pools }
+
+	## The lists of the parts of a step with forks, kept from step to step: the answers of the
+	## last narrow fork and of the last solve fork (the next parts are written into them), the
+	## lists of parts that a later fork did not need, and the work lists of the cut of the solve.
+	Pools : { narrow : List(List(U8)), solve : List(List(U8)), spare : List(List(U8)), work : Solve.Work }
+
+	## The work lists of a lane that runs parts (`run_part`), and the meshes that it reads.
+	Lane : { meshes : Mesh.Table, narrow : Narrow.Lane, solve : Solve.Lane }
 
 	## A solver point of the step before, for the warm start: the pair key `a << 32 | b`, the
 	## gens of a and b, the point id, the normal impulse and the tangent impulse (world space).
@@ -161,6 +169,7 @@ CpuWorld :: {
 				cache: [],
 				spare: [],
 				isl: Islands.empty,
+				pools: no_pools,
 			},
 		],
 	}
@@ -229,16 +238,18 @@ CpuWorld :: {
 	## The fork bounds of a step (docs/design/perf/cpu-physics.md 8.2, 8.3): the narrow phase
 	## forks from `pairs` pair keys, the solve from `points` points and 2 parts; a narrow part
 	## closes at a weight of `narrow_chunk`, a solve part at `solve_chunk` points; at most `most`
-	## parts.
-	Forks : { pairs : U64, points : U64, narrow_chunk : U64, solve_chunk : U64, most : U64 }
+	## parts. `shuffle`: 0 for tests and hosts; else the serial runner (`once`) runs the parts of
+	## a fork in an order from this seed, each on a new lane or on the lane of the part before
+	## (as a pool can), and gives the answers to `join_step` in part order.
+	Forks : { pairs : U64, points : U64, narrow_chunk : U64, solve_chunk : U64, most : U64, shuffle : U64 }
 
 	## No fork: the step runs in place.
 	serial : CpuWorld.Forks
-	serial = { pairs: 0xFFFFFFFFFFFFFFFF, points: 0xFFFFFFFFFFFFFFFF, narrow_chunk: 256, solve_chunk: 512, most: 64 }
+	serial = { pairs: 0xFFFFFFFFFFFFFFFF, points: 0xFFFFFFFFFFFFFFFF, narrow_chunk: 256, solve_chunk: 512, most: 64, shuffle: 0 }
 
 	## The first bounds of a step with a pool (to set from a measure, design 8.3 and section 11).
 	pooled : CpuWorld.Forks
-	pooled = { pairs: 512, points: 1024, narrow_chunk: 256, solve_chunk: 512, most: 64 }
+	pooled = { pairs: 512, points: 1024, narrow_chunk: 256, solve_chunk: 512, most: 64, shuffle: 0 }
 
 	## What a step between `split_step` and `join_step` needs besides the world: the step, the
 	## snapshot ticket of its batch, its fork bounds and its stage (1: after `split_step`, 2:
@@ -252,30 +263,125 @@ CpuWorld :: {
 	## times), each part run here by `run_part`. With `serial` there is no part, so no bytes.
 	once : CpuWorld, List(U8), U64, U32, Bool, Wire.Writer, CpuWorld.Forks -> (CpuWorld, Wire.Writer)
 	once = |world, batch, n, epoch, replay, out, forks| {
-		meshes = world.meshes
+		lane0 = CpuWorld.lane(world.meshes)
 		(w1, k1, p1) = CpuWorld.split_step(world, batch, n, epoch, replay, forks)
-		(w2, k2, p2, o2) = CpuWorld.join_step(w1, k1, run_parts(meshes, p1), out)
+		(lane1, a1) = CpuWorld.run_parts(lane0, p1, forks.shuffle)
+		(w2, k2, p2, o2) = CpuWorld.join_step(w1, k1, a1, out)
 		if k2.stage == 3 {
 			(w2, o2)
 		} else {
-			(w3, _, _, o3) = CpuWorld.join_step(w2, k2, run_parts(meshes, p2), o2)
+			(_, a2) = CpuWorld.run_parts(lane1, p2, forks.shuffle.plus_wrap(1))
+			(w3, _, _, o3) = CpuWorld.join_step(w2, k2, a2, o2)
 			(w3, o3)
 		}
 	}
 
+	## A lane with no work lists yet, for a world with these meshes.
+	lane : Mesh.Table -> CpuWorld.Lane
+	lane = |meshes| { meshes, narrow: Narrow.lane, solve: Solve.lane }
+
 	## The answer of a part of a step (the first word names its kind): a pure function of the
-	## bytes and the meshes of the world.
-	run_part : Mesh.Table, List(U8) -> List(U8)
-	run_part = |meshes, part| {
+	## bytes and the meshes of the lane, whatever parts the lane ran before. The answer is
+	## written into the list of the part.
+	run_part : CpuWorld.Lane, List(U8) -> (CpuWorld.Lane, List(U8))
+	run_part = |lane0, part| {
+		{ meshes, narrow, solve } = lane0
 		k = Wire.word_at(part, 0)
 		if k == Narrow.tag {
-			Narrow.run(meshes, part)
+			(narrow2, answer) = Narrow.run(narrow, meshes, part)
+			({ meshes, narrow: narrow2, solve }, answer)
 		} else if k == Solve.tag {
-			Solve.run(part)
+			(solve2, answer) = Solve.run(solve, part)
+			({ meshes, narrow, solve: solve2 }, answer)
 		} else {
-			[]
+			({ meshes, narrow, solve }, part.clear())
 		}
 	}
+
+	## The serial runner: the answers of the parts on one lane, in part order, in the list of
+	## the parts. `shuffle` 0: in part order; else in an order from this seed, each part on a
+	## new lane or on the lane of the part before (a pool runs them so).
+	run_parts : CpuWorld.Lane, List(List(U8)), U64 -> (CpuWorld.Lane, List(List(U8)))
+	run_parts = |lane0, parts, shuffle| {
+		n = parts.len()
+		var $lane = lane0
+		var $parts = parts
+		if shuffle == 0 {
+			var $i = 0.U64
+			while $i < n {
+				(part, rest) = Narrow.take_whole($parts, $i)
+				(l2, answer) = CpuWorld.run_part($lane, part)
+				$lane = l2
+				$parts = Narrow.give(rest, $i, answer)
+				$i = $i + 1
+			}
+			return ($lane, $parts)
+		}
+		# Fisher-Yates with a 64-bit LCG (its bits do not matter, only that they are fixed).
+		var $rng = shuffle
+		var $order = []
+		while $order.len() < n {
+			$order = $order.append($order.len())
+		}
+		var $k = n
+		while $k > 1 {
+			$rng = next_rng($rng)
+			j = $rng.shr_zf_wrap(33) % $k
+			$k = $k - 1
+			a = $order.get($k) ?? 0
+			b = $order.get(j) ?? 0
+			$order = ($order.set($k, b) ?? []).set(j, a) ?? []
+		}
+		# Part `i` ends as the `$e`-th; its answer goes to place `i`.
+		var $e = 0.U64
+		while $e < n {
+			i = $order.get($e) ?? 0
+			$rng = next_rng($rng)
+			if $rng.shr_zf_wrap(63) == 1 {
+				$lane = CpuWorld.lane($lane.meshes)
+			}
+			(part, rest) = Narrow.take_whole($parts, i)
+			(l2, answer) = CpuWorld.run_part($lane, part)
+			$lane = l2
+			$parts = Narrow.give(rest, i, answer)
+			$e = $e + 1
+		}
+		($lane, $parts)
+	}
+
+	## The first part of a batch for a host with a pool (a Worker service): the steps that a
+	## `Correct` record runs again (in place: their parts would give the same bits), then
+	## `split_step` of this step, and `join_step` at once while there is no part. `ended` the
+	## pending step when the batch is done (a broken batch writes nothing); else the host runs
+	## the parts (`run_part`, on any lanes, in any order) and gives the answers in part order
+	## to `resume`.
+	begin : CpuWorld, List(U8), Wire.Writer, CpuWorld.Forks -> (CpuWorld, CpuWorld.Pending, List(List(U8)), Wire.Writer)
+	begin = |world, batch, out, forks|
+		match Wire.batch_head(batch) {
+			Err(_) => (world, { n: 0, epoch: 0, replay: False, ticket: 0, forks, stage: 3 }, [], out)
+			Ok(head) => {
+				(w1, o1) =
+					match correction(batch) {
+						Ok(c) => CpuWorld.again(world, batch.sublist({ start: c.at, len: c.len }), c.step, head.step, head.epoch, out, CpuWorld.serial)
+						Err(_) => (world, out)
+					}
+				(w2, k2, p2) = CpuWorld.split_step(w1, batch, head.step, head.epoch, False, forks)
+				if p2.is_empty() {
+					CpuWorld.join_step(w2, k2, p2, o1)
+				} else {
+					(w2, k2, p2, o1)
+				}
+			}
+		}
+
+	## The rest of a batch from the answers of the parts of `begin` or of the last `resume`, in
+	## part order: `join_step`. Then the batch has ended, or there are new parts.
+	resume : CpuWorld, CpuWorld.Pending, List(List(U8)), Wire.Writer -> (CpuWorld, CpuWorld.Pending, List(List(U8)), Wire.Writer)
+	resume = |world, pending, answers, out| CpuWorld.join_step(world, pending, answers, out)
+
+	## The batch of this pending step has ended: its results are in the writer.
+	ended : CpuWorld.Pending -> Bool
+	ended = |pending| pending.stage == 3
 
 	## The first part of a step: the records, characters, velocities and the broad phase; then
 	## the parts of the narrow phase (none below `forks.pairs` pair keys).
@@ -447,8 +553,8 @@ CpuWorld :: {
 		# the live slots now. The grid holds bounds of another state.
 		index = { ..reindex({ ..index0, dirty: True }, $hot.flags, $cold.kind), dirty: True }
 		(space0, spaces1) = take_space(spaces0)
-		{ grid, temp, tree, near, slo, shi, alo, ahi, cache: _, spare, isl } = space0
-		space = spaces1.set(0, { grid: { ..grid, ok: False }, temp, tree, near, slo, shi, alo, ahi, cache: $cache, spare, isl }) ?? []
+		{ grid, temp, tree, near, slo, shi, alo, ahi, cache: _, spare, isl, pools } = space0
+		space = spaces1.set(0, { grid: { ..grid, ok: False }, temp, tree, near, slo, shi, alo, ahi, cache: $cache, spare, isl, pools }) ?? []
 		Ok({ setup, meshes, step: s.step, hot: $hot, cold: $cold, index, drives, pairs, solv, contacts, scratch, touch: $touch, fresh, asks, kept, past, space })
 	}
 }
@@ -510,7 +616,7 @@ split_world = |world, batch, n, replay, forks| {
 	{ setup: setup0, meshes, step: _, hot: hot0, cold: cold0, index: index0, drives: drives0, pairs: pairs0, solv: solv0, contacts: contacts0, scratch: scratch0, touch, fresh: fresh0, asks: asks0, kept: kept0, past: past0, space: spaces0 } = world
 	(space0, spaces1) = take_space(spaces0)
 	{ rows: rows0, keys: keys0, radix: radix0, counts: counts0, cuts, kicks: kicks0 } = drives0
-	{ grid: grid0, temp: temp0, tree: tree0, near: near0, slo: slo0, shi: shi0, alo, ahi, cache, spare, isl } = space0
+	{ grid: grid0, temp: temp0, tree: tree0, near: near0, slo: slo0, shi: shi0, alo, ahi, cache, spare, isl, pools: pools0 } = space0
 	# The work lists get room from the capacity of the world (from step 2 on, after the Setup
 	# record), so that a later step with more bodies, pairs or drives grows none.
 	cap0 = hot0.flags.len()
@@ -544,12 +650,20 @@ split_world = |world, batch, n, replay, forks| {
 	grid2 = Broad.build(grid0, index.moving, hot3.lo, hot3.hi, Collide.margin)
 	(pairs1, near3) = pair_keys(pairs0, near2, grid2, tree, index.moving, hot3)
 	kept = keep_batch(kept1, n, batch)
-	parts = if (pairs1.len() < forks.pairs) [] else Narrow.parts(pairs1, hot3, cold2, dt, forks.narrow_chunk, forks.most)
+	{ narrow: npool, solve: spool, spare: spare0, work } = pools0
+	(parts, npool2, spare1) =
+		if pairs1.len() < forks.pairs {
+			([], npool, spare0)
+		} else {
+			(ps, sp) = Narrow.parts(npool, spare0, pairs1, hot3, cold2, dt, forks.narrow_chunk, forks.most)
+			(ps, [], sp)
+		}
+	pools = { narrow: npool2, solve: spool, spare: spare1, work }
 	room = points_room * hot3.flags.len()
 	contacts = with_room(contacts0.clear(), room)
 	fresh = with_room(fresh0.clear(), room)
 	drives = { rows, keys, radix, counts, cuts, kicks }
-	space = { grid: grid2, temp: temp1, tree, near: near3, slo, shi, alo, ahi, cache, spare, isl }
+	space = { grid: grid2, temp: temp1, tree, near: near3, slo, shi, alo, ahi, cache, spare, isl, pools }
 	({ setup, meshes, step: n, hot: hot3, cold: cold2, index, drives, pairs: pairs1, solv, contacts, scratch, touch, fresh, asks, kept, past, space: spaces1.set(0, space) ?? [] }, parts, ticket)
 }
 
@@ -559,7 +673,8 @@ narrow_world : CpuWorld, List(List(U8)), CpuWorld.Forks -> (CpuWorld, List(List(
 narrow_world = |world, answers, forks| {
 	{ setup, meshes, step, hot: hot3, cold: cold2, index, drives, pairs: pairs1, solv: solv1, contacts: contacts0, scratch: scratch0, touch, fresh: fresh0, asks, kept, past, space: spaces0 } = world
 	(space0, spaces1) = take_space(spaces0)
-	{ grid, temp, tree, near, slo, shi, alo, ahi, cache, spare, isl: isl0 } = space0
+	{ grid, temp, tree, near, slo, shi, alo, ahi, cache, spare, isl: isl0, pools: pools0 } = space0
+	{ narrow: npool0, solve: spool0, spare: spare0, work: work0 } = pools0
 	dt = setup.step_ns.to_f32() / 1000000000.0
 	lock = setup.dims == D2
 	(hot4, cold3, swept) = narrow_of(hot3, cold2, pairs1, contacts0, scratch0, fresh0, meshes, dt, answers)
@@ -568,17 +683,25 @@ narrow_world = |world, answers, forks| {
 	warmed = warm(contacts1, cache, cold3.gen)
 	isl = islands_of(isl0, warmed, hot4.flags, cold3.kind)
 	solv2 = build_solv(solv1, hot4, cold3, index.alive)
-	parts0 = if (warmed.len() < forks.points) [] else Solve.parts(solv2, warmed, isl.order, isl.roots, lock, forks.solve_chunk, forks.most)
-	parts = if (parts0.len() < 2) [] else parts0
+	# The answers of the narrow parts hold the next narrow parts.
+	npool = if (answers.is_empty()) npool0 else answers
+	(parts0, work, spool1, extra) =
+		if warmed.len() < forks.points {
+			([], work0, spool0, spare0)
+		} else {
+			(ps, sp, w2) = Solve.parts(spool0, spare0, work0, solv2, warmed, isl.order, isl.roots, lock, forks.solve_chunk, forks.most)
+			(ps, w2, [], sp)
+		}
+	(parts, spool) = if (parts0.len() < 2) ([], if (parts0.is_empty()) spool1 else parts0) else (parts0, spool1)
 	(solv3, contacts2) = if (parts.is_empty()) Solve.solve(solv2, warmed, isl.order, lock) else (solv2, warmed)
-	space = { grid, temp, tree, near, slo, shi, alo, ahi, cache, spare, isl }
+	space = { grid, temp, tree, near, slo, shi, alo, ahi, cache, spare, isl, pools: { narrow: npool, solve: spool, spare: extra, work } }
 	({ setup, meshes, step, hot: hot4, cold: cold3, index, drives, pairs, solv: solv3, contacts: contacts2, scratch, touch, fresh, asks, kept, past, space: spaces1.set(0, space) ?? [] }, parts)
 }
 
 ## The velocities and impulses from the answers of the solve parts, in part order.
 solve_world : CpuWorld, List(List(U8)) -> CpuWorld
 solve_world = |world, answers| {
-	{ setup, meshes, step, hot, cold, index, drives, pairs, solv: solv0, contacts: contacts0, scratch, touch, fresh, asks, kept, past, space } = world
+	{ setup, meshes, step, hot, cold, index, drives, pairs, solv: solv0, contacts: contacts0, scratch, touch, fresh, asks, kept, past, space: spaces0 } = world
 	var $solv = solv0
 	var $contacts = contacts0
 	for a in answers {
@@ -586,17 +709,12 @@ solve_world = |world, answers| {
 		$solv = s1
 		$contacts = c1
 	}
-	{ setup, meshes, step, hot, cold, index, drives, pairs, solv: $solv, contacts: $contacts, scratch, touch, fresh, asks, kept, past, space }
+	# The answers of the solve parts hold the next solve parts.
+	(space0, spaces1) = take_space(spaces0)
+	{ grid, temp, tree, near, slo, shi, alo, ahi, cache, spare, isl, pools: { narrow, solve: _, spare: lists, work } } = space0
+	space = { grid, temp, tree, near, slo, shi, alo, ahi, cache, spare, isl, pools: { narrow, solve: answers, spare: lists, work } }
+	{ setup, meshes, step, hot, cold, index, drives, pairs, solv: $solv, contacts: $contacts, scratch, touch, fresh, asks, kept, past, space: spaces1.set(0, space) ?? [] }
 }
-
-## The answers of the parts, in part order (the serial runner). No part: no list.
-run_parts : Mesh.Table, List(List(U8)) -> List(List(U8))
-run_parts = |meshes, parts|
-	if parts.is_empty() {
-		parts
-	} else {
-		parts.map(|part| CpuWorld.run_part(meshes, part))
-	}
 
 ## The narrow phase: in place with no answer, else the answers merged in part order.
 narrow_of : Bodies.Hot, Bodies.Cold, List(U64), List(CpuWorld.Contact), List(Collide.Contact), List(CpuWorld.Touch), Mesh.Table, F32, List(List(U8)) -> (Bodies.Hot, Bodies.Cold, (List(U64), List(CpuWorld.Contact), List(Collide.Contact), List(CpuWorld.Touch)))
@@ -621,7 +739,7 @@ finish = |world, out, n, epoch, replay, ticket| {
 	{ setup, meshes, step: _, hot: hot4, cold: cold3, index, drives: drives0, pairs, solv, contacts, scratch, touch, fresh: fresh2, asks, kept, past: past1, space: spaces0 } = world
 	(space0, spaces1) = take_space(spaces0)
 	{ rows, keys, radix, counts, cuts: cuts0, kicks } = drives0
-	{ grid, temp: temp1, tree, near: near2, slo, shi, alo: alo0, ahi: ahi0, cache: cache0, spare: spare0, isl: isl1 } = space0
+	{ grid, temp: temp1, tree, near: near2, slo, shi, alo: alo0, ahi: ahi0, cache: cache0, spare: spare0, isl: isl1, pools } = space0
 	dt = setup.step_ns.to_f32() / 1000000000.0
 	alive = index.alive
 	(cache1, spare1) = keep_cache(cache0, spare0, contacts, hot4.flags, cold3)
@@ -637,7 +755,7 @@ finish = |world, out, n, epoch, replay, ticket| {
 	{ out: o3, temp: temp2, near: near4, alo, ahi } = answered
 	past2 = keep_poses(past1, n, hot6, cold4, alive)
 	drives = { rows, keys, radix, counts, cuts, kicks }
-	space = { grid, temp: temp2, tree, near: near4, slo, shi, alo, ahi, cache: cache1, spare: spare1, isl: isl2 }
+	space = { grid, temp: temp2, tree, near: near4, slo, shi, alo, ahi, cache: cache1, spare: spare1, isl: isl2, pools }
 	world2 = { setup, meshes, step: n, hot: hot6, cold: cold4, index, drives, pairs, solv, contacts, scratch, touch: fresh3, fresh: touch, asks, kept, past: past2, space: spaces1.set(0, space) ?? [] }
 	if ticket != 0 and !replay {
 		snap = CpuWorld.snapshot(world2)
@@ -691,9 +809,15 @@ reindex = |index, flags, kind| {
 ## The space of a world, out of its list of one, which keeps the world record small. A world
 ## record over a size makes the compiler copy the batch of the `Sim` that holds it (perf-010
 ## W12 S2: nightly-2026-12-16, seen in the copy check).
+next_rng : U64 -> U64
+next_rng = |x| x.times_wrap(6364136223846793005).plus_wrap(1442695040888963407)
+
+no_pools : CpuWorld.Pools
+no_pools = { narrow: [], solve: [], spare: [], work: Solve.work }
+
 take_space : List(CpuWorld.Space) -> (CpuWorld.Space, List(CpuWorld.Space))
 take_space = |spaces| {
-	none = { grid: Broad.empty_grid, temp: Broad.empty_grid, tree: Broad.empty_tree, near: { found: [], radix: [], counts: [], stack: [] }, slo: [], shi: [], alo: [], ahi: [], cache: [], spare: [], isl: Islands.empty }
+	none = { grid: Broad.empty_grid, temp: Broad.empty_grid, tree: Broad.empty_tree, near: { found: [], radix: [], counts: [], stack: [] }, slo: [], shi: [], alo: [], ahi: [], cache: [], spare: [], isl: Islands.empty, pools: no_pools }
 	match spaces.replace(0, none) {
 		Ok({ list, prev }) => (prev, list)
 		Err(_) => (none, [none])
@@ -3034,7 +3158,11 @@ expect {
 
 ## Bounds that fork each step into small parts.
 split_all : CpuWorld.Forks
-split_all = { pairs: 0, points: 0, narrow_chunk: 3, solve_chunk: 2, most: 64 }
+split_all = { pairs: 0, points: 0, narrow_chunk: 3, solve_chunk: 2, most: 64, shuffle: 0 }
+
+## Bounds that fork each step into at most `most` parts.
+split_in : U64 -> CpuWorld.Forks
+split_in = |most| { pairs: 0, points: 0, narrow_chunk: 1, solve_chunk: 1, most, shuffle: 0 }
 
 ## Two piles of mixed shapes on the mesh floor (two islands and more), a character that walks
 ## into one of them, and kicks now and then.
@@ -3097,7 +3225,101 @@ expect {
 expect {
 	(w, _) = fork_run(CpuWorld.serial, 40)
 	(w1, k1, parts) = CpuWorld.split_step(w, fork_batch(41), 41, 0, False, split_all)
-	(w2, k2, solve_parts, o2) = CpuWorld.join_step(w1, k1, parts.map(|p| CpuWorld.run_part(w.meshes, p)), Wire.Writer.new(4096))
-	(_, k3, rest, o3) = CpuWorld.join_step(w2, k2, solve_parts.map(|p| CpuWorld.run_part(w.meshes, p)), o2)
-	parts.len() >= 2 and k2.stage == 2 and solve_parts.len() >= 2 and solve_parts.all(|p| Wire.word_at(p, 0) == Solve.tag) and k3.stage == 3 and rest.is_empty() and o3.bytes().len() > 0
+	n_parts = parts.len()
+	(lane1, answers) = CpuWorld.run_parts(CpuWorld.lane(w.meshes), parts, 0)
+	(w2, k2, solve_parts, o2) = CpuWorld.join_step(w1, k1, answers, Wire.Writer.new(4096))
+	solve_tags = solve_parts.all(|p| Wire.word_at(p, 0) == Solve.tag)
+	n_solve = solve_parts.len()
+	(_, answers2) = CpuWorld.run_parts(lane1, solve_parts, 0)
+	(_, k3, rest, o3) = CpuWorld.join_step(w2, k2, answers2, o2)
+	n_parts >= 2 and k2.stage == 2 and n_solve >= 2 and solve_tags and k3.stage == 3 and rest.is_empty() and o3.bytes().len() > 0
+}
+
+# Chunk invariance (design 10.3): forced part counts 1, 2, 3, 7 and 64 give the bits of the
+# step in place.
+expect {
+	(a, ra) = fork_run(CpuWorld.serial, 60)
+	[1, 2, 3, 7, 64].all(
+		|most| {
+			(b, rb) = fork_run(split_in(most), 60)
+			ra == rb and bodies_of(a) == bodies_of(b)
+		},
+	)
+}
+
+# The order of the end of jobs (design 10.3): the parts run in a shuffled order, each on a new
+# lane or on a lane that ran other parts, and the answers go to `join_step` in part order.
+expect {
+	(a, ra) = fork_run(CpuWorld.serial, 60)
+	[1, 7, 12345].all(
+		|seed| {
+			(b, rb) = fork_run({ ..split_all, shuffle: seed }, 60)
+			ra == rb and bodies_of(a) == bodies_of(b)
+		},
+	)
+}
+
+# A lane that ran other parts gives the answer of a new lane (a lane holds only work lists).
+expect {
+	(w, _) = fork_run(CpuWorld.serial, 30)
+	(_, _, parts) = CpuWorld.split_step(w, fork_batch(31), 31, 0, False, split_all)
+	# One lane runs every part after the others; each answer against that of a new lane.
+	(_, used) = CpuWorld.run_parts(CpuWorld.lane(w.meshes), parts, 0)
+	fresh = parts.map(|p| CpuWorld.run_part(CpuWorld.lane(w.meshes), p).1)
+	parts.len() >= 2 and fresh == used
+}
+
+# `begin` and `resume` with the answers of the parts give the bits of `run`, also for a batch
+# with a `Correct` record; a broken batch ends at once with no result.
+fork_drive : CpuWorld, List(U8), CpuWorld.Forks -> (CpuWorld, List(U8), U64)
+fork_drive = |world, batch, forks| {
+	lane0 = CpuWorld.lane(world.meshes)
+	(w1, k1, p1, o1) = CpuWorld.begin(world, batch, Wire.Writer.new(4096), forks)
+	var $w = w1
+	var $k = k1
+	var $p = p1
+	var $o = o1
+	var $lane = lane0
+	var $forks = 0.U64
+	while !CpuWorld.ended($k) {
+		(l2, answers) = CpuWorld.run_parts($lane, $p, 0)
+		(w2, k2, p2, o2) = CpuWorld.resume($w, $k, answers, $o)
+		$lane = l2
+		$w = w2
+		$k = k2
+		$p = p2
+		$o = o2
+		$forks = $forks + 1
+	}
+	($w, $o.bytes(), $forks)
+}
+
+expect {
+	(w, _) = fork_run(CpuWorld.serial, 30)
+	(a, ra) = w.run_with(fork_batch(31), Wire.Writer.new(4096), CpuWorld.serial)
+	(b, rb, forks) = fork_drive(w, fork_batch(31), split_all)
+	(_, rc, none) = fork_drive(w, fork_batch(31), CpuWorld.pooled)
+	(_, rd, broken) = fork_drive(w, [9, 9, 9], split_all)
+	ra.bytes() == rb and bodies_of(a) == bodies_of(b) and forks == 2 and rc == rb and none == 0 and rd.is_empty() and broken == 0
+}
+
+# A correction: restore step 20, run steps 21 to 29 again (in place), then step 30 in parts.
+expect {
+	conf_h = { ..conf, capacity: 64, history: 16 }
+	(w0, _) = CpuWorld.new([mesh_floor]).run(opening(conf_h, fork_scene), Wire.Writer.new(4096))
+	var $w = w0
+	var $snap = []
+	var $n = 2.U64
+	while $n < 30 {
+		(w2, _) = $w.run(fork_batch($n), Wire.Writer.new(4096))
+		$w = w2
+		if $n == 20 {
+			$snap = CpuWorld.snapshot($w)
+		}
+		$n = $n + 1
+	}
+	batch = Wire.put_correct(fork_batch(30), 20, $snap)
+	(a, ra) = $w.run(batch, Wire.Writer.new(4096))
+	(b, rb, forks) = fork_drive($w, batch, split_all)
+	!$snap.is_empty() and ra.bytes() == rb and bodies_of(a) == bodies_of(b) and forks == 2
 }

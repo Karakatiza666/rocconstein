@@ -73,6 +73,28 @@ Rig :: [].{
 		)
 	}
 
+	## `port` with each step in parts on the fake host (`Service.here`, the path of a host with a
+	## pool): bounds that fork every step into parts of one pair or one point, run in a shuffled
+	## order on new or used lanes, with the answers in part order.
+	port_parts : Rig.Plan -> Rig.Run
+	port_parts = |p| {
+		sim = Sim.start(p.config, Port.new(port_id)) ?? crash "refused"
+		state0 = Service.start(Service.start_bytes(Scenes.meshes(p.scene))) ?? crash "no start"
+		state = state0.with_forks({ pairs: 0, points: 0, narrow_chunk: 1, solve_chunk: 1, most: 64, shuffle: 3 })
+		drive(
+			p,
+			sim,
+			state,
+			|s, m| s.take(m),
+			|s, world, _| {
+				(s2, pen) = s.seal(Posts.new({}))
+				(world2, mail) = serve(world, pen.list)
+				(s2, world2, mail, 0)
+			},
+			|m| Mail.lose(m),
+		)
+	}
+
 	## The GPU world on the CPU executor.
 	gpu : Rig.Plan -> Rig.Run
 	gpu = |p| Rig.gpu_with(p, Rig.options_of(p.config))
@@ -247,8 +269,18 @@ serve : Service, List({ port : U32, stamp : U64, bytes : List(U8) }) -> (Service
 serve = |state, posts| {
 	var $state = state
 	var $mail = []
+	# A service with the bounds of `port_parts` runs each step in parts.
+	parts = state.forks().pairs == 0
+	var $lane = Service.lane(if (parts) state.consts() else [])
 	for p in posts {
-		(next, answer) = $state.step(p.bytes)
+		(next, lane, answer) =
+			if parts {
+				Service.here($state, $lane, p.bytes)
+			} else {
+				(n, a) = $state.step(p.bytes)
+				(n, $lane, a)
+			}
+		$lane = lane
 		$state = next
 		$mail = $mail.append(Mail.posted(p.port, p.stamp, answer))
 	}

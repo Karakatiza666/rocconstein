@@ -8,6 +8,16 @@ Keys :: [].{
 	room : List(a), U64 -> List(a)
 	room = |list, n| if (list.capacity() >= n) list else list.reserve(n - list.len())
 
+	## `n` items `x`, in the list (no allocation when it has room for them).
+	fill : List(a), a, U64 -> List(a)
+	fill = |list, x, n| {
+		var $l = Keys.room(list.clear(), n)
+		while $l.len() < n {
+			$l = $l.append(x)
+		}
+		$l
+	}
+
 	## (`keys` sorted ascending, the scratch list, the count list). The two lists change
 	## places in the passes, so the scratch list gets the room of `keys`.
 	sort : List(U64), List(U64), List(U64) -> (List(U64), List(U64), List(U64))

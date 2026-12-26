@@ -12,6 +12,7 @@ import math.Quat
 import math.Vec3
 import phys.Wire
 import Bodies
+import Keys
 import Narrow
 
 Solve :: [].{
@@ -55,25 +56,34 @@ Solve :: [].{
 	## The parts of the islands: `order` (the points by island) cut at island ends, a part
 	## closes at `chunk` points or more, at most `most` parts (then a part takes more points).
 	## `roots`: the root slot of the island of each point. A part has the solver bodies of its
-	## points (one without mass is read only) and the points in island order.
-	parts : List(Solve.Solv), List(Narrow.Contact), List(U32), List(U32), Bool, U64, U64 -> List(List(U8))
-	parts = |solv, contacts, order, roots, lock, chunk, most| {
+	## points (one without mass is read only) and the points in island order. The parts are
+	## written into the lists of `pool` (as `Narrow.parts`); `work` holds the work lists of the
+	## cut (local index by slot, the slots and points of a part), kept for the next step.
+	parts : List(List(U8)), List(List(U8)), Solve.Work, List(Solve.Solv), List(Narrow.Contact), List(U32), List(U32), Bool, U64, U64 -> (List(List(U8)), List(List(U8)), Solve.Work)
+	parts = |pool, spare, work0, solv, contacts, order, roots, lock, chunk, most| {
 		total = order.len()
 		if total == 0 {
-			return []
+			(p0, s0) = Narrow.cut(pool, spare, 0)
+			return (p0, s0, work0)
 		}
 		size = chunk.max((total + most - 1) // most.max(1)).max(1)
-		var $local = List.repeat(no_local, solv.len())
-		var $slots = []
-		var $points = []
-		var $out = []
+		(local0, slots0, points0) = work0
+		var $local = Keys.fill(local0, no_local, solv.len())
+		var $slots = slots0.clear()
+		var $points = points0.clear()
+		var $out = pool
+		var $spare = spare
+		var $n = 0.U64
 		var $j = 0.U64
 		while $j < total {
 			k = order.get($j) ?? 0
 			root = roots.get(k.to_u64()) ?? 0
 			before = if ($j == 0) root else roots.get((order.get($j - 1) ?? 0).to_u64()) ?? 0
 			if root != before and $points.len() >= size {
-				$out = $out.append(encode(solv, contacts, $local, $slots, $points, lock))
+				(buf, out1, spare1) = Narrow.take($out, $spare, $n)
+				$spare = spare1
+				$out = Narrow.give(out1, $n, encode(buf, solv, contacts, $local, $slots, $points, lock))
+				$n = $n + 1
 				for s in $slots {
 					$local = $local.set(s.to_u64(), no_local) ?? []
 				}
@@ -88,19 +98,39 @@ Solve :: [].{
 			$points = $points.append(k)
 			$j = $j + 1
 		}
-		$out.append(encode(solv, contacts, $local, $slots, $points, lock))
+		(buf, out2, spare2) = Narrow.take($out, $spare, $n)
+		last = encode(buf, solv, contacts, $local, $slots, $points, lock)
+		(p3, s3) = Narrow.cut(Narrow.give(out2, $n, last), spare2, $n + 1)
+		(p3, s3, ($local, $slots, $points))
 	}
 
-	## Solve the islands of a part.
-	run : List(U8) -> List(U8)
-	run = |part| {
+	## The work lists of `parts`: a local index by slot, the slots and the points of a part.
+	Work : (List(U32), List(U32), List(U32))
+
+	## No work lists yet.
+	work : Solve.Work
+	work = ([], [], [])
+
+	## The work lists of `run` on a lane (as `Narrow.Lane`).
+	Lane : { solv : List(Solve.Solv), contacts : List(Narrow.Contact), order : List(U32), slots : List(U32) }
+
+	lane : Solve.Lane
+	lane = { solv: [], contacts: [], order: [], slots: [] }
+
+	## Solve the islands of a part. The answer is written into the list of the part, after the
+	## part is read into the lane.
+	run : Solve.Lane, List(U8) -> (Solve.Lane, List(U8))
+	run = |lane0, part| {
 		lock = Wire.word_at(part, 4) != 0
 		bodies = Wire.word_at(part, 8).to_u64()
 		count = Wire.word_at(part, 12).to_u64()
-		var $solv = []
+		{ solv: solv0, contacts: contacts0, order: order0, slots: slots0 } = lane0
+		var $solv = solv0.clear()
+		var $slots = slots0.clear()
 		var $i = 0.U64
 		while $i < bodies {
 			at = 16 + $i * body_bytes
+			$slots = $slots.append(Wire.word_at(part, at))
 			$solv = $solv.append({
 				v: vec_at(part, at + 4),
 				w: vec_at(part, at + 16),
@@ -110,11 +140,12 @@ Solve :: [].{
 			$i = $i + 1
 		}
 		points_at = 16 + bodies * body_bytes
-		var $contacts = []
-		var $order = []
+		var $contacts = contacts0.clear()
+		var $order = order0.clear()
 		$i = 0
 		while $i < count {
 			at = points_at + $i * point_bytes
+			# `id` holds the index of the point in the world (the answer names it).
 			$contacts = $contacts.append({
 				a: Wire.word_at(part, at + 4),
 				b: Wire.word_at(part, at + 8),
@@ -130,28 +161,25 @@ Solve :: [].{
 				jn: Wire.f32_at(part, at + 76),
 				jt1: Wire.f32_at(part, at + 80),
 				jt2: Wire.f32_at(part, at + 84),
-				id: 0,
+				id: Wire.word_at(part, at),
 			})
 			$order = $order.append($i.to_u32_wrap())
 			$i = $i + 1
 		}
 		(solv2, contacts2) = solve_all($solv, $contacts, $order, lock)
-		var $out = Wire.put(Wire.put([], bodies.to_u32_wrap()), count.to_u32_wrap())
+		var $out = Wire.put(Wire.put(part.clear(), bodies.to_u32_wrap()), count.to_u32_wrap())
 		$i = 0
 		while $i < bodies {
 			x = solv2.get($i) ?? Solve.no_solv
-			$out = put_vec(put_vec(Wire.put($out, Wire.word_at(part, 16 + $i * body_bytes)), x.v), x.w)
+			$out = put_vec(put_vec(Wire.put($out, $slots.get($i) ?? 0), x.v), x.w)
 			$i = $i + 1
 		}
-		$i = 0
-		while $i < count {
-			c = contacts2.get($i) ?? Narrow.no_contact
-			$out = Wire.put($out, Wire.word_at(part, points_at + $i * point_bytes))
+		for c in contacts2 {
+			$out = Wire.put($out, c.id)
 			$out = Wire.put_f32(Wire.put_f32(Wire.put_f32($out, c.mn), c.mt1), c.mt2)
 			$out = Wire.put_f32(Wire.put_f32(Wire.put_f32($out, c.jn), c.jt1), c.jt2)
-			$i = $i + 1
 		}
-		$out
+		({ solv: solv2, contacts: contacts2, order: $order, slots: $slots }, $out)
 	}
 
 	## Write the answer of a part (`run`) back: the velocities of the awake dynamic bodies (the
@@ -222,9 +250,9 @@ add_body = |local, slots, slot| {
 	}
 }
 
-encode : List(Solve.Solv), List(Narrow.Contact), List(U32), List(U32), List(U32), Bool -> List(U8)
-encode = |solv, contacts, local, slots, points, lock| {
-	var $b = Wire.put(Wire.put(Wire.put(Wire.put([], Solve.tag), if (lock) 1 else 0), slots.len().to_u32_wrap()), points.len().to_u32_wrap())
+encode : List(U8), List(Solve.Solv), List(Narrow.Contact), List(U32), List(U32), List(U32), Bool -> List(U8)
+encode = |buf, solv, contacts, local, slots, points, lock| {
+	var $b = Wire.put(Wire.put(Wire.put(Wire.put(buf, Solve.tag), if (lock) 1 else 0), slots.len().to_u32_wrap()), points.len().to_u32_wrap())
 	for s in slots {
 		x = solv.get(s.to_u64()) ?? Solve.no_solv
 		$b = put_vec(put_vec(Wire.put($b, s), x.v), x.w)

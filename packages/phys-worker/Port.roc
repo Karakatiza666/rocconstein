@@ -160,6 +160,8 @@ Run : {
 	log : List(List(U64)),
 	turn : U64,
 	posts : U64,
+	lane : CpuWorld.Lane,
+	forked : Bool,
 }
 
 opened : Phys.Config, U32 -> Run
@@ -170,6 +172,15 @@ opened = |c, id| {
 	log: [],
 	turn: 0,
 	posts: 0,
+	lane: Service.lane(Service.start_bytes([floor])),
+	forked: False,
+}
+
+## `opened` with a service that runs each step in parts on the fake host (`Service.here`).
+opened_forked : Phys.Config, U32, CpuWorld.Forks -> Run
+opened_forked = |c, id, forks| {
+	r = opened(c, id)
+	{ ..r, state: r.state.with_forks(forks), forked: True }
 }
 
 ## One turn of the frame loop: the answers due now, at most one gameplay step, then the host
@@ -182,7 +193,7 @@ turn = |r, ground, delay, others| {
 	sim = r.sim.turn(Vsync).take(Fake.Mail.new(others.concat(due)))
 	if !sim.can_run() {
 		(held, _) = sim.gate()
-		{ sim: held, state: r.state, flight: later, log: r.log, turn: t, posts: r.posts }
+		{ sim: held, state: r.state, flight: later, log: r.log, turn: t, posts: r.posts, lane: r.lane, forked: r.forked }
 	} else {
 		(s1, _) = sim.gate()
 		log = r.log.append(view_words(s1))
@@ -190,25 +201,40 @@ turn = |r, ground, delay, others| {
 		var $state = r.state
 		var $flight = later
 		var $posts = r.posts
+		var $lane = r.lane
 		for p in pen.posts() {
-			(state, bytes) = $state.step(p.bytes)
+			(state, lane, bytes) = if (r.forked) Service.here($state, $lane, p.bytes) else step_of($state, $lane, p.bytes)
 			$state = state
+			$lane = lane
 			$flight = $flight.append({ due: t + delay, tag: p.port, stamp: p.stamp, status: 200, bytes })
 			$posts = $posts + 1
 		}
-		{ sim: s2, state: $state, flight: $flight, log, turn: t, posts: $posts }
+		{ sim: s2, state: $state, flight: $flight, log, turn: t, posts: $posts, lane: $lane, forked: r.forked }
 	}
+}
+
+step_of : Service, CpuWorld.Lane, List(U8) -> (Service, CpuWorld.Lane, List(U8))
+step_of = |state, lane, bytes| {
+	(state2, answer) = state.step(bytes)
+	(state2, lane, answer)
 }
 
 ## Turns until `steps` gameplay steps ran, at most 400.
 ported : Phys.Config, Phys.Shape, U64 -> Run
-ported = |c, ground, delay| {
-	var $r = opened(c, 5)
+ported = |c, ground, delay| run_all(opened(c, 5), ground, delay)
+
+run_all : Run, Phys.Shape, U64 -> Run
+run_all = |r, ground, delay| {
+	var $r = r
 	while $r.log.len() < steps and $r.turn < 400 {
 		$r = turn($r, ground, delay, [])
 	}
 	$r
 }
+
+## Bounds that fork every step into parts of one pair or one point.
+split_all : U64 -> CpuWorld.Forks
+split_all = |shuffle| { pairs: 0, points: 0, narrow_chunk: 1, solve_chunk: 1, most: 64, shuffle }
 
 box : Phys.Shape
 box = slab.shape
@@ -294,10 +320,60 @@ serve : Service, Fake.Pen -> (Service, List(Fake.Sent))
 serve = |state, pen| {
 	var $state = state
 	var $sent = []
+	var $lane = Service.lane([])
 	for p in pen.posts() {
-		(state2, bytes) = $state.step(p.bytes)
+		(state2, lane2, bytes) = if (state.forks().pairs == 0) Service.here($state, $lane, p.bytes) else step_of($state, $lane, p.bytes)
+		$lane = lane2
 		$state = state2
 		$sent = $sent.append({ due: 0, tag: p.port, stamp: p.stamp, status: 200, bytes })
 	}
 	($state, $sent)
+}
+
+# The steps in parts (the fork path of a host with a pool, docs/design/perf/cpu-physics.md 8.2)
+# give the bits of `Inline`: parts in part order, and parts in a shuffled order on new or used
+# lanes, with the answers in part order; also with a mesh ground and a later answer.
+expect {
+	want = reference(conf, box)
+	[0, 5, 77].all(|seed| run_all(opened_forked(conf, 5, split_all(seed)), box, 1).log == want)
+}
+
+expect run_all(opened_forked(conf, 5, split_all(3)), Mesh(3), 1).log == reference(conf, Mesh(3))
+
+expect {
+	r = run_all(opened_forked(conf, 5, split_all(0)), box, 3)
+	r.log == reference(conf, box) and r.sim.hold_count() == 2 * (steps - 1)
+}
+
+# With the bounds of a pool (`CpuWorld.pooled`), this small world makes no part: `begin` ends
+# the batch at once, with the answer of `step`.
+expect {
+	s = Service.start([]) ?? crash "no start"
+	batch = Wire.put_batch_head([], 1, 0)
+	(s1, k, parts) = Service.begin(s, batch)
+	(_, want) = s.step(batch)
+	Service.ended(k) and parts.is_empty() and Service.answer(s1) == want
+}
+
+# Snapshot and correction in parts: the same view as the serial service.
+expect {
+	corrected = |r0| {
+		r = run_all(r0, box, 1)
+		(s1, _) = r.sim.turn(Vsync).take(Fake.Mail.new(r.flight)).gate().0.snapshot()
+		(s2, pen) = s1.seal(Fake.Pen.new({}))
+		(state, sent) = serve(r.state, pen)
+		(s3, got) = s2.turn(Vsync).take(Fake.Mail.new(sent)).take_snapshot()
+		match got {
+			Snapshot(snap) => {
+				(s4, pen2) = s3.gate().0.correct(steps - 2, snap.bytes).seal(Fake.Pen.new({}))
+				(_, sent2) = serve(state, pen2)
+				s5 = s4.turn(Vsync).take(Fake.Mail.new(sent2)).gate().0
+				view_words(s5)
+			}
+			NoSnapshot => []
+		}
+	}
+	a = corrected(opened(conf, 5))
+	b = corrected(opened_forked(conf, 5, split_all(9)))
+	!a.is_empty() and a == b
 }

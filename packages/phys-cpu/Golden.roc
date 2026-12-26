@@ -6,6 +6,8 @@ import math.Math
 import math.Quat
 import phys.Phys
 import phys.Sim
+import phys.Wire
+import CpuWorld
 import Inline
 import Mesh
 
@@ -24,91 +26,128 @@ Golden :: [].{
 
 	## The hash of each step, step 1 first. A step with no hash gives 0.
 	hashes : Golden.Size, U32 -> List(U64)
-	hashes = |size, seed| {
-		bodies = size.side * size.side * size.layers
-		conf = { ..Phys.config(bodies + 128), hash_every: 1, history: 4, keep: 2 }
-		var $s = Sim.start(conf, Inline.new([hills(seed)])) ?? crash "refused"
+	hashes = |size, seed| scene(size, seed, Inline.new([hills(seed)]))
 
-		# The floor is the mesh. A wall of boxes keeps the pile on it.
-		(s1, _) = $s.add({ ..base(seed), kind: Static, shape: Mesh(1) })
-		$s = s1
-		(s2, _) = $s.add({ ..base(seed), kind: Static, shape: Box({ hx: 0.5, hy: 2.0, hz: 12.0 }), at: at(-1.5, 2.0, 5.0, Quat.identity) })
-		$s = s2
-		(s3, lift) = $s.add({ ..base(seed), kind: Kinematic, shape: Box({ hx: 1.5, hy: 0.25, hz: 1.5 }), at: at(3.0, 0.8, 3.0, Quat.identity) })
-		$s = s3
-		slider = lift ?? Phys.Body.make(0, 0)
+	## `hashes` with each step in parts on the serial runner, with these fork bounds (and their
+	## order of the parts, `shuffle`): the same words for any bounds (tests/determinism).
+	hashes_in_parts : Golden.Size, U32, CpuWorld.Forks -> List(U64)
+	hashes_in_parts = |size, seed, forks| scene(size, seed, Parted.new([hills(seed)], forks))
+}
 
-		var $grid = []
-		var $i = 0.U32
-		while $i < bodies {
-			(s4, got) = $s.add(grid_body(size, seed, $i))
-			$s = s4
-			$grid = $grid.append(got ?? Phys.Body.make(0, 0))
-			$i = $i + 1
-		}
+## The backend of `hashes_in_parts`: `Inline` with `CpuWorld.run_with`.
+Parted :: { world : CpuWorld, out : Wire.Writer, arrivals : List(Wire.Arrival), forks : CpuWorld.Forks }.{
+	new : List(Mesh.Source), CpuWorld.Forks -> Parted
+	new = |meshes, forks| { world: CpuWorld.new(meshes), out: Wire.Writer.new(65536), arrivals: List.with_capacity(8), forks }
 
-		var $chars = []
-		var $k = 0.U32
-		while $k < 8 {
-			x = $k.to_f32() * 1.3 + seed.to_f32()
-			(s5, got) = $s.add({ ..base(seed), kind: Character, shape: Capsule({ r: 0.3, half: 0.5 }), at: at(x, 1.6, -1.2, Quat.identity) })
-			$s = s5
-			$chars = $chars.append(got ?? Phys.Body.make(0, 0))
-			$k = $k + 1
-		}
+	caps : Parted -> Phys.Caps
+	caps = |_| CpuWorld.caps
 
-		var $out = List.with_capacity(size.steps)
-		var $step = 0.U64
-		while $step < size.steps {
-			(t0, _) = $s.turn(Vsync).take({}).gate()
-			t = $step.to_u32_wrap().plus_wrap(seed).to_f32()
-			var $t = t0
-
-			# Characters walk in turning directions and jump now and then.
-			var $c = 0.U64
-			for body in $chars {
-				angle = t * 0.03 + $c.to_f32() * 0.8
-				jump = ($step + $c * 13) % 70 == 35
-				$t = $t.drive(body, Move({ dx: Math.cos(angle) * 2.5, dy: if (jump) 5.0 else 0.0, dz: Math.sin(angle) * 2.5, jump }))
-				$c = $c + 1
-			}
-
-			# The platform slides to and fro.
-			swing = Math.sin(t * 0.05)
-			$t = $t.drive(slider, Place(at(3.0 + swing * 1.5, 0.8, 3.0, Quat.from_yaw(swing * 0.4))))
-
-			# A bullet from the side, at a new height each time.
-			if $step % 9 == 4 {
-				z = (($step // 9) % 8).to_f32() * 0.9 + t * 0.001
-				(t1, shot) = $t.add({ ..base(seed), shape: Sphere({ r: 0.12 }), bullet: True, at: at(14.0, 1.0 + z * 0.3, z, Quat.identity) })
-				$t = t1
-				match shot {
-					Ok(b) => {
-						$t = $t.drive(b, Kick({ ix: -0.4, iy: 0.01, iz: Math.sin(t) * 0.02 }))
-					}
-					Err(_) => {}
-				}
-			}
-
-			# Pushes and aims on a few bodies, and some go away.
-			n = $grid.len()
-			pick = |k| $grid.get(($step * 7 + k) % n) ?? Phys.Body.make(0, 0)
-			if $step % 5 == 0 {
-				$t = $t.drive(pick(1), Push({ fx: 20.0 * swing, fy: 60.0, fz: -15.0 }))
-				$t = $t.drive(pick(3), Aim({ vx: 1.0, vy: 2.0, vz: swing, max_force: 40.0 }))
-				$t = $t.drive(pick(5), Kick({ ix: 0.5, iy: 1.5, iz: -0.5 }))
-			}
-			if $step % 41 == 40 {
-				$t = $t.remove(pick(11))
-			}
-
-			(t2, _) = $t.seal({})
-			$s = t2.take({})
-			$out = $out.append($s.hash($step + 1) ?? 0)
-			$step = $step + 1
-		}
-		$out
+	send : Parted, p, U64, List(U8) -> (Parted, p)
+	send = |b, pen, step, batch| {
+		{ world, out, arrivals, forks } = b
+		start = out.bytes().len()
+		(world2, out2) = world.run_with(batch, out, forks)
+		len = out2.bytes().len() - start
+		({ world: world2, out: out2, arrivals: arrivals.append({ stamp: step, status: 200, at: start, len: len.to_u32_wrap() }), forks }, pen)
 	}
+
+	take : Parted, m, a, (a, Wire.Arrival, Wire.Bytes -> a) -> (Parted, a)
+	take = |b, _mail, acc, f| {
+		{ world, out, arrivals, forks } = b
+		if arrivals.is_empty() {
+			return ({ world, out, arrivals, forks }, acc)
+		}
+		src = Wire.Bytes.new(out.bytes())
+		acc2 = arrivals.fold(acc, |a, arrival| f(a, arrival, src))
+		({ world, out: out.clear(), arrivals: arrivals.clear(), forks }, acc2)
+	}
+}
+
+## The hash of each step of the scene on this backend.
+scene = |size, seed, backend| {
+	bodies = size.side * size.side * size.layers
+	conf = { ..Phys.config(bodies + 128), hash_every: 1, history: 4, keep: 2 }
+	var $s = Sim.start(conf, backend) ?? crash "refused"
+
+	# The floor is the mesh. A wall of boxes keeps the pile on it.
+	(s1, _) = $s.add({ ..base(seed), kind: Static, shape: Mesh(1) })
+	$s = s1
+	(s2, _) = $s.add({ ..base(seed), kind: Static, shape: Box({ hx: 0.5, hy: 2.0, hz: 12.0 }), at: at(-1.5, 2.0, 5.0, Quat.identity) })
+	$s = s2
+	(s3, lift) = $s.add({ ..base(seed), kind: Kinematic, shape: Box({ hx: 1.5, hy: 0.25, hz: 1.5 }), at: at(3.0, 0.8, 3.0, Quat.identity) })
+	$s = s3
+	slider = lift ?? Phys.Body.make(0, 0)
+
+	var $grid = []
+	var $i = 0.U32
+	while $i < bodies {
+		(s4, got) = $s.add(grid_body(size, seed, $i))
+		$s = s4
+		$grid = $grid.append(got ?? Phys.Body.make(0, 0))
+		$i = $i + 1
+	}
+
+	var $chars = []
+	var $k = 0.U32
+	while $k < 8 {
+		x = $k.to_f32() * 1.3 + seed.to_f32()
+		(s5, got) = $s.add({ ..base(seed), kind: Character, shape: Capsule({ r: 0.3, half: 0.5 }), at: at(x, 1.6, -1.2, Quat.identity) })
+		$s = s5
+		$chars = $chars.append(got ?? Phys.Body.make(0, 0))
+		$k = $k + 1
+	}
+
+	var $out = List.with_capacity(size.steps)
+	var $step = 0.U64
+	while $step < size.steps {
+		(t0, _) = $s.turn(Vsync).take({}).gate()
+		t = $step.to_u32_wrap().plus_wrap(seed).to_f32()
+		var $t = t0
+
+		# Characters walk in turning directions and jump now and then.
+		var $c = 0.U64
+		for body in $chars {
+			angle = t * 0.03 + $c.to_f32() * 0.8
+			jump = ($step + $c * 13) % 70 == 35
+			$t = $t.drive(body, Move({ dx: Math.cos(angle) * 2.5, dy: if (jump) 5.0 else 0.0, dz: Math.sin(angle) * 2.5, jump }))
+			$c = $c + 1
+		}
+
+		# The platform slides to and fro.
+		swing = Math.sin(t * 0.05)
+		$t = $t.drive(slider, Place(at(3.0 + swing * 1.5, 0.8, 3.0, Quat.from_yaw(swing * 0.4))))
+
+		# A bullet from the side, at a new height each time.
+		if $step % 9 == 4 {
+			z = (($step // 9) % 8).to_f32() * 0.9 + t * 0.001
+			(t1, shot) = $t.add({ ..base(seed), shape: Sphere({ r: 0.12 }), bullet: True, at: at(14.0, 1.0 + z * 0.3, z, Quat.identity) })
+			$t = t1
+			match shot {
+				Ok(b) => {
+					$t = $t.drive(b, Kick({ ix: -0.4, iy: 0.01, iz: Math.sin(t) * 0.02 }))
+				}
+				Err(_) => {}
+			}
+		}
+
+		# Pushes and aims on a few bodies, and some go away.
+		n = $grid.len()
+		pick = |k| $grid.get(($step * 7 + k) % n) ?? Phys.Body.make(0, 0)
+		if $step % 5 == 0 {
+			$t = $t.drive(pick(1), Push({ fx: 20.0 * swing, fy: 60.0, fz: -15.0 }))
+			$t = $t.drive(pick(3), Aim({ vx: 1.0, vy: 2.0, vz: swing, max_force: 40.0 }))
+			$t = $t.drive(pick(5), Kick({ ix: 0.5, iy: 1.5, iz: -0.5 }))
+		}
+		if $step % 41 == 40 {
+			$t = $t.remove(pick(11))
+		}
+
+		(t2, _) = $t.seal({})
+		$s = t2.take({})
+		$out = $out.append($s.hash($step + 1) ?? 0)
+		$step = $step + 1
+	}
+	$out
 }
 
 base : U32 -> Phys.Spec
@@ -180,4 +219,13 @@ expect {
 expect {
 	got = Golden.hashes(Golden.small, 0)
 	[got.get(29), got.get(59), got.get(89)] == [Ok(0xE9C6A1B50B190455), Ok(0x3561E5D420DB6685), Ok(0x19F2C27B88F069A8)]
+}
+
+# The scene in parts (small parts, parts in a shuffled order) gives the hashes of the scene in
+# place.
+expect {
+	size = { side: 3, layers: 2, steps: 40 }
+	want = Golden.hashes(size, 0)
+	parts = { pairs: 0, points: 0, narrow_chunk: 4, solve_chunk: 4, most: 64, shuffle: 0 }
+	Golden.hashes_in_parts(size, 0, parts) == want and Golden.hashes_in_parts(size, 0, { ..parts, shuffle: 11 }) == want
 }

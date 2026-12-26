@@ -86,4 +86,11 @@ MUTANTS = [
     ("golden: one solver pass less", "CpuWorld.roc", "passes = 8", "passes = 7"),
     ("golden: more push back", "CpuWorld.roc", "push_back = 0.2", "push_back = 0.25"),
     ("golden: higher hills", "Golden.roc", "Math.cos(iz * 0.7) * 0.35", "Math.cos(iz * 0.7) * 0.36"),
+    # The step in parts (S12, S13): the serial runner and the bounds
+    ("the narrow answers merge in reverse part order", "CpuWorld.roc", "\tfor a in answers {\n\t\t$m = Narrow.merge($m, gen, a)\n\t}", "\tvar $j = answers.len()\n\twhile $j > 0 {\n\t\t$j = $j - 1\n\t\t$m = Narrow.merge($m, gen, answers.get($j) ?? [])\n\t}"),
+    ("a small world forks", "CpuWorld.roc", "pooled = { pairs: 512, points: 1024,", "pooled = { pairs: 0, points: 0,"),
+    ("a lane keeps its bodies", "Narrow.roc", "var $p = p0.clear()", "var $p = p0"),
+    ("a solve lane keeps its bodies", "Solve.roc", "var $solv = solv0.clear()", "var $solv = solv0"),
+    ("the narrow answers are not merged", "CpuWorld.roc", "$m = Narrow.merge($m, gen, a)", "$m = $m"),
+    ("the solve answers are not merged", "CpuWorld.roc", "(s1, c1) = Solve.merge($solv, $contacts, hot.flags, cold.kind, a)", "(s1, c1) = ($solv, $contacts)"),
 ]

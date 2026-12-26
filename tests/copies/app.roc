@@ -6,12 +6,14 @@ app [Model, main] {
 	math: "../../packages/math/main.roc",
 	pf: platform "platform/main.roc",
 	phys: "../../packages/phys/main.roc",
+	worker: "../../packages/phys-worker/main.roc",
 	roc: "nightly-2026-12-16-0107675",
 }
 
 import pf.App
 import core.Game
 import core.Store
+import cpu.CpuWorld
 import cpu.Inline
 import draw.Draw
 import draw.Pen
@@ -21,6 +23,8 @@ import game.Mirror
 import math.Math
 import phys.Phys
 import phys.Sim
+import phys.Wire
+import worker.Service
 
 # The cases of the copy check (tests/copies/run.sh). The host makes the model of a case with
 # 1,000 and with 10,000 entities and counts the allocations of each turn after a warm-up. A
@@ -40,18 +44,19 @@ import phys.Sim
 # | 9 | physi | phys1 with columns of 4 boxes in place of the balls: resting stacks, so the CPU world has islands, contact pairs that go on from step to step and a warm start |
 # | 10 | pile | the examples/pile form (2D): a gameplay world where a ball drops every 15 steps (at most 40, then the oldest drops again), with a kick each 90 steps, and a cosmetic world of 12 chips that mirrors of the balls push. A turn is 100 frames of 1 step: the warm-up (600 steps) drops the 40 balls, and in the counted turns (800 steps) the oldest ball drops again each 15 steps onto a pile that the kicks stir, as in the late turns of the browser check. It does not use the entity count |
 # | 11 | pilerm | pile, but the oldest ball is removed and a new one added in place of the drop again: each drop after the first 40 is a `Sim.remove` in the gameplay world and in the cosmetic world (its mirror) |
+# | 12 | physf | physi with no game around it, on a backend that runs `phys-worker`'s `Service` with each step in parts on one lane (`Service.here`: `begin`, the parts, `resume`, as a host with a pool runs them), with bounds that fork both phases: the parts are written into the answers of the step before |
 #
 # The rocks of a wave live 6 to 18 steps, so each turn kills and spawns entities: `sweep`,
 # `spawn` into free slots and the `free` list run in the counted turns.
 
-Model : { rocks : Rocks, phys : Physics, pile : Pile }
+Model : { rocks : Rocks, phys : Physics, pile : Pile, forked : List(Forked) }
 
 main : App(Model)
-main = App.{ cases: 12, init, turn }
+main = App.{ cases: 13, init, turn }
 
 # The fixed steps of each case in one turn.
 steps_of : U64 -> U64
-steps_of = |case| [1, 4, 5, 8, 1, 5, 1, 1, 8, 1, 1, 1].get(case) ?? 1
+steps_of = |case| [1, 4, 5, 8, 1, 5, 1, 1, 8, 1, 1, 1, 1].get(case) ?? 1
 
 init : U64, U64 -> Model
 init = |case, n| {
@@ -59,19 +64,22 @@ init = |case, n| {
 	# The CPU world holds at most 4,096 bodies: 400 and 4,000 balls.
 	phys: phys_start(if (case >= 4 and case < 10) n * 2 // 5 else 1, if (case == 6) 4 else 0, if (case == 7) 4 else 0, case == 9),
 	pile: pile_start(case == 11, n),
+	forked: [forked_start(if (case == 12) n * 2 // 5 else 4)],
 }
 
 # One call of the case's turn, with the other part passed on as it is.
 turn : Model, U64 -> Model
 turn = |m, case| {
-	{ rocks, phys, pile } = m
+	{ rocks, phys, pile, forked } = m
 	k = steps_of(case)
 	if case < 4 {
-		{ rocks: rocks_turn(rocks, k), phys, pile }
+		{ rocks: rocks_turn(rocks, k), phys, pile, forked }
 	} else if case < 10 {
-		{ rocks, phys: phys_turn(phys, k), pile }
+		{ rocks, phys: phys_turn(phys, k), pile, forked }
+	} else if case == 10 or case == 11 {
+		{ rocks, phys, pile: pile_turn(pile, pile_frames), forked }
 	} else {
-		{ rocks, phys, pile: pile_turn(pile, pile_frames) }
+		{ rocks, phys, pile, forked: forked_turn(forked) }
 	}
 }
 
@@ -601,4 +609,77 @@ pile_turn = |p, frames| {
 		$f = $f + 1
 	}
 	$p
+}
+
+# Case 12 (physf): the stacks of physi on `Here`, a backend that runs the service of
+# phys-worker with each step in parts (`Service.here`). The world is in a list of one, so that
+# the model record stays small.
+
+Forked : { sim : Sim(Here) }
+
+## Bounds that fork the narrow phase and the solve of the stacks at 400 and 4,000 boxes.
+forked_bounds : CpuWorld.Forks
+forked_bounds = { ..CpuWorld.pooled, pairs: 64, points: 64 }
+
+forked_start : U64 -> Forked
+forked_start = |n| {
+	s = side_of((n + 3) // 4)
+	(sim0, _) = start_of(phys_config(n.to_u32_wrap(), 0), Here.new(forked_bounds)).add(slab_spec(s))
+	var $sim = sim0
+	var $i = 0.U64
+	while $i < n {
+		(sim1, _) = $sim.add(box_spec($i, s))
+		$sim = sim1
+		$i = $i + 1
+	}
+	{ sim: $sim }
+}
+
+forked_turn : List(Forked) -> List(Forked)
+forked_turn = |list| {
+	none = { sim: start_of(Phys.config(1), Here.new(forked_bounds)) }
+	match list.replace(0, none) {
+		Ok({ list: rest, prev }) => {
+			{ sim } = prev
+			(s1, _) = sim.turn(Vsync).take({}).gate()
+			(s2, _) = s1.seal({})
+			rest.set(0, { sim: s2.take({}) }) ?? []
+		}
+		Err(_) => list
+	}
+}
+
+## A backend that runs the service of a Worker with its steps in parts, here: the answers of
+## `Service.here` are copied into `got`, as a host copies them into the mail of the frame.
+## `got` starts with one byte that is not read: `concat` onto an empty list would give the
+## answer list itself, which the service keeps, and its next step would then copy it.
+Here :: { service : Service, lane : CpuWorld.Lane, got : List(U8), arrivals : List(Wire.Arrival) }.{
+	new : CpuWorld.Forks -> Here
+	new = |forks| {
+		service = (Service.start([]) ?? crash "no start").with_forks(forks)
+		{ service, lane: Service.lane([]), got: List.with_capacity(65536).append(0), arrivals: List.with_capacity(8) }
+	}
+
+	caps : Here -> Phys.Caps
+	caps = |_| CpuWorld.caps
+
+	send : Here, p, U64, List(U8) -> (Here, p)
+	send = |b, pen, step, batch| {
+		{ service, lane, got, arrivals } = b
+		start = got.len()
+		(service2, lane2, answer) = Service.here(service, lane, batch)
+		got2 = got.concat(answer)
+		({ service: service2, lane: lane2, got: got2, arrivals: arrivals.append({ stamp: step, status: 200, at: start, len: answer.len().to_u32_wrap() }) }, pen)
+	}
+
+	take : Here, m, a, (a, Wire.Arrival, Wire.Bytes -> a) -> (Here, a)
+	take = |b, _mail, acc, f| {
+		{ service, lane, got, arrivals } = b
+		if arrivals.is_empty() {
+			return ({ service, lane, got, arrivals }, acc)
+		}
+		src = Wire.Bytes.new(got)
+		acc2 = arrivals.fold(acc, |a, arrival| f(a, arrival, src))
+		({ service, lane, got: got.take_first(1), arrivals: arrivals.clear() }, acc2)
+	}
 }

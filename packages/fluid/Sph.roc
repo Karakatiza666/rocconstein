@@ -652,10 +652,10 @@ expect {
 
 expect SphKernels.force.gpu.source.contains("fn main(") and SphKernels.force.gpu.bindings.len() == 7
 
-# The keys once, then 8 passes of the grid (a scan of one level), density and force a substep.
+# The keys once, then 6 passes of the grid (a scan of one level), density and force a substep.
 expect {
 	cfg = Sph.config(1000)
-	Sph.graph(cfg).passes.len() == 1 + 5 * 10 and Sph.graph({ ..cfg, substeps: 0 }).passes.len() == 11
+	Sph.graph(cfg).passes.len() == 1 + 5 * 8 and Sph.graph({ ..cfg, substeps: 0 }).passes.len() == 9
 }
 
 # A block at the spacing of the mass has the rest density in its middle: in 3D and in one plane.

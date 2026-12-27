@@ -72,8 +72,7 @@ Smoke(b, p) :: {
 		tag: 3,
 	}
 
-	## The passes of one step. A pressure pass does two Jacobi turns in one dispatch; an odd
-	## count of turns ends with one pass of one turn.
+	## The passes of one step.
 	graph : Smoke.Config -> Rg.Graph
 	graph = |c| {
 		diffusion =
@@ -83,14 +82,12 @@ Smoke(b, p) :: {
 				[]
 			}
 		{
-			kernels: [SmokeKernels.advect, SmokeKernels.diffuse, SmokeKernels.divergence, SmokeKernels.pressure, SmokeKernels.project, SmokeKernels.dye, SmokeKernels.pressure_twice],
+			kernels: [SmokeKernels.advect, SmokeKernels.diffuse, SmokeKernels.divergence, SmokeKernels.pressure, SmokeKernels.project, SmokeKernels.dye],
 			passes: [{ kernel: 0, binds: [Params(0), Params(1), Cur(1), Next(1), Fixed(3)], items: Slots, repeat: 1 }]
 				.concat(diffusion)
 				.concat([
 					{ kernel: 2, binds: [Params(0), Cur(1), Fixed(4)], items: Slots, repeat: 1 },
-				])
-				.concat(pressure_passes(c))
-				.concat([
+					{ kernel: 3, binds: [Params(0), Cur(2), Fixed(4), Next(2)], items: Slots, repeat: c.iterations },
 					{ kernel: 4, binds: [Params(0), Cur(1), Cur(2), Next(1)], items: Slots, repeat: 1 },
 					{ kernel: 5, binds: [Params(0), Params(1), Cur(1), Cur(0), Next(0)], items: Slots, repeat: 1 },
 				]),
@@ -231,24 +228,6 @@ Smoke(b, p) :: {
 # No step has sent params yet: more splats than a step can have.
 unsent : U32
 unsent = 0xFFFF_FFFF
-
-# The pressure passes: the groups of the two-turn kernel are tiles of 8 by 8 cells.
-pressure_passes : Smoke.Config -> List(Rg.Pass)
-pressure_passes = |c| {
-	binds = [Params(0), Cur(2), Fixed(4), Next(2)]
-	tiles = Grid({ x: (c.width + 7) // 8 * 64, y: (c.height + 7) // 8, z: 1 })
-	twice =
-		if c.iterations >= 2 {
-			[{ kernel: 6, binds, items: tiles, repeat: c.iterations // 2 }]
-		} else {
-			[]
-		}
-	if c.iterations % 2 == 1 {
-		twice.append({ kernel: 3, binds, items: Slots, repeat: 1 })
-	} else {
-		twice
-	}
-}
 
 # The params buffer in the order of `Rg.layout` of `spec`: after the six buffers of the three
 # doubled streams and the two others.
@@ -394,12 +373,6 @@ expect {
 	plain.passes.len() == 5 and thick.passes.len() == 6 and none.passes.len() == 5
 }
 
-# 40 turns are 20 dispatches, 7 turns are 4, one turn is 1, none is none.
-expect {
-	runs = |n| Smoke.graph({ ..Smoke.config(8, 8), iterations: n }).passes.fold(0, |total, p| total + p.repeat)
-	runs(40) == 24 and runs(7) == 8 and runs(1) == 5 and runs(0) == 4
-}
-
 expect SmokeKernels.pressure.gpu.source.contains("fn main(") and SmokeKernels.dye.gpu.bindings.len() == 5
 
 # Nothing moves and nothing shows with no input.
@@ -538,19 +511,3 @@ expect {
 
 # A grid of no cells is refused.
 expect Smoke.on_cpu(Smoke.config(0, 4)).is_err()
-
-# Two turns in one dispatch give the bytes of two dispatches of one turn, on a grid that is not a
-# whole number of tiles.
-expect {
-	cfg = { ..still(19, 11), iterations: 2 }
-	field = |i, j| (((i * 7 + j * 3) % 5).to_f32() - 2, ((i * 3 + j * 11) % 7).to_f32() - 3)
-	r = advance(start(run_of(cfg), field, 0, 0), 0.001)
-	params = Words.bytes_of([0, 19, 11, 0, 0, 0, 0, 0])
-	div = bytes_now(advance(start(run_of({ ..cfg, iterations: 0 }), field, 0, 0), 0.001), 4)
-	zero = List.repeat(0, 4 * 19 * 11)
-	d = { groups: { x: 4, y: 1, z: 1 }, workgroup: 64 }
-	one_turn = SmokeKernels.pressure.twin
-	once = one_turn(d, [params, zero, div, zero]).get(3) ?? []
-	two = one_turn(d, [params, once, div, zero]).get(3) ?? []
-	bytes_now(r, 2) == two and two != zero and r.cpu.faults() == []
-}

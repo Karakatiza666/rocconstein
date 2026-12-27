@@ -1,8 +1,7 @@
 // examples/smoke in headless Chromium with WebGPU (SwiftShader), on a check build of the
 // roc-boink web host. Run by tests/smoke/run.sh:
 //   node smoke_web.mjs <roc-boink checkout> <app.wasm> <frames>
-// Checks: 19 dispatches in each drawing turn (advect, divergence, 15 pressure passes of two turns,
-// project, dye)
+// Checks: 34 dispatches in each drawing turn (advect, divergence, 30 pressure turns, project, dye)
 // and one draw of 3 vertices; at most 2 allocations a turn (the model box and the reports list of
 // the check host) and the command list keeps its place; the smoke of the jets is on the screen
 // and the far top corner is the back colour; a drag paints smoke where there was none; after a
@@ -130,7 +129,7 @@ const stats = await page.evaluate(() => ({ moved: window.probeStats(26), shared:
 const drawing = c.list.filter((t) => t.draws > 0);
 console.log(`draws per turn ${JSON.stringify(counts(c.list.map((t) => t.draws)))}, dispatches ${JSON.stringify(counts(c.list.map((t) => t.dispatches)))}`);
 console.log(`allocations per turn ${JSON.stringify(counts(c.list.map((t) => t.allocs)).slice(0, 8))}; counters ${JSON.stringify(stats)}, list places ${c.places.length}`);
-check(drawing.length > 0 && drawing.every((t) => t.draws === 1 && t.dispatches === 19), '19 dispatches and one draw in each drawing turn');
+check(drawing.length > 0 && drawing.every((t) => t.draws === 1 && t.dispatches === 34), '34 dispatches and one draw in each drawing turn');
 check(c.list.every((t) => t.allocs >= 0 && t.allocs <= 2), `at most 2 allocations a turn: the model box and the reports list of the check host (${JSON.stringify(counts(c.list.map((t) => t.allocs)).slice(0, 4))})`);
 check(stats.moved === 0 && stats.shared === 0 && c.places.length === 1, `the command list keeps its pointer and capacity (moved ${stats.moved}, shared ${stats.shared}, places ${c.places.length})`);
 

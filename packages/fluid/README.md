@@ -18,7 +18,7 @@
 | Fluid | Dispatches per step | Default config |
 | --- | --- | --- |
 | `Sph` | `1 + substeps * (grid passes + 2)`; 8 grid passes for up to 4,095 cells | 51 |
-| `Smoke` | advect, diffusion turns, divergence, `ceil(iterations / 2)` pressure passes, project, dye | 24 |
+| `Smoke` | advect, diffusion turns, divergence, `iterations` pressure turns, project, dye | 44 |
 
 The params and colliders are written only when they change.
 

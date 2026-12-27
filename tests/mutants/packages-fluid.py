@@ -4,8 +4,8 @@
 PACKAGE = "packages/fluid"
 
 MUTANTS = [
-    ("a dead particle gets a cell", "SphKernels.roc", "if p.rho > 0 {\n\t\t\t\t\tkey =", "if p.rho >= 0 {\n\t\t\t\t\tkey ="),
-    ("the cell ignores z", "SphKernels.roc", "key = (index_of(p.z, s.cell, s.deps) * s.rows", "key = (0 * s.rows"),
+    ("a dead particle gets a cell", "SphKernels.roc", "key_of = |s, p|\n\tif p.rho > 0 {", "key_of = |s, p|\n\tif p.rho >= 0 {"),
+    ("the cell ignores z", "SphKernels.roc", "(index_of(p.z, s.cell, s.deps) * s.rows", "(0 * s.rows"),
     ("the cell row is the column", "SphKernels.roc", "+ index_of(p.y, s.cell, s.rows)) * s.cols", "+ index_of(p.x, s.cell, s.rows)) * s.cols"),
     ("a cell past the end is not clamped", "SphKernels.roc", "last = count - 1\n", "last = count\n"),
     ("only the own layer is searched", "SphKernels.roc", "var $z = low(cz)", "var $z = cz"),
@@ -31,7 +31,7 @@ MUTANTS = [
     ("a flat fluid keeps its z speed", "SphKernels.roc", "{ ..p0, vz: 0 } else p0", "p0 else p0"),
     ("no speed limit", "SphKernels.roc", "if s2 > s.max_speed * s.max_speed {", "if Bool.False {"),
     ("the move has no time step", "SphKernels.roc", "z: p2.z + p2.vz * s.dt }", "z: p2.z + p2.vz }"),
-    ("a dead particle moves", "SphKernels.roc", "if (p.rho > 0) moved(s, p, colliders, count) else p", "moved(s, p, colliders, count)"),
+    ("a dead particle moves", "SphKernels.roc", "{ out: put_body(out, i, p), keys:", "{ out: put_body(out, i, moved(s, p, colliders, count)), keys:"),
     ("only the first collider", "SphKernels.roc", "while $c < count {", "while $c < count.min(1) {"),
     ("sphere without the particle radius", "SphKernels.roc", "reach = ex + s.radius", "reach = ex"),
     ("the middle of a sphere goes down", "SphKernels.roc", "else (0, 1, 0)", "else (0, -1, 0)"),
@@ -66,8 +66,8 @@ MUTANTS = [
     ("the mirror has no origin", "Sph.roc", "x = pose.x - fx.cfg.origin.x", "x = pose.x"),
     ("a turned box is not turned", "Sph.roc", "a = Quat.rotate({ x: hx, y: 0, z: 0 }, q)", "a = { x: hx, y: 0, z: 0 }"),
     ("a mirrored sphere has no size", "Sph.roc", "fx.sphere({ x, y, z, r,", "fx.sphere({ x, y, z, r: 0,"),
-    ("the substeps share no time", "Sph.roc", ".u32((dt / runs.to_f32()).to_bits())", ".u32(dt.to_bits())"),
-    ("one run whatever the substeps", "Sph.roc", "while $run < runs {", "while $run < 1 {"),
+    ("the substeps share no time", "Sph.roc", ".u32(sub_dt.to_bits())", ".u32(dt.to_bits())"),
+    ("one run whatever the substeps", "Sph.roc", "while $run < runs_of(c) {", "while $run < 1 {"),
     ("negative damping", "Sph.roc", ".u32((if (damp > 0) damp else 0).to_bits())", ".u32(damp.to_bits())"),
     ("the flat flag is not set", "Sph.roc", ".u32(if (cfg.dims == D2) 1 else 0)", ".u32(0)"),
     ("a block is not cut to the ring", "Sph.roc", "* layers.to_u64()).min(cap)", "* layers.to_u64())"),
@@ -79,7 +79,7 @@ MUTANTS = [
     ("jitter is the same along the axes", "Sph.roc", "shake * noise(block.seed, key, 2)", "shake * noise(block.seed, key, 1)"),
     ("the seed is not used", "Sph.roc", "bitwise_xor(seed.times_wrap(40503))", "bitwise_xor(40503)"),
     ("an emitted particle is dead", "Sph.roc", ".u32(cfg.rest_density.to_bits())\n\t\t\t.u32(0)", ".u32(0)\n\t\t\t.u32(0)"),
-    ("the draw side is the first", "Sph.roc", "Ok(c) => if (c.id == fx.buffers.a.id) A else B", "Ok(_) => A"),
+    ("the draw side is the other buffer", "Sph.roc", "Ok(c) => if (c.id == fx.buffers.a.id) A else B", "Ok(c) => if (c.id == fx.buffers.a.id) B else A"),
     # Smoke: the grid fluid
     ("advect: the wall face moves", "SmokeKernels.roc", "if (i == 0 or i >= s.w) 0 else", "if (i >= s.w) 0 else"),
     ("advect: the top wall face moves", "SmokeKernels.roc", "if (j == 0 or j >= s.h) 0 else", "if (j >= s.h) 0 else"),
@@ -116,7 +116,7 @@ MUTANTS = [
     ("the drag is the fade", "Smoke.roc", ".u32(keep(cfg.drag).to_bits())", ".u32(keep(cfg.fade).to_bits())"),
     ("the draw side is the first", "Smoke.roc", "Ok(c) => if (c.id == fx.buffers.a.id) A else B", "Ok(_) => A"),
     ("upload of the wrong size", "Smoke.roc", "pen.write_header(buffer, 0, 16 * fx.cfg.width", "pen.write_header(buffer, 0, 8 * fx.cfg.width"),
-    ("the splats stay", "Smoke.roc", "params, splats: 0 }, p1)", "params, splats }, p1)"),
+    ("the splats stay", "Smoke.roc", "params, splats: 0, sent: { dt, splats } }, p1)", "params, splats, sent: { dt, splats } }, p1)"),
     ("any number of splats", "Smoke.roc", "if splats < Smoke.max_splats {", "if splats < 80 {"),
     ("the splat count is not written", "Smoke.roc", ".u32(splats)\n", ".u32(0)\n"),
     ("every splat in the first slot", "Smoke.roc", "256 + 32 * splats.to_u64(), 32)", "256, 32)"),

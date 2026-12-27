@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `tests/mutants`: the cloth and fluid mutants that the dispatch changes left stale make the same kinds of fault in the new code. All 55 and 116 apply and are killed. In `Sph`, `side` is always `A`, so its mutant names the other buffer (perf-010).
 - examples/prophunt: the effects world is gated before the mirrors are placed, and a step where it holds (a late GPU result) places no mirror. Before, the places of each held step stayed in its batch, and a long hold grew the batch past its 4 KB room: the local and lockstep browser checks failed in some runs with a turn of 3 allocations and a request of 9,220 bytes (perf-010).
 - `phys-cpu`: the lists of pairs and solver points of a step (pair keys, contacts, touches, the cache of points, island roots) get room for 8 points a slot of the world, not 4. With 4, the debris of the effects world of examples/prophunt (96 slots, on the CPU with no WebGPU) made steps of about 400 points: the cache of points grew in a late turn, and the `nogpu` browser check failed in some runs with 2 turns of 3 allocations and a request of 23,048 bytes. The results are the same. `tests/copies` has a case `fxcpu` (that effects world with the key script of the browser check), 0 allocations a turn (perf-010).
 - `tests/mutants/packages-phys-cpu.py`: the mutants that the stage 1 edits left stale make the same faults in the new code (Bodies, Narrow, Solve, Keys, Broad); "a Place stops the Kick before it" compiles again. All 83 apply and are killed.
@@ -42,7 +43,7 @@
 - cloth: fewer dispatches per step. The colliders are part of the solve pass, and the velocity is part of the next pass. The default config takes 33 dispatches, not 65. The results are the same. The `Kernels` list changes: `collide`, `velocity` and `normals` are gone; `advance` and `finish` are new.
 - cloth: the params and colliders are written only when they change.
 - fluid `Sph`: fewer dispatches per step. The move is part of the force pass, and it writes the keys of the next substep. The default config takes 41 dispatches (with the new grid build of `gpu-prims`), not 60. `SphKernels.integrate` is gone. After a step, `side` is now always `A`.
-- fluid `Smoke`: a pressure pass does two Jacobi turns in 8 by 8 tiles. The default config takes 24 dispatches, not 44.
+- fluid `Smoke`: the pressure stays one Jacobi turn a dispatch (44 dispatches with the default config). A form with two turns a dispatch in 8 by 8 tiles was removed before release: it made `tests/smoke` many times slower on SwiftShader, the GPU of the CI (perf-010).
 - fluid: the params and colliders are written only when they change. The results are the same.
 - `game` `Loop`: a turn of more than 5 steps no longer copies the worlds (P21). The hooks of `Game.step_with` capture the physics functions, so the state of the steps holds lists only. The copy check case `phys8` is now 0 allocations a turn.
 | Change | Detail |

@@ -215,8 +215,8 @@ picture = { ..Stage.flat, clear: { r: 0.02, g: 0.02, b: 0.08, a: 1 } }
 
 # The game part of the model: the game, its input, and the picture with what it needs.
 # `enc` takes the posts of a step (none here) and `events` the events of the physics (none here),
-# as `Game.step` asks for both.
-Play : { game : Game.State(W, Actions(Act), Ev, Cue), mapper : Mapper(Act), stage : Stage, art : Draw.Handles, enc : Encoder, events : List(Phys.Event) }
+# as `Game.step` asks for both. `art` is in a box, which a turn passes on and does not copy.
+Play : { game : Game.State(W, Actions(Act), Ev, Cue), mapper : Mapper(Act), stage : Stage, art : Box(Draw.Handles), enc : Encoder, events : List(Phys.Event) }
 
 Model : { play : Play, note : Str }
 
@@ -236,7 +236,7 @@ init! = |_flags, ctx| {
 			game: Game.start(game, { rocks: Store.with_capacity(wave_size), shots: Store.with_capacity(2048), wave: 0, turret: 0, broken: False, old: Store.with_capacity(0) }),
 			mapper: Mapper.new({}),
 			stage: Stage.new(picture),
-			art: Draw.no_handles,
+			art: Box.box(Draw.no_handles),
 			enc: Encoder.new({}),
 			events: List.with_capacity(0),
 		},
@@ -252,7 +252,7 @@ turn = |play, i| {
 	(g, x) = Game.step(game, g0, { now_ns: i.now_ns, first: input.first, later: input.later }, RoccoFrame.lend(enc.reset(), i, RoccoFrame.no_cells({}), events))
 	drawn =
 		match i.turn {
-			Vsync => picture_of(stage.turn(), art, g.user, Game.alpha(g), i)
+			Vsync => picture_of(stage.turn(), Box.unbox(art), g.user, Game.alpha(g), i)
 			Arrival(_) => stage.turn()
 		}
 	{ game: Game.sent(g), mapper: input.mapper, stage: drawn.records(x.post.bytes()).finish(), art, enc: x.post, events: x.events }
@@ -271,7 +271,7 @@ out = |play| RoccoFrame.out(play.stage.commands(), play.game)
 load! : Io(Model) => Try({}, [Canceled])
 load! = |io| {
 	match gpu!(io) {
-		Ok({ parts, config, art }) => io.write!(|m| { ..m, play: { ..m.play, stage: Stage.new(config).install(parts), art } })
+		Ok({ parts, config, art }) => io.write!(|m| { ..m, play: { ..m.play, stage: Stage.new(config).install(parts), art: Box.box(art) } })
 		Err(why) => io.write!(|m| { ..m, note: why })
 	}
 	Ok({})

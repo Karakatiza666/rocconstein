@@ -1193,8 +1193,8 @@ want_of = |l, owner, pack, priority| l.want({ owner, pack, priority })
 # Packs that load in any order give the same rows.
 expect {
 	base = test_library(2)
-	forward = load_one(load_one(base->want_of(1, pack_a, 2)->want_of(1, pack_b, 1), 7), 8)
-	backward = load_one(load_one(base->want_of(1, pack_a, 1)->want_of(1, pack_b, 2), 7), 8)
+	forward = load_one(load_one(base |> want_of(1, pack_a, 2) |> want_of(1, pack_b, 1), 7), 8)
+	backward = load_one(load_one(base |> want_of(1, pack_a, 1) |> want_of(1, pack_b, 2), 7), 8)
 	rows = |l| (l.row_of(model_a), l.row_of(model_b))
 	bases = |l| (l.models_of().get(5).map_ok(|r| r.base), l.models_of().get(6).map_ok(|r| r.base))
 	rows(forward) == (5, 6) and rows(backward) == (5, 6) and bases(forward) == (Ok(10), Ok(110)) and bases(backward) == (Ok(110), Ok(10))
@@ -1202,7 +1202,7 @@ expect {
 
 # A model of a pack that is not loaded or not known is a box, and its sound is absent.
 expect {
-	l = test_library(2)->want_of(1, pack_a, 1)
+	l = test_library(2) |> want_of(1, pack_a, 1)
 	unknown : Handle.Pack
 	unknown = { id: 9, ids: 0 }
 	l.row_of(model_a) == 0 and l.row_of(9 * 65536) == 0 and l.sound({ id: 9 * 65536 }) == Err(Absent) and l.sound({ id: model_a }) == Err(Absent) and l.state(unknown) == Absent
@@ -1211,7 +1211,7 @@ expect {
 # The rows, the sound, the image, the data and the bounds of a loaded pack. A second asset of
 # the kind, which the pack does not have, is absent.
 expect {
-	l = load_one(test_library(2)->want_of(1, pack_a, 1), 7)
+	l = load_one(test_library(2) |> want_of(1, pack_a, 1), 7)
 	row_ok = match l.models_of().get(5) {
 		Ok(r) => r.live and r.base == 10 and r.lods == 2 and r.l1.first == 45 and r.l1.count == 15 and r.sheet == 0
 		Err(_) => False
@@ -1230,8 +1230,8 @@ test_keys : Library, U32 -> Try(U32, [Absent])
 test_keys = |l, id| l.clip({ id, seconds: 1, loops: True }).map_ok(|c| c.first_key)
 
 expect {
-	both = load_one(load_one(test_library(2)->want_of(1, pack_a, 2)->want_of(1, pack_b, 1), 7), 8)
-	swapped = load_one(load_one(test_library(1)->want_of(1, pack_a, 1), 7).release(1)->want_of(1, pack_b, 1), 8)
+	both = load_one(load_one(test_library(2) |> want_of(1, pack_a, 2) |> want_of(1, pack_b, 1), 7), 8)
+	swapped = load_one(load_one(test_library(1) |> want_of(1, pack_a, 1), 7).release(1) |> want_of(1, pack_b, 1), 8)
 	test_keys(both, model_a) == Ok(0) and test_keys(both, model_b) == Ok(2)
 		and test_keys(swapped, model_b) == Ok(0) and test_keys(swapped, model_a) == Err(Absent)
 		and swapped.image({ id: model_a }) == Err(Absent) and swapped.image({ id: model_b }).map_ok(|i| i.sheet) == Ok(0)
@@ -1240,7 +1240,7 @@ expect {
 
 # A job describes the load with offsets in bytes and only the files that it reads.
 expect {
-	l = load_one(test_library(2)->want_of(1, pack_a, 1), 7)->want_of(1, pack_b, 1)
+	l = load_one(test_library(2) |> want_of(1, pack_a, 1), 7) |> want_of(1, pack_b, 1)
 	match l.next() {
 		Ok(job) => job.files == ["b.pack", "b.plain"] and job.sheets.map(|s| s.slot) == [1] and job.uploads.map(|u| match u {
 			Buffer(b) => b.offset
@@ -1252,7 +1252,7 @@ expect {
 
 # The wants of one pack stay when another owner releases it.
 expect {
-	l = load_one(test_library(1)->want_of(1, pack_a, 1)->want_of(2, pack_a, 1), 7).release(1)->want_of(3, pack_b, 1)
+	l = load_one(test_library(1) |> want_of(1, pack_a, 1) |> want_of(2, pack_a, 1), 7).release(1) |> want_of(3, pack_b, 1)
 	after = load_one(l, 8)
 	after.state(pack_a) == Ready and after.state(pack_b) != Ready
 }
@@ -1272,12 +1272,12 @@ expect {
 # With room for one pack, a released pack is evicted, its clips are freed, and it loads again
 # later.
 expect {
-	full = load_one(test_library(1)->want_of(1, pack_a, 1), 7).release(1)
+	full = load_one(test_library(1) |> want_of(1, pack_a, 1), 7).release(1)
 	stays = full.state(pack_a) == Ready
-	swapping = full->want_of(1, pack_b, 1)
+	swapping = full |> want_of(1, pack_b, 1)
 	freed = swapping.next().map_ok(|j| (j.free.clips, j.free.sheets))
 	swapped = load_one(swapping, 8)
-	back = load_one(swapped.release(1)->want_of(1, pack_a, 1), 9)
+	back = load_one(swapped.release(1) |> want_of(1, pack_a, 1), 9)
 	stays and freed == Ok(([7], [0])) and swapped.state(pack_a) == Absent and swapped.row_of(model_a) == 0 and swapped.row_of(model_b) == 6
 		and back.state(pack_a) == Ready and back.sound({ id: model_a }) == Ok({ clip: 9, ns: 7000 }) and back.row_of(model_b) == 0
 }
@@ -1289,14 +1289,14 @@ expect {
 	bytes = test_bytes([test_entry("a", 11, []), test_entry("b", 22, []), test_entry("c", 33, [])])
 	config = { ..Library.defaults, vertices: 200, indices: 120, sheets: 2 }
 	start = Library.new(config).indexed(bytes) ?? Library.new(config)
-	both = load_one(load_one(start->want_of(1, pack_a, 1)->want_of(2, pack_b, 1), 7), 8)
-	after = load_one(both.release(2).release(1)->want_of(3, c, 1), 9)
+	both = load_one(load_one(start |> want_of(1, pack_a, 1) |> want_of(2, pack_b, 1), 7), 8)
+	after = load_one(both.release(2).release(1) |> want_of(3, c, 1), 9)
 	after.state(pack_a) == Ready and after.state(pack_b) == Absent and after.state(c) == Ready
 }
 
 # Wanted packs that do not fit give `Failed` with the numbers. A release tries them again.
 expect {
-	stuck = load_one(load_one(test_library(1)->want_of(1, pack_a, 2)->want_of(2, pack_b, 1), 7), 8)
+	stuck = load_one(load_one(test_library(1) |> want_of(1, pack_a, 2) |> want_of(2, pack_b, 1), 7), 8)
 	failed = stuck.state(pack_b) == Failed("no room: the pack needs 100 vertices, and the capacity is 100")
 	progress = stuck.progress(2)
 	retried = load_one(stuck.release(1), 8)
@@ -1307,26 +1307,26 @@ expect {
 expect {
 	bytes = test_bytes([test_entry("a", 11, [2]), test_entry("b", 22, [])])
 	start = Library.new(Library.defaults).indexed(bytes) ?? Library.new(Library.defaults)
-	one = load_one(start->want_of(1, pack_a, 1), 7)
+	one = load_one(start |> want_of(1, pack_a, 1), 7)
 	two = load_one(one, 8)
 	one.progress(1) == { done: 3500, total: 7000, failed: 0 } and !one.ready(1) and two.ready(1) and two.state(pack_b) == Ready and two.next().is_err()
 }
 
 # A failed load gives back its room and its sheet slot, and a new want tries again.
 expect {
-	wanted = test_library(1)->want_of(1, pack_a, 1)
+	wanted = test_library(1) |> want_of(1, pack_a, 1)
 	failed = match wanted.next() {
 		Ok(job) => wanted.begin(job).finish(job, Err("network"))
 		Err(Nothing) => wanted
 	}
 	cleanup = failed.next().map_ok(|j| (j.pack, j.free.sheets))
-	again = load_one(load_one(failed.release(1)->want_of(1, pack_a, 1), 7), 7)
+	again = load_one(load_one(failed.release(1) |> want_of(1, pack_a, 1), 7), 7)
 	failed.state(pack_a) == Failed("network") and failed.progress(1).failed == 1 and cleanup == Ok((0, [0])) and again.ready(1)
 }
 
 # Wants made before the index arrives load after it.
 expect {
-	early = Library.new(Library.defaults)->want_of(1, pack_a, 1)
+	early = Library.new(Library.defaults) |> want_of(1, pack_a, 1)
 	late = load_one(early.indexed(two_packs) ?? early, 7)
 	!early.ready(1) and early.progress(1).failed == 0 and early.next().is_err() and late.ready(1)
 }
@@ -1348,7 +1348,7 @@ expect {
 # A changed index reloads only the changed pack. The other pack keeps its place when the
 # rows move.
 expect {
-	loaded = load_one(load_one(test_library(2)->want_of(1, pack_a, 2)->want_of(1, pack_b, 1), 7), 8)
+	loaded = load_one(load_one(test_library(2) |> want_of(1, pack_a, 2) |> want_of(1, pack_b, 1), 7), 8)
 	changed = test_entry("a", 11, [])
 	more = { ..changed, models: changed.models.concat(changed.models) }
 	reloading = loaded.indexed(test_bytes([more, test_entry("b", 22, [])])) ?? loaded
@@ -1360,7 +1360,7 @@ expect {
 # A pack that changes while it loads keeps its room until the old load ends. The clips of
 # that load are freed.
 expect {
-	wanted = test_library(1)->want_of(1, pack_a, 1)
+	wanted = test_library(1) |> want_of(1, pack_a, 1)
 	match wanted.next() {
 		Ok(job) => {
 			loading = wanted.begin(job)
@@ -1379,7 +1379,7 @@ expect {
 expect {
 	box = { radius: 1, extent: 1, lods: 1, e1: 0, e2: 0, e3: 0, kind: 0, sheet: Pack.no_sheet, base: 0, skinned: False, live: True, casts: True, material0: 0, joint0: 0, joints: 0, l0: { first: 0, count: 36 }, l1: { first: 0, count: 0 }, l2: { first: 0, count: 0 }, l3: { first: 0, count: 0 } }
 	start = Library.new({ ..Library.defaults, packs: [] }).builtin({ models: [box], vertices: 24, indices: 36 })
-	l = load_one((start.indexed(two_packs) ?? start)->want_of(1, pack_a, 1), 7)
+	l = load_one((start.indexed(two_packs) ?? start) |> want_of(1, pack_a, 1), 7)
 	l.models_of().get(0).map_ok(|r| r.live) == Ok(True) and l.models_of().get(5).map_ok(|r| (r.base, r.l0.first)) == Ok((34, 36))
 }
 

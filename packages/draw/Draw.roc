@@ -1,264 +1,440 @@
 import Key
 import Pen
+import gpu.Gfx
 import rb.Store
+import stage.Stage
+import text.Book
+import "sprite.wgsl" as sprite_source : Str
 
-## The sprite batches of a frame. A batch draws the entities of one store, one sprite each (the
-## entity's `draw` method), at the pose between the last two fixed steps. A frame is `begin`
-## (the view uniform), one `batch` per store (one `WriteBuffer` into the shared instance buffer),
-## then `finish` (one render pass with one instanced draw per batch):
+## Sprites and text of a frame, from stores and from functions, in any phase of the `Stage` but
+## `Casters`.
 ##
 ## ```roc
-## draw.begin({ width: 800, height: 600 }).batch(w.rocks, alpha, 10000).batch(w.shots, alpha, 2048).finish()
+## # In a load task, with the config of the stage and the result of `Book.build`
+## made = RoccoGpu.make!(gpu, Draw.kit(config, built))?
+## art = Draw.handles(parts, built, made)
+##
+## # Each frame
+## s2 = s1
+## 	|> Draw.batch(art, Blend(0), w.rocks, alpha)
+## 	|> Draw.paint(art, Screen, w.score, |pen, n| pen.count(gold, { value: n, decimals: 0, plus: Bool.False }, big, { x: 20, y: 40, z: 0 }))
 ## ```
 ##
-## The batches are calls, not a list of closures: a call of a closure from a list costs
-## allocations in each frame on this compiler. The GPU objects come later, from a task: until
-## `ready` gets them, the list is empty.
-Draw :: { pen : Pen, scene : Draw.Scene, ready : Bool, first : U32, mute : Bool, over : Bool }.{
+## The draws of one phase keep the order of the calls. With `Blend`, a larger distance comes first.
+Draw :: [].{
 
-	## The GPU objects, by their handle ids: the target surface or texture, the sprite pipeline
-	## (`Sprites.shape`), its bind group 0 (`Sprites.entries`), the view uniform buffer (16
-	## bytes), the instance buffer (`Draw.instance_bytes` of the batch limits) and the atlas cells.
-	Scene : { target : U64, pipeline : U64, group : U64, view : U64, instances : U64, cells : U32, clear : { r : F32, g : F32, b : F32, a : F32 } }
+	## The GPU objects of a book. Upload the pixels of the book to the texture arrays `pictures`
+	## and `fields`. `cells` is the buffer for the records of `Book.label_put`.
+	Handles : { world : U64, over : U64, group : U64, records : U64, pictures : U64, fields : U64, cells : U64, book : Book }
 
-	## The bytes of the instance buffer for batches of these limits.
-	instance_bytes : List(U32) -> U64
-	instance_bytes = |limits| 16 * limits.fold(0, |n, l| n + l.to_u64())
+	## Handles before the load. Nothing is drawn with them.
+	no_handles : Draw.Handles
+	no_handles = { world: 0, over: 0, group: 0, records: 0, pictures: 0, fields: 0, cells: 0, book: Book.empty }
 
-	## A draw with no GPU objects yet, with room for `capacity` bytes of commands. Call it at
-	## run time (`init!`), not in a top-level constant.
-	new : U64 -> Draw
-	new = |capacity| { pen: Pen.new(Key.make({}), capacity), scene: { target: 0, pipeline: 0, group: 0, view: 0, instances: 0, cells: 1, clear: { r: 0, g: 0, b: 0, a: 1 } }, ready: False, first: 0, mute: False, over: False }
-
-	## The GPU objects are made: the next frame draws.
-	ready : Draw, Draw.Scene -> Draw
-	ready = |draw, scene| {
-		{ pen, scene: _, ready: _, first, mute, over } = draw
-		{ pen, scene, ready: True, first, mute, over }
+	## The objects to make for a book: two pipelines, the cells, the inks and the empty pages.
+	kit : Stage.Config, Book.Built -> Gfx.Kit
+	kit = |config, built| {
+		page = |layers, format| {
+			size: Fixed({ width: built.page, height: built.page }),
+			layers,
+			mips: 1,
+			samples: 1,
+			format,
+			usage: [Sampled, CopyDst],
+			data: [],
+		}
+		buffer = |data| { size: data.len(), usage: [Storage, CopyDst], data }
+		{
+			shapes: [Draw.shape(config, Blend(0)), Draw.shape(config, Over)],
+			buffers: [buffer(built.book.cells()), buffer(built.book.inks())],
+			textures: [page(built.picture_layers, Rgba8), page(built.field_layers, R8)],
+			samplers: [{ filter: Linear, wrap: Clamp, compare: NoCompare, anisotropy: 1 }],
+			groups: [{ shape: 0, group: 1, entries: [Buf(0), Buf(1), Tex(0), Samp(0), Tex(1)] }],
+		}
 	}
 
-	## A new target and its size, after a resize.
-	retarget : Draw, U64 -> Draw
-	retarget = |draw, target| {
-		{ pen, scene, ready: on, first, mute, over } = draw
-		{ pen, scene: { ..scene, target }, ready: on, first, mute, over }
+	handles : Stage.Parts, Book.Built, Gfx.Made -> Draw.Handles
+	handles = |parts, built, made| {
+		at = |list, i| list.get(i) ?? 0
+		{
+			world: at(made.pipelines, 0),
+			over: at(made.pipelines, 1),
+			group: at(made.groups, 0),
+			records: parts.records,
+			pictures: at(made.textures, 0),
+			fields: at(made.textures, 1),
+			cells: at(made.buffers, 0),
+			book: built.book,
+		}
 	}
 
-	## With `True`, `finish` keeps what is in the target instead of clearing it: a HUD over a 3D
-	## pass (`Solid.overlay`). The default is `False`.
-	keep : Draw, Bool -> Draw
-	keep = |draw, on_top| {
-		{ pen, scene, ready: on, first, mute, over: _ } = draw
-		{ pen, scene, ready: on, first, mute, over: on_top }
+	## The pipeline of a phase. `Over` and `Screen` have the same one, and so have all phases in
+	## the world but `Casters`.
+	shape : Stage.Config, Stage.Phase -> Gfx.Shape
+	shape = |config, phase| {
+		# In `Opaque` too, a sprite does not write its depth.
+		fit = Stage.fit_of(config, if (is_late(phase)) Over else Blend(0), Premultiplied)
+		{
+			contract: 1,
+			source: Str.concat(fit.prelude, sprite_source),
+			vertex: "vertex",
+			fragment: "fragment",
+			buffers: [],
+			groups: [fit.group0, Draw.page_slots, fit.records],
+			topology: TriangleStrip,
+			cull: None,
+			depth: fit.depth,
+			color_targets: fit.color_targets,
+			samples: fit.samples,
+			bias: fit.bias,
+		}
 	}
 
-	## Whether `ready` was called.
-	is_ready : Draw -> Bool
-	is_ready = |draw| draw.ready
+	## Group 1 of the pipelines: cells, inks, pictures, sampler, fields.
+	page_slots : List(Gfx.Slot)
+	page_slots = [
+		{ binding: 0, stages: BothStages, kind: Storage({ stride: 32 }) },
+		{ binding: 1, stages: BothStages, kind: Storage({ stride: 32 }) },
+		{ binding: 2, stages: FragmentStage, kind: Texture2dArray },
+		{ binding: 3, stages: FragmentStage, kind: Sampler },
+		{ binding: 4, stages: FragmentStage, kind: Texture2dArray },
+	]
 
-	## Start the frame's commands: the view uniform of a field of `width` by `height` pixels.
-	begin : Draw, { width : U32, height : U32 } -> Draw
-	begin = |draw, size| {
-		{ pen, scene, ready: on, first: _, mute: _, over } = draw
+	## Each entity of a store draws itself with its method `draw`, at its pose between the last
+	## two steps. When the frame buffer is full, the rest is left out.
+	batch : Stage, Draw.Handles, Stage.Phase, Store(e), F32 -> Stage where [e.pose : e -> Store.Pose, e.draw : e, Pen, Store.Pose -> Pen]
+	batch = |stage, art, phase, store, alpha|
+		write(stage, art, phase, |pen| store.fold_drawn(alpha, pen, |p, _, item, at| item.draw(p, at)))
+
+	## Like `batch` for a store in 3D, with the method `draw3`.
+	batch3 : Stage, Draw.Handles, Stage.Phase, Store(e), F32 -> Stage where [e.pose3 : e -> Store.Pose3, e.draw3 : e, Pen, Store.Pose3 -> Pen]
+	batch3 = |stage, art, phase, store, alpha|
+		write(stage, art, phase, |pen| store.fold_drawn3(alpha, pen, |p, _, item, at| item.draw3(p, at)))
+
+	## Drawing that belongs to no store, such as a score. Pass the values as `c`: a function that
+	## captures nothing makes no allocation.
+	paint : Stage, Draw.Handles, Stage.Phase, c, (Pen, c -> Pen) -> Stage
+	paint = |stage, art, phase, c, f| write(stage, art, phase, |pen| f(pen, c))
+
+	## From this frame on, the first image shows the picture of the second one, also inside of
+	## texts, which keep the room of the first one. For example, a button of another gamepad.
+	show_as : Stage, Draw.Handles, Book.Image, Book.Image -> Stage
+	show_as = |stage, art, image, other| {
+		# Empty for a book that is not loaded, so the stage writes nothing.
+		record = art.book.cells().sublist({ start: 32 * other.cell().to_u64(), len: 32 })
+		stage.write({ buffer: art.cells, offset: 32 * image.cell().to_u64() }, |b| b.list(record))
+	}
+}
+
+is_late : Stage.Phase -> Bool
+is_late = |phase|
+	match phase {
+		Over | Screen => True
+		_ => False
+	}
+
+write : Stage, Draw.Handles, Stage.Phase, (Pen -> Pen) -> Stage
+write = |stage, art, phase, f| {
+	# A room starts at a multiple of 32, up to 28 bytes after the last one.
+	most = (stage.left().minus_saturated(28) // 32).to_u32_wrap()
+	if art.world == 0 or most == 0 or phase == Casters {
+		stage
+	} else {
 		key = Key.make({})
-		view = (size.width.to_f32().to_bits(), size.height.to_f32().to_bits(), scene.cells.to_f32().to_bits(), 0)
-		{ pen: if (on) pen.reset(key).write4(key, scene.view, view) else pen.reset(key), scene, ready: on, first: 0, mute: False, over }
-	}
-
-	## One batch: each entity of `store` draws itself (`e.draw`) at its pose between the last two
-	## fixed steps (`alpha`), at most `limit` sprites, after the batches before it in the
-	## instance buffer. Its draw is part of the pass that `finish` writes.
-	batch : Draw, Store(e), F32, U32 -> Draw where [e.pose : e -> Store.Pose, e.draw : e, Pen, Store.Pose -> Pen]
-	batch = |draw, store, alpha, limit| {
-		{ pen, scene, ready: on, first, mute, over } = draw
-		if on and !mute {
-			key = Key.make({})
-			opened = pen.begin_batch(key, scene.instances, first, limit)
-			drawn = store.fold_poses(alpha, opened, |p, item, at| item.draw(p, at))
-			{ pen: drawn.end_batch(key), scene, ready: on, first: first + limit, mute, over }
+		(s1, room) = stage.room(32, |b| f(Pen.over(key, b, most, art.book)).done(key))
+		if room.bytes == 0 {
+			s1
 		} else {
-			{ pen, scene, ready: on, first, mute, over }
+			pipeline = if (is_late(phase)) art.over else art.world
+			quads = { vertices: 4, instances: (room.bytes // 32).to_u32_wrap(), first_vertex: 0, first_instance: (room.offset // 32).to_u32_wrap() }
+			s1.draw(phase, |d| d.pipeline(pipeline).group(1, art.group).group(2, art.records).draw(quads))
 		}
-	}
-
-	## End the frame's commands: one render pass with one instanced draw per batch.
-	finish : Draw -> Draw
-	finish = |draw| {
-		{ pen, scene, ready: on, first, mute, over } = draw
-		if on and !mute {
-			key = Key.make({})
-			{ pen: pen.pass(key, { target: scene.target, keep: over, pipeline: scene.pipeline, group: scene.group, clear: scene.clear }), scene, ready: on, first, mute, over }
-		} else {
-			{ pen, scene, ready: on, first, mute, over }
-		}
-	}
-
-	## With `True`, draw nothing until the next `begin`: `batch` and `finish` do nothing, so the list of an
-	## arrival turn holds no render pass. Posts still go in.
-	quiet : Draw, Bool -> Draw
-	quiet = |draw, on_turn| {
-		{ pen, scene, ready: on, first, mute: _, over } = draw
-		{ pen, scene, ready: on, first, mute: on_turn, over }
-	}
-
-	## A `Post` record for a service in the frame's commands (`Pen.post`), so a `Sim` can seal
-	## into the draw: `sim.seal(draw)`. Call it after `begin`.
-	post : Draw, U32, U64, List(U8) -> Draw
-	post = |draw, port, stamp, data| {
-		{ pen, scene, ready: on, first, mute, over } = draw
-		{ pen: pen.post(port, stamp, data), scene, ready: on, first, mute, over }
-	}
-
-	## The command list of the last frame, for `Frame.Out.commands`: the pen's own list, so the
-	## next frame writes into the same memory. Empty until `ready`, except for posts.
-	commands : Draw -> List(U8)
-	commands = |draw| {
-		list = draw.pen.commands(Key.make({}))
-		if (draw.ready or list.len() > 4) list else []
 	}
 }
 
 # ------------------------------------------------------------ tests
 
-Dot := { x : F32, cell : U32 }.{
-	pose : Dot -> Store.Pose
-	pose = |d| { x: d.x, y: 1, angle: 0 }
-
-	alive : Dot -> Bool
-	alive = |_d| True
-
-	draw : Dot, Pen, Store.Pose -> Pen
-	draw = |d, pen, at| pen.sprite(Pen.sprite_of({ cell: d.cell, size: 1 }), at)
+spec : Book.Spec
+spec = {
+	..Book.tiny,
+	images: [Book.icon("jump", ButtonA), Book.icon("cross", Cross)],
+	words: [{ key: "gold", font: "tiny" }, { key: "go", font: "tiny" }],
+	labels: { count: 1, width: 40, height: 40, font: "tiny" },
 }
 
-words : List(U8) -> List(U32)
-words = |b| {
-	var $out = []
-	var $at = 0.U64
-	while $at + 4 <= b.len() {
-		$out = $out.append(U32.from_le_bytes(b, $at) ?? 0)
-		$at = $at + 4
+# The characters of the built-in font are 0.6 em or 153.6 steps wide, and an icon is 1.2 em.
+built_of : (Str -> Str) -> Book.Built
+built_of = |text_of| {
+	sheets = Book.jobs(spec, text_of).map(
+		|j| match j {
+			Tiny(r) | Host(r) => Book.tiny_sheet(r).sheet
+			File({ metrics: _, image: _, request: r }) => Book.tiny_sheet(r).sheet
+		},
+	)
+	match Book.build(spec, text_of, sheets, []) {
+		Ok(b) => b
+		Err(e) => crash Str.inspect(e)
 	}
-	$out
 }
 
-dots : List(F32) -> Store(Dot)
-dots = |xs| xs.fold(Store.with_capacity(4), |s, x| s.spawn({ x, cell: 2 }).0)
+sample : Book.Built
+sample = built_of(|key| if (key == "gold") "A{n}{jump}" else "a b")
 
-test_scene : Draw.Scene
-test_scene = { target: 11, pipeline: 12, group: 13, view: 14, instances: 15, cells: 4, clear: { r: 0, g: 0, b: 0, a: 1 } }
+shown : Draw.Handles
+shown = Draw.handles({ ..Stage.no_parts, records: 90 }, sample, { pipelines: [71, 72], buffers: [73, 74], textures: [75, 76], samplers: [77], groups: [78] })
 
-expect Draw.instance_bytes([10, 6]) == 256
+ink : Book.InkId
+ink = Book.ink(spec, "tiny")
 
-# Before `ready` a frame has no commands.
-expect {
-	d = Draw.new(256).begin({ width: 8, height: 4 }).batch(dots([1]), 0, 4).finish()
-	d.commands() == [] and !d.is_ready()
+style : Pen.Style
+style = { ink, size: 10, unit: Px, colour: 0x8040_2010, align: Start }
+
+origin : Pen.At
+origin = { x: 0, y: 0, z: 0 }
+
+here : Store.Pose
+here = { x: 1, y: 2, angle: 0 }
+
+white : F32, F32 -> Pen.Sprite
+white = |w, h| { image: Book.white, w, h, tint: 0xFFFF_FFFF }
+
+begun : U64 -> Stage
+begun = |frame_bytes|
+	Stage.new({ ..Stage.flat, frame_bytes }).install(Stage.no_parts).turn().begin(Field({ width: 100, height: 100 }), { width: 100, height: 100, scale: 1 })
+
+u32_at : List(U8), U64 -> U32
+u32_at = |bytes, i| bytes.sublist({ start: 4 * i, len: 4 }).fold_rev(0, |b, n| n * 256 + b.to_u32())
+
+# The commands of a list, each with its words after the head.
+Op : { op : U32, words : List(U32) }
+
+ops_of : Stage -> List(Op)
+ops_of = |stage| {
+	bytes = stage.finish().commands()
+	var $ops = []
+	var $i = 1.U64
+	while 4 * $i < bytes.len() {
+		head = u32_at(bytes, $i)
+		(size, skip) = if (head < 65536) (u32_at(bytes, $i + 1).to_u64(), 2) else (head.shr_zf_wrap(16).to_u64(), 1)
+		at = $i
+		$ops = $ops.append({ op: head.bitwise_and(0xFFFF), words: List.repeat(0.U32, size - skip).map_with_index(|_, k| u32_at(bytes, at + skip + k)) })
+		$i = $i + size
+	}
+	$ops
 }
 
-# The view uniform, one batch per store after the batches before it, one pass.
-expect {
-	d = Draw.new(256).ready(test_scene).begin({ width: 8, height: 4 }).batch(dots([1, 2]), 0, 3).batch(dots([5]), 0, 4).finish()
-	words(d.commands()) == [
-		1,
-		0x0009_0201,
-		14,
-		0,
-		0,
-		16,
-		0x41000000,
-		0x40800000,
-		0x40800000,
-		0,
-		0x0201,
-		14,
-		15,
-		0,
-		0,
-		32,
-		0x3F800000,
-		0x3F800000,
-		0,
-		258,
-		0x40000000,
-		0x3F800000,
-		0,
-		258,
-		0x0201,
-		10,
-		15,
-		48,
-		0,
-		16,
-		0x40A00000,
-		0x3F800000,
-		0,
-		258,
-		0x0009_0101,
-		11,
-		0,
-		0,
-		0,
-		0,
-		0x3F800000,
-		0,
-		0,
-		0x0002_0103,
-		12,
-		0x0004_0104,
-		0,
-		13,
-		0,
-		0x0005_0107,
-		6,
-		2,
-		0,
-		0,
-		0x0005_0107,
-		6,
-		1,
-		0,
-		3,
-		0x0001_0102,
-	]
+# The records of each draw with 4 vertices, 8 words each.
+draws_of : Stage -> List(List(List(U32)))
+draws_of = |stage| {
+	ops = ops_of(stage)
+	# Buffer, offset in two words, bytes, then the frame buffer.
+	data = ops.find_first(|o| o.op == 0x201).map_ok(|o| o.words.drop_first(4)) ?? []
+	ops.keep_oks(
+		|o| match o.words {
+			[4, count, 0, first] if o.op == 0x107 => Ok(List.repeat(first.to_u64(), count.to_u64()).map_with_index(|f, i| data.sublist({ start: 8 * (f + i), len: 8 })))
+			_ => Err({})
+		},
+	)
 }
 
-# The next frame starts again from the contract word; a new target after a resize.
-expect {
-	d0 = Draw.new(256).ready(test_scene).begin({ width: 8, height: 4 }).batch(dots([1, 2]), 0, 3).finish()
-	d = d0.retarget(21).begin({ width: 8, height: 4 }).finish()
-	words(d.commands()) == [1, 0x0009_0201, 14, 0, 0, 16, 0x41000000, 0x40800000, 0x40800000, 0, 0x0009_0101, 21, 0, 0, 0, 0, 0x3F800000, 0, 0, 0x0002_0103, 12, 0x0004_0104, 0, 13, 0, 0x0001_0102]
+painted : (Pen -> Pen) -> List(List(U32))
+painted = |f| draws_of(Draw.paint(begun(8192), shown, Screen, {}, |pen, _| f(pen))).first() ?? []
+
+word_of : List(U32), U64 -> U32
+word_of = |record, i| record.get(i) ?? 0
+
+# The places on the line, in 1/256 em.
+places : List(List(U32)) -> List(U32)
+places = |records| records.map(|r| word_of(r, 4))
+
+# The cells as characters of the font.
+read : List(List(U32)) -> Str
+read = |records| {
+	code_of = |cell| List.repeat(33.U32, 94).map_with_index(|p, i| p + i.to_u32_wrap()).find_first(|c| sample.book.ascii(0, c).bitwise_and(0xFFFF) == cell) ?? 42
+	Str.from_utf8(records.map(|r| code_of(word_of(r, 3).bitwise_and(0xFFFF)).to_u8_wrap())) ?? "?"
 }
 
-# Each frame's batches start at instance 0 again.
+figure : I64, U32 -> Str
+figure = |value, decimals| read(painted(|pen| pen.number({ value, decimals, plus: Bool.False }, style, origin)))
+
+# Sprites.
+
+# A quarter turn is 16384 of 65536. The flag of a world unit is on.
 expect {
-	d0 = Draw.new(256).ready(test_scene).begin({ width: 8, height: 4 }).batch(dots([1]), 0, 3).finish()
-	d = d0.begin({ width: 8, height: 4 }).batch(dots([1]), 0, 3).finish()
-	words(d.commands()).drop_first(10).take_first(6) == [0x0201, 10, 15, 0, 0, 16]
+	image = Book.image(spec, "cross")
+	painted(|pen| pen.sprite({ image, w: 3, h: 4, tint: 0x0403_0201 }, { x: 1, y: 2, angle: 1.5707964 })) == [[(1.F32).to_bits(), (2.F32).to_bits(), 0, 0x0100_0002, (3.F32).to_bits(), (4.F32).to_bits(), 0x0403_0201, 16384]]
 }
 
-# With `keep`, the pass loads the target; `begin` keeps the setting.
+expect painted(|pen| pen.glow(white(1, 1), here)).map(|r| word_of(r, 3)) == [0x0500_0000]
+
+# Negative angles and angles over a turn.
+expect [(-1.571, 49150), (7.855, 16394)].all(|(angle, want)| painted(|pen| pen.sprite(white(1, 1), { ..here, angle })).map(|r| word_of(r, 7)) == [want])
+
+expect painted(|pen| pen.sprite3(white(1, 1), { x: 1, y: 2, z: 3, qx: 1, qy: 0, qz: 0, qw: 0 })).map(|r| (word_of(r, 2), word_of(r, 7))) == [((3.F32).to_bits(), 0)]
+
+# Texts.
+
+# "a b": the space has no record. Word 3 has ink 1 and the flag of a glyph.
 expect {
-	d = Draw.new(256).ready(test_scene).keep(True).begin({ width: 8, height: 4 }).finish()
-	words(d.commands()).drop_first(10).take_first(3) == [0x0009_0101, 11, 1]
+	records = painted(|pen| pen.text(Book.word(spec, "go"), style, { x: 5, y: 6, z: 7 }))
+	read(records) == "ab" and places(records) == [0, 307] and records.all(|r| word_of(r, 0) == (5.F32).to_bits() and word_of(r, 1) == (6.F32).to_bits() and word_of(r, 2) == (7.F32).to_bits() and word_of(r, 3).shr_zf_wrap(16) == 0x0201 and word_of(r, 5) == (10.F32).to_bits() and word_of(r, 6) == 0x8040_2010 and word_of(r, 7) == 0)
+}
+
+expect painted(|pen| pen.text(Book.word(spec, "go"), { ..style, unit: World }, origin)).all(|r| word_of(r, 3).shr_zf_wrap(16) == 0x0301)
+
+# "a b" is 461 steps wide. A place is an i16.
+expect {
+	first = |align| places(painted(|pen| pen.text(Book.word(spec, "go"), { ..style, align }, origin))).first()
+	first(Middle) == Ok(65536 - 230) and first(End) == Ok(65536 - 461)
+}
+
+# "A", the digits from the last to the first, then the icon after them.
+expect {
+	records = painted(|pen| pen.count(Book.word(spec, "gold"), { value: 47, decimals: 0, plus: Bool.False }, style, origin))
+	places(records) == [0, 308, 154, 462] and read(records.take_first(3)) == "A74" and word_of(records.last() ?? [], 3).bitwise_and(0xFFFF) == 1
+}
+
+# A number in a text counts for its width.
+expect {
+	records = painted(|pen| pen.count(Book.word(spec, "gold"), { value: 47, decimals: 0, plus: Bool.False }, { ..style, align: End }, origin))
+	places(records).first() == Ok(65536 - 461 - 308)
+}
+
+# Numbers, from the last digit to the first.
+expect [(0, 0, "0"), (1234, 0, "4321"), (-5, 0, "5-"), (1234, 1, "4.321"), (-4, 1, "4.0-"), (5, 3, "500.0"), (0, 2, "00.0"), (100, 0, "001")].all(|(value, decimals, want)| figure(value, decimals) == want)
+
+expect figure(-9223372036854775808, 0) == "8085774586302733229-" and figure(9223372036854775807, 0) == "7085774586302733229"
+
+# Over 19 decimals count as 19.
+expect figure(1, 99) == "1000000000000000000.0"
+
+# The sign, digits of 154 steps, and the point.
+expect {
+	at = |align| places(painted(|pen| pen.number({ value: 15, decimals: 1, plus: Bool.True }, { ..style, align }, origin)))
+	at(Start) == [462, 308, 154, 0] and at(End) == [65536 - 154, 65536 - 308, 65536 - 462, 65536 - 616]
+}
+
+expect read(painted(|pen| pen.number({ value: 0, decimals: 0, plus: Bool.True }, style, origin))) == "0"
+
+expect {
+	label = |align| painted(|pen| pen.label(Book.label(spec, 0), { ..style, align }, origin)).map(|r| (word_of(r, 3), word_of(r, 4)))
+	label(Start) == [(0x0201_0003, 0)] and label(Middle) == [(0x0A01_0003, 0)] and label(End) == [(0x1201_0003, 0)]
 }
 
 expect {
-	d = Draw.new(256).ready(test_scene).keep(True).keep(False).begin({ width: 8, height: 4 }).finish()
-	words(d.commands()).drop_first(10).take_first(3) == [0x0009_0101, 11, 0]
+	records = painted(|pen| pen.dangerous_str("a é!", style, origin))
+	read(records) == "a!" and places(records) == [0, 308]
 }
 
-# A post goes out before the GPU objects are there, and with no pass in an arrival turn.
+# A full buffer.
+
+# What does not fit is left out whole, and what fits after it is drawn.
 expect {
-	d = Draw.new(256).begin({ width: 8, height: 4 }).post(3, 5, [9])
-	words(d.commands()) == [1, 0x0006_0601, 3, 5, 0, 1, 9]
+	filled = |f| draws_of(Draw.paint(begun(8192), shown, Screen, {}, |pen, _| f(fill(pen, pen.room() - 1)))).first() ?? []
+	spare = fill_count({})
+	word = |pen| pen.text(Book.word(spec, "go"), style, origin)
+	number = |pen| pen.number({ value: 12, decimals: 0, plus: Bool.False }, style, origin)
+	count = |pen| pen.count(Book.word(spec, "gold"), { value: 1, decimals: 0, plus: Bool.False }, style, origin)
+	string = |pen| pen.dangerous_str("ab", style, origin)
+	last = |pen| pen.sprite(white(9, 9), here).sprite(white(8, 8), here).label(Book.label(spec, 0), style, origin)
+	[word, number, count, string].all(|f| filled(|pen| last(f(pen))).map(|r| word_of(r, 4)).drop_first(spare - 1) == [(9.F32).to_bits()])
 }
 
-expect Draw.new(256).begin({ width: 8, height: 4 }).commands() == []
+fill : Pen, U32 -> Pen
+fill = |pen, n| if (n == 0) pen else fill(pen.sprite(white(1, 1), here), n - 1)
 
-# A quiet frame has its view uniform and posts, and no batch or pass until the next `begin`.
+fill_count : {} -> U64
+fill_count = |_| (draws_of(Draw.paint(begun(8192), shown, Screen, {}, |pen, _| fill(pen, 1000))).first() ?? []).len()
+
+# Room for the text and not for its number.
+expect painted(|pen| fill(pen, pen.room() - 3).count(Book.word(spec, "gold"), { value: 1250, decimals: 0, plus: Bool.False }, style, origin)).len() == fill_count({}) - 3
+
+# After a room of 4 bytes, in a buffer with a size that is no multiple of 32.
 expect {
-	d = Draw.new(256).ready(test_scene).begin({ width: 8, height: 4 }).quiet(True).batch(dots([1]), 0, 3).finish()
-	words(d.commands()) == [1, 0x0009_0201, 14, 0, 0, 16, 0x41000000, 0x40800000, 0x40800000, 0]
-		and words(d.begin({ width: 8, height: 4 }).batch(dots([1]), 0, 3).finish().commands()).len() > 20
+	s = Draw.paint(begun(8220).room(4, |b| b.u32(1)).0, shown, Screen, {}, |pen, _| fill(pen, 1000))
+	draws_of(s).len() == 1 and s.stats().dropped == 0
+}
+
+# Every record counts once.
+expect {
+	used = |f| {
+		before = Pen.room
+		records = painted(
+			|pen| {
+				next = f(pen)
+				fill(next, before(pen) - before(next))
+			},
+		)
+		records.len()
+	}
+	used(|pen| pen.dangerous_str("a é!", style, origin)) == 4 and used(|pen| pen.text(Book.word(spec, "go"), style, origin)) == 4 and used(|pen| pen.count(Book.word(spec, "gold"), { value: -47, decimals: 1, plus: Bool.False }, style, origin)) == 12 and used(|pen| pen.label(Book.label(spec, 0), style, origin)) == 2
+}
+
+# Batches.
+
+Rock := { x : F32, z : F32 }.{
+	pose : Rock -> Store.Pose
+	pose = |r| { x: r.x, y: 0, angle: 0 }
+
+	draw : Rock, Pen, Store.Pose -> Pen
+	draw = |r, pen, at| pen.sprite({ image: Book.white, w: r.z, h: 1, tint: 0 }, at)
+
+	pose3 : Rock -> Store.Pose3
+	pose3 = |r| { x: r.x, y: 0, z: r.z, qx: 0, qy: 0, qz: 0, qw: 1 }
+
+	draw3 : Rock, Pen, Store.Pose3 -> Pen
+	draw3 = |r, pen, at| pen.sprite3({ image: Book.white, w: r.z, h: 1, tint: 0 }, at)
+}
+
+rock : F32, F32 -> Rock
+rock = |x, z| { x, z }
+
+# Two batches of one phase stay in order, and each draws its own records.
+expect {
+	flat = Store.with_capacity(4).spawn(rock(1, 5)).0.spawn(rock(2, 6)).0
+	deep = Store.with_capacity3(4).spawn3(rock(3, 7)).0
+	s = Draw.batch3(Draw.batch(begun(8192), shown, Over, flat, 1), shown, Over, deep, 1)
+	draws_of(s).map(|d| d.map(|r| (word_of(r, 0), word_of(r, 2), word_of(r, 4)))) == [[((1.F32).to_bits(), 0, (5.F32).to_bits()), ((2.F32).to_bits(), 0, (6.F32).to_bits())], [((3.F32).to_bits(), (7.F32).to_bits(), (7.F32).to_bits())]]
+}
+
+# The world phases have pipeline 71, `Over` and `Screen` have 72.
+expect {
+	one = |phase| Draw.paint(begun(8192), shown, phase, {}, |pen, _| pen.sprite(white(1, 1), here))
+	pipelines = |phase| ops_of(one(phase)).keep_if(|o| o.op == 0x103).map(|o| o.words)
+	groups = ops_of(one(Screen)).keep_if(|o| o.op == 0x104).map(|o| o.words.take_first(2))
+	[Opaque, Sky, Blend(2), Debug].all(|p| pipelines(p) == [[71]]) and pipelines(Over) == [[72]] and pipelines(Screen) == [[72]] and ops_of(one(Casters)) == ops_of(begun(8192)) and groups.contains([1, 78]) and groups.contains([2, 90])
+}
+
+# No draw without pipelines, without records and with a full buffer.
+expect {
+	one = |s, handles| Draw.paint(s, handles, Screen, {}, |pen, _| pen.sprite(white(1, 1), here))
+	nothing = Draw.paint(begun(8192), shown, Screen, {}, |pen, _| pen)
+	full = Draw.paint(begun(8192), shown, Screen, {}, |pen, _| fill(pen, 1000))
+	draws_of(one(begun(8192), Draw.no_handles)).is_empty() and draws_of(nothing).is_empty() and draws_of(one(full, shown)).len() == 1 and one(full, shown).stats().dropped == 0
+}
+
+# `show_as` writes the cell of "cross" over the one of "jump".
+expect {
+	(jump, cross) = (Book.image(spec, "jump"), Book.image(spec, "cross"))
+	writes = ops_of(Draw.show_as(begun(8192), shown, jump, cross)).keep_if(|o| o.op == 0x201 and o.words.first() == Ok(73))
+	record = sample.book.cells().sublist({ start: 64, len: 32 })
+	writes.map(|o| o.words) == [[73, 32, 0, 32].concat(List.repeat(0.U32, 8).map_with_index(|_, i| u32_at(record, i)))] and ops_of(Draw.show_as(begun(8192), Draw.no_handles, jump, cross)).len() == ops_of(begun(8192)).len()
+}
+
+# The kit.
+
+expect {
+	kit = Draw.kit(Stage.solid, sample)
+	sizes = kit.textures.map(|t| (t.size, t.layers, t.format))
+	sizes == [(Fixed({ width: 1024, height: 1024 }), 1, Rgba8), (Fixed({ width: 1024, height: 1024 }), 1, R8)] and kit.buffers.map(|b| b.data) == [sample.book.cells(), sample.book.inks()] and kit.buffers.all(|b| b.size == b.data.len()) and kit.groups.map(|g| (g.group, g.entries.len())) == [(1, Draw.page_slots.len())]
+}
+
+# A sprite tests the depth of the world and does not write it. `Over` has no depth.
+expect {
+	(world, over) = (Draw.shape(Stage.solid, Opaque), Draw.shape(Stage.solid, Screen))
+	writes = match world.depth {
+		Depth(d) => d.write
+		NoDepth => True
+	}
+	!writes and over.depth == NoDepth and world.groups.len() == 3 and world.source != over.source
 }

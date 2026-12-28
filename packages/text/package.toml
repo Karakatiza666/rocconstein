@@ -1,0 +1,4 @@
+description = "Images, fonts and texts of a game picture as ids, and the layout of glyphs"
+tags = ["game", "text", "font", "sdf"]
+license = "UPL-1.0"
+docs = "https://github.com/Karakatiza666/rocconstein/tree/main/packages/text"

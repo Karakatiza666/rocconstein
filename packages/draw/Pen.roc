@@ -1,384 +1,253 @@
 import Key
 import rb.Store
+import stage.Stage
+import text.Book
 
-## The draw encoder of rocconstein. It holds the GPU command list of the frame (contract 1 of
-## the roc-boink command list: little-endian words, a header word with the op in the low 16
-## bits and the length in words in the high 16). A draw function gets a `Pen` and appends one
-## sprite with `sprite`; it never gets the bytes. The engine methods need a `Key`, which only
-## draw can make, so user code cannot take the list, clear it or open a batch.
+## What a drawing function writes with: sprites, numbers and texts. Each one is a record of
+## 32 bytes in the frame buffer, and `sprite.wgsl` draws them all, so one batch can mix them.
+## User code gets a `Pen` from `Draw` and never the bytes.
 ##
-## A batch is one `WriteBuffer` (0x0201, in the long form: the header word holds the op only and
-## the next word the length) of the instances of one paint. The engine opens it before the draw
-## functions run and patches its length and byte count after them, so no list of draws is built.
-## The list keeps its capacity from frame to frame: `reset` keeps it.
-Pen :: { bytes : List(U8), open : U64, count : U32, limit : U32, batches : List(U32) }.{
+## A size has the unit of the phase: a unit of the world, or a CSS pixel in `Screen`. Colours
+## are sRGB with straight alpha, r in the low byte.
+Pen :: { out : Stage.Bytes, left : U32, book : Book }.{
 
-	## A sprite of the atlas: its cell and its size in pixels. Made by `sprite_of`.
-	Sprite :: { look : U32 }.{
+	## `w` and `h` are the size of the image, and `tint` multiplies its colour.
+	Sprite : { image : Book.Image, w : F32, h : F32, tint : U32 }
 
-		## The instance word of the sprite: the cell in bits 0 to 7, the size in bits 8 to 31.
-		look : Pen.Sprite -> U32
-		look = |s| s.look
-	}
+	## `size` is the em. `Px` is in CSS pixels, also for a text in the world.
+	Style : { ink : Book.InkId, size : F32, unit : [Px, World], colour : U32, align : [Start, Middle, End] }
 
-	## The sprite of atlas cell `cell` (0 to 255) drawn `size` pixels wide and high.
-	sprite_of : { cell : U32, size : U32 } -> Pen.Sprite
-	sprite_of = |{ cell, size }| { look: cell.min(255) + 256 * size.min(0xFF_FFFF) }
+	## `value` 1234 with 1 of `decimals` is 123.4. `plus` puts a sign before a number above 0.
+	Figure : { value : I64, decimals : U32, plus : Bool }
 
-	## Append one sprite to the open batch: x, y, angle and the look, four words. A sprite past
-	## the batch's limit, or outside a batch, is dropped.
+	## A point on the baseline of a text.
+	At : { x : F32, y : F32, z : F32 }
+
+	## A sprite with its middle at the pose. A positive angle turns it clockwise on the screen.
 	sprite : Pen, Pen.Sprite, Store.Pose -> Pen
-	sprite = |pen, s, at| {
-		{ bytes, open, count, limit, batches } = pen
-		if count < limit {
-			{
-				bytes: bytes |> word(at.x.to_bits()) |> word(at.y.to_bits()) |> word(at.angle.to_bits()) |> word(s.look),
-				open,
-				count: count + 1,
-				limit,
-				batches,
-			}
+	sprite = |pen, s, at| quad(pen, s, { x: at.x, y: at.y, z: 0 }, at.angle, flag_world)
+
+	## A sprite that adds its light to the picture behind it.
+	glow : Pen, Pen.Sprite, Store.Pose -> Pen
+	glow = |pen, s, at| quad(pen, s, { x: at.x, y: at.y, z: 0 }, at.angle, flag_world + flag_add)
+
+	## A sprite in 3D. It faces the camera, so the rotation of the pose has no effect.
+	sprite3 : Pen, Pen.Sprite, Store.Pose3 -> Pen
+	sprite3 = |pen, s, at| quad(pen, s, { x: at.x, y: at.y, z: at.z }, 0, flag_world)
+
+	## A text of the book. A `{n}` in it takes no room. A text that does not fit into the frame
+	## buffer is left out whole.
+	text : Pen, Book.Word, Pen.Style, Pen.At -> Pen
+	text = |pen, word, style, at| {
+		{ out, left, book } = pen
+		run = book.run(word)
+		if run.count > left {
+			{ out, left, book }
 		} else {
-			{ bytes, open, count, limit, batches }
+			line = { at, look: look_of(style), size: style.size, colour: style.colour }
+			x = aligned(style.align, run.width)
+			{ out: entries(out, book, line, x, run.first, run.first + run.count), left: left - run.count, book }
 		}
 	}
 
-	## The sprites of the open batch so far.
-	batch_len : Pen -> U32
-	batch_len = |pen| pen.count
-
-	## Engine: a list with room for `capacity` bytes.
-	new : Key, U64 -> Pen
-	new = |_key, capacity| { bytes: List.with_capacity(capacity) |> word(1), open: 0, count: 0, limit: 0, batches: List.with_capacity(16) }
-
-	## Engine: the list with the contract word only, at the same capacity.
-	reset : Pen, Key -> Pen
-	reset = |pen, _key| {
-		{ bytes, open: _, count: _, limit: _, batches } = pen
-		{ bytes: bytes.clear() |> word(1), open: 0, count: 0, limit: 0, batches: batches.clear() }
-	}
-
-	## Engine: `WriteBuffer` of four words at byte 0 of `buffer`.
-	write4 : Pen, Key, U64, (U32, U32, U32, U32) -> Pen
-	write4 = |pen, _key, buffer, (a, b, c, d)| {
-		{ bytes, open, count, limit, batches } = pen
-		{
-			bytes: bytes |> word(0x0201 + 65536 * 9) |> word(buffer.to_u32_wrap()) |> word(0) |> word(0) |> word(16) |> word(a) |> word(b) |> word(c) |> word(d),
-			open,
-			count,
-			limit,
-			batches,
+	## A number in the font of the ink. All digits are as wide as the widest one.
+	number : Pen, Pen.Figure, Pen.Style, Pen.At -> Pen
+	number = |pen, figure, style, at| {
+		{ out, left, book } = pen
+		digits = shape_of(book, style.ink.font(), figure)
+		if digits.count > left {
+			{ out, left, book }
+		} else {
+			line = { at, look: look_of(style), size: style.size, colour: style.colour }
+			end = aligned(style.align, digits.width) + digits.width
+			{ out: put_figure(out, book, line, end, digits, 0, digits.value), left: left - digits.count, book }
 		}
 	}
 
-	## Engine: open a batch of at most `limit` sprites, written to `buffer` from instance
-	## `first` (16 bytes an instance).
-	begin_batch : Pen, Key, U64, U32, U32 -> Pen
-	begin_batch = |pen, _key, buffer, first, limit| {
-		{ bytes, open: _, count: _, limit: _, batches } = pen
-		offset = 16 * first.to_u64()
-		at = bytes.len()
-		{
-			bytes: bytes |> word(0x0201) |> word(6) |> word(buffer.to_u32_wrap()) |> word(offset.to_u32_wrap()) |> word(offset.shr_zf_wrap(32).to_u32_wrap()) |> word(0),
-			open: at,
-			count: 0,
-			limit,
-			batches: batches.append(first),
+	## A text of the book with a number in the place of its `{n}`, in the font of the text.
+	count : Pen, Book.Word, Pen.Figure, Pen.Style, Pen.At -> Pen
+	count = |pen, word, figure, style, at| {
+		{ out, left, book } = pen
+		run = book.run(word)
+		digits = shape_of(book, run.font, figure)
+		if run.count + digits.count > left {
+			{ out, left, book }
+		} else {
+			line = { at, look: look_of(style), size: style.size, colour: style.colour }
+			x = aligned(style.align, run.width + digits.width)
+			split = run.first + run.before
+			before = entries(out, book, line, x, run.first, split)
+			middle = put_figure(before, book, line, x + run.at + digits.width, digits, 0, digits.value)
+			{ out: entries(middle, book, line, x + digits.width, split, run.first + run.count), left: left - run.count - digits.count, book }
 		}
 	}
 
-	## Engine: close the batch: patch its length and byte count in place.
-	end_batch : Pen, Key -> Pen
-	end_batch = |pen, _key| {
-		{ bytes, open, count, limit: _, batches } = pen
-		{
-			bytes: bytes |> patch(open + 4, 6 + 4 * count) |> patch(open + 20, 16 * count),
-			open: 0,
-			count: 0,
-			limit: 0,
-			batches: batches.append(count),
-		}
-	}
-
-	## Engine: one render pass into `target`, cleared to `clear` (with `keep`, what is in the
-	## target stays), that draws each batch of the frame with `pipeline` and bind group `group`
-	## (group 0): 6 vertices an instance.
-	pass : Pen, Key, { target : U64, keep : Bool, pipeline : U64, group : U64, clear : { r : F32, g : F32, b : F32, a : F32 } } -> Pen
-	pass = |pen, _key, p| {
-		{ bytes, open, count, limit, batches } = pen
-		load = if (p.keep) 1 else 0
-		head = bytes
-			|> word(0x0101 + 65536 * 9)
-			|> word(p.target.to_u32_wrap())
-			|> word(load)
-			|> word(p.clear.r.to_bits())
-			|> word(p.clear.g.to_bits())
-			|> word(p.clear.b.to_bits())
-			|> word(p.clear.a.to_bits())
-			|> word(0)
-			|> word(0)
-			|> word(0x0103 + 65536 * 2)
-			|> word(p.pipeline.to_u32_wrap())
-			|> word(0x0104 + 65536 * 4)
-			|> word(0)
-			|> word(p.group.to_u32_wrap())
-			|> word(0)
-		var $out = head
-		var $i = 0.U64
-		while $i + 1 < batches.len() {
-			first = batches.get($i) ?? 0
-			n = batches.get($i + 1) ?? 0
-			if n > 0 {
-				$out = $out |> word(0x0107 + 65536 * 5) |> word(6) |> word(n) |> word(0) |> word(first)
+	## The text in a label slot of the book.
+	label : Pen, Book.Image, Pen.Style, Pen.At -> Pen
+	label = |pen, slot, style, at| {
+		{ out, left, book } = pen
+		if left == 0 {
+			{ out, left, book }
+		} else {
+			# The shader knows the width of a label, so it moves the box.
+			shift = match style.align {
+				Start => 0
+				Middle => flag_middle
+				End => flag_end
 			}
-			$i = $i + 2
-		}
-		{ bytes: $out |> word(0x0102 + 65536), open, count, limit, batches }
-	}
-
-	## Engine: one word (for the records of `Solid`).
-	put : Pen, Key, U32 -> Pen
-	put = |pen, _key, w| {
-		{ bytes, open, count, limit, batches } = pen
-		{ bytes: bytes |> word(w), open, count, limit, batches }
-	}
-
-	## Engine: two words (for the instances of `Solid`).
-	put2 : Pen, Key, U32, U32 -> Pen
-	put2 = |pen, _key, a, b| {
-		{ bytes, open, count, limit, batches } = pen
-		both = a.to_u64() + b.to_u64() * 4294967296
-		{ bytes: both.append_le_bytes_to(bytes, 8) ?? [], open, count, limit, batches }
-	}
-
-	## Engine: open a `WriteBuffer` (in the long form) at byte `offset` of `buffer`. The words
-	## put after it are its data, until `close_write`.
-	open_write : Pen, Key, U64, U64 -> Pen
-	open_write = |pen, _key, buffer, offset| {
-		{ bytes, open: _, count, limit, batches } = pen
-		at = bytes.len()
-		{
-			bytes: bytes |> word(0x0201) |> word(6) |> word(buffer.to_u32_wrap()) |> word(offset.to_u32_wrap()) |> word((offset // 4294967296).to_u32_wrap()) |> word(0),
-			open: at,
-			count,
-			limit,
-			batches,
+			{ out: put(out, at, look_of(style) + shift + slot.cell(), 0, style.size, style.colour, 0), left: left - 1, book }
 		}
 	}
 
-	## Engine: append the records of another command list, without its contract word.
-	append : Pen, Key, List(U8) -> Pen
-	append = |pen, _key, list| {
-		{ bytes, open, count, limit, batches } = pen
-		rest = list.sublist({ start: 4, len: list.len() })
-		{ bytes: bytes.concat(rest), open, count, limit, batches }
-	}
-
-	## Engine: close the write that `open_write` opened: patch its length and byte count from
-	## the words after it.
-	close_write : Pen, Key -> Pen
-	close_write = |pen, _key| {
-		{ bytes, open, count, limit, batches } = pen
-		data = (bytes.len() - open - 24).to_u32_wrap()
-		{ bytes: bytes |> patch(open + 4, 6 + data // 4) |> patch(open + 20, data), open: 0, count, limit, batches }
-	}
-
-	## `Post` (0x0601): the bytes for the service of port `port`, with the number `stamp`. A
-	## physics world in a Worker uses it (`Sim.seal`).
-	post : Pen, U32, U64, List(U8) -> Pen
-	post = |pen, port, stamp, data| {
-		{ bytes, open, count, limit, batches } = pen
-		len = data.len()
-		n = 5 + (len + 3) // 4
-		head = if (n <= 65535) bytes |> word(0x0601 + 65536 * n.to_u32_wrap()) else bytes |> word(0x0601) |> word((n + 1).to_u32_wrap())
-		var $out = (head |> word(port) |> word(stamp.to_u32_wrap()) |> word(stamp.shr_zf_wrap(32).to_u32_wrap()) |> word(len.to_u32_wrap())).concat(data)
-		while $out.len() % 4 != 0 {
-			$out = $out.append(0)
+	## Debug text that is not in the book: ASCII, in the font of the ink. It reads a string for
+	## each call and allocates. A character without a glyph is left out.
+	dangerous_str : Pen, Str, Pen.Style, Pen.At -> Pen
+	dangerous_str = |pen, string, style, at| {
+		{ out, left, book } = pen
+		font = style.ink.font()
+		glyphs = string.to_utf8().map(|b| book.ascii(font, b.to_u32()))
+		inked = glyphs.count_if(|g| cell_of(g) != 0).to_u32_wrap()
+		if inked > left {
+			{ out, left, book }
+		} else {
+			line = { at, look: look_of(style), size: style.size, colour: style.colour }
+			start = aligned(style.align, glyphs.fold(0, |w, g| w + way(g)))
+			(written, _) = glyphs.fold((out, start), |(b, x), g| (glyph(b, line, g, x), x + way(g)))
+			{ out: written, left: left - inked, book }
 		}
-		{ bytes: $out, open, count, limit, batches }
 	}
 
-	## Engine: the command list, for `Frame.Out.commands`.
-	commands : Pen, Key -> List(U8)
-	commands = |pen, _key| pen.bytes
+	## How many more records fit.
+	room : Pen -> U32
+	room = |pen| pen.left
 
-	## Escape hatch: one record that `Pen` has no method for, op and argument words. The host
-	## checks it and reports `CommandInvalid` for a bad one.
-	dangerous_record : Pen, U32, List(U32) -> Pen
-	dangerous_record = |pen, op, args| {
-		{ bytes, open, count, limit, batches } = pen
-		len = args.len() + 1
-		head = if (len <= 65535) bytes |> word(op.bitwise_and(0xFFFF) + 65536 * len.to_u32_wrap()) else bytes |> word(op.bitwise_and(0xFFFF)) |> word((len + 1).to_u32_wrap())
-		{ bytes: args.fold(head, |b, a| b |> word(a)), open, count, limit, batches }
+	# For `Draw`. Only this package can make a `Key`.
+
+	over : Key, Stage.Bytes, U32, Book -> Pen
+	over = |_, out, left, book| { out, left, book }
+
+	done : Pen, Key -> Stage.Bytes
+	done = |pen, _| pen.out
+}
+
+# Word 3 of a record: the cell in 16 bits, the ink in 8 bits, then these flags. `flag_world`:
+# the size is in units of the phase and not in CSS pixels. `flag_glyph`: the box is the one of
+# the cell on a line of text, and word 4 has the place on the line. `flag_add`: the record adds
+# its colour. `flag_middle` and `flag_end`: where the anchor of a label is.
+flag_world : U32
+flag_world = 0x0100_0000
+
+flag_glyph : U32
+flag_glyph = 0x0200_0000
+
+flag_add : U32
+flag_add = 0x0400_0000
+
+flag_middle : U32
+flag_middle = 0x0800_0000
+
+flag_end : U32
+flag_end = 0x1000_0000
+
+# One record. `place` is the place on the line of a glyph, or the bits of the width of a sprite.
+put : Stage.Bytes, Pen.At, U32, U32, F32, U32, U32 -> Stage.Bytes
+put = |out, at, look, place, height, colour, turn|
+	out.two(at.x.to_bits(), at.y.to_bits()).two(at.z.to_bits(), look).two(place, height.to_bits()).two(colour, turn)
+
+quad : Pen, Pen.Sprite, Pen.At, F32, U32 -> Pen
+quad = |pen, s, at, angle, flags| {
+	{ out, left, book } = pen
+	if left == 0 {
+		{ out, left, book }
+	} else {
+		# 65536 is a full turn.
+		turn = (angle * 10430.378).to_i64_wrap().to_u32_wrap().bitwise_and(0xFFFF)
+		{ out: put(out, at, flags + s.image.cell(), s.w.to_bits(), s.h, s.tint, turn), left: left - 1, book }
 	}
 }
 
-# Append a little-endian word.
-word : List(U8), U32 -> List(U8)
-word = |b, w|
-	# One bulk append. The fallback must not name `b`: that keeps a second reference to the
-	# list, and each append copies it. `Err` is only for a count over 8.
-	w.to_u64().append_le_bytes_to(b, 4) ?? []
+# What the glyphs of one text have in common.
+Line : { at : Pen.At, look : U32, size : F32, colour : U32 }
 
-# Write the word at byte `at` in place.
-patch : List(U8), U64, U32 -> List(U8)
-patch = |b, at, w| {
-	b0 = b.set(at, w.to_u8_wrap()) ?? []
-	b1 = b0.set(at + 1, w.shr_zf_wrap(8).to_u8_wrap()) ?? []
-	b2 = b1.set(at + 2, w.shr_zf_wrap(16).to_u8_wrap()) ?? []
-	b2.set(at + 3, w.shr_zf_wrap(24).to_u8_wrap()) ?? []
-}
-
-# ------------------------------------------------------------ tests
-
-# The words of a list.
-words : List(U8) -> List(U32)
-words = |b| {
-	var $out = []
-	var $at = 0.U64
-	while $at + 4 <= b.len() {
-		$out = $out.append(U32.from_le_bytes(b, $at) ?? 0)
-		$at = $at + 4
+look_of : Pen.Style -> U32
+look_of = |style| {
+	unit = match style.unit {
+		Px => 0
+		World => flag_world
 	}
-	$out
+	flag_glyph + unit + style.ink.index() * 65536
 }
 
-k : Key
-k = Key.make({})
-
-pose : F32, F32, F32 -> Store.Pose
-pose = |x, y, angle| { x, y, angle }
-
-dot : Pen.Sprite
-dot = Pen.sprite_of({ cell: 3, size: 10 })
-
-expect dot.look() == 3 + 2560 and Pen.sprite_of({ cell: 300, size: 2 }).look() == 255 + 512
-
-expect words(Pen.new(k, 64).commands(k)) == [1]
-
-# A batch: the long form, its length and byte count patched after two sprites.
-expect {
-	pen = Pen.new(k, 64).begin_batch(k, 7, 3, 10).sprite(dot, pose(1, 2, 0.5)).sprite(dot, pose(3, 4, 0)).end_batch(k)
-	words(pen.commands(k)) == [1, 0x0201, 14, 7, 48, 0, 32, 0x3F800000, 0x40000000, 0x3F000000, 2563, 0x40400000, 0x40800000, 0, 2563]
-}
-
-# An empty batch has length 6 and no bytes.
-expect words(Pen.new(k, 64).begin_batch(k, 7, 0, 10).end_batch(k).commands(k)) == [1, 0x0201, 6, 7, 0, 0, 0]
-
-# Past the limit, and outside a batch, a sprite is dropped.
-expect {
-	pen = Pen.new(k, 64).begin_batch(k, 7, 0, 1).sprite(dot, pose(1, 1, 1)).sprite(dot, pose(2, 2, 2))
-	pen.batch_len() == 1 and words(pen.end_batch(k).sprite(dot, pose(5, 5, 5)).commands(k)) == [1, 0x0201, 10, 7, 0, 0, 16, 0x3F800000, 0x3F800000, 0x3F800000, 2563]
-}
-
-# A big first instance: the offset's high word.
-expect words(Pen.new(k, 64).begin_batch(k, 7, 0x1000_0000, 1).end_batch(k).commands(k)) == [1, 0x0201, 6, 7, 0, 1, 0]
-
-# The pass draws each batch that has sprites, from its first instance.
-expect {
-	pen = Pen.new(k, 64)
-		.begin_batch(k, 7, 0, 4)
-		.sprite(dot, pose(0, 0, 0))
-		.end_batch(k)
-		.begin_batch(k, 7, 4, 4)
-		.end_batch(k)
-		.begin_batch(k, 7, 8, 4)
-		.sprite(dot, pose(0, 0, 0))
-		.sprite(dot, pose(0, 0, 0))
-		.end_batch(k)
-		.pass(k, { target: 5, keep: Bool.False, pipeline: 6, group: 9, clear: { r: 0, g: 0.5, b: 1, a: 1 } })
-	tail = words(pen.commands(k)).drop_first(1 + 10 + 6 + 14)
-	tail == [0x0009_0101, 5, 0, 0, 0x3F000000, 0x3F800000, 0x3F800000, 0, 0, 0x0002_0103, 6, 0x0004_0104, 0, 9, 0, 0x0005_0107, 6, 1, 0, 0, 0x0005_0107, 6, 2, 0, 8, 0x0001_0102]
-}
-
-# With `keep`, the pass loads the target.
-expect words(Pen.new(k, 64).pass(k, { target: 5, keep: Bool.True, pipeline: 6, group: 9, clear: { r: 0, g: 0, b: 0, a: 0 } }).commands(k)).take_first(4) == [1, 0x0009_0101, 5, 1]
-
-# `append` puts the records of another list after these, without its contract word.
-expect words(Pen.new(k, 64).put(k, 7).append(k, Pen.new(k, 64).put(k, 8).put(k, 9).commands(k)).commands(k)) == [1, 7, 8, 9]
-
-expect words(Pen.new(k, 64).append(k, []).commands(k)) == [1]
-
-# reset keeps the contract word only; the batches of the last frame are gone.
-expect {
-	pen = Pen.new(k, 64).begin_batch(k, 7, 0, 4).sprite(dot, pose(0, 0, 0)).end_batch(k).reset(k)
-	words(pen.pass(k, { target: 1, keep: Bool.False, pipeline: 2, group: 3, clear: { r: 0, g: 0, b: 0, a: 0 } }).commands(k)) == [1, 0x0009_0101, 1, 0, 0, 0, 0, 0, 0, 0, 0x0002_0103, 2, 0x0004_0104, 0, 3, 0, 0x0001_0102]
-}
-
-expect words(Pen.new(k, 64).write4(k, 4, (1, 2, 3, 4)).commands(k)) == [1, 0x0009_0201, 4, 0, 0, 16, 1, 2, 3, 4]
-
-expect words(Pen.new(k, 64).dangerous_record(0x1_0105, [1, 2]).commands(k)) == [1, 0x0003_0105]
-	.concat([1, 2])
-
-# A record of more than 65535 words takes the long form.
-expect {
-	big = Pen.new(k, 64).dangerous_record(0x0201, List.repeat(0, 65535)).commands(k)
-	head = words(big.sublist({ start: 4, len: 8 }))
-	head == [0x0201, 65537] and big.len() == 4 + 4 * 65537
-}
-
-expect patch([9, 9, 9, 9, 9], 1, 0x01020304) == [9, 4, 3, 2, 1]
-
-# The bulk appends give the bytes of one `append` a byte.
-byte_word : List(U8), U32 -> List(U8)
-byte_word = |b, w| b.append(w.to_u8_wrap()).append(w.shr_zf_wrap(8).to_u8_wrap()).append(w.shr_zf_wrap(16).to_u8_wrap()).append(w.shr_zf_wrap(24).to_u8_wrap())
-
-samples : List(U32)
-samples = [0, 1, 0xFF, 0x0102_0304, 0x8000_0000, 0xFFFF_FFFF]
-
-expect samples.fold([7], word) == samples.fold([7], byte_word)
-
-expect Pen.new(k, 64).put2(k, 0x0102_0304, 0xFFFF_FFFE).put2(k, 0, 0x8000_0000).commands(k) == [0x0102_0304, 0xFFFF_FFFE, 0, 0x8000_0000].fold(byte_word([], 1), byte_word)
-
-# `append` of 0 to 40 bytes, and `post` with each padding.
-upto : U64 -> List(U8)
-upto = |n| {
-	var $out = []
-	var $i = 0.U64
-	while $i < n {
-		$out = $out.append(($i + 1).to_u8_wrap())
-		$i = $i + 1
+aligned : [Start, Middle, End], I32 -> I32
+aligned = |align, width|
+	match align {
+		Start => 0
+		Middle => 0 - width // 2
+		End => 0 - width
 	}
-	$out
+
+# An entry of the book has a cell in its low half. Cell 0 has no ink.
+cell_of : U32 -> U32
+cell_of = |entry| entry.bitwise_and(0xFFFF)
+
+# The advance in the high half of an entry of `Book.ascii`.
+way : U32 -> I32
+way = |entry| entry.shr_zf_wrap(16).to_i32_wrap()
+
+# A glyph at `x` on its line, in 1/256 em.
+glyph : Stage.Bytes, Line, U32, I32 -> Stage.Bytes
+glyph = |out, line, entry, x| {
+	cell = cell_of(entry)
+	if (cell == 0) out else put(out, line.at, line.look + cell, x.max(-32768).min(32767).to_u32_wrap().bitwise_and(0xFFFF), line.size, line.colour, 0)
 }
 
-expect upto(41).fold_with_index(
-	Bool.True,
-	|ok, _, n| {
-		list = upto(n)
-		ok and Pen.new(k, 64).append(k, list).commands(k) == byte_word([], 1).concat(list.drop_first(4))
-	},
-)
+# The entries from `i` to `end` of the runs of the book.
+entries : Stage.Bytes, Book, Line, I32, U32, U32 -> Stage.Bytes
+entries = |out, book, line, x, i, end|
+	if i >= end {
+		out
+	} else {
+		entry = book.entry(i)
+		entries(glyph(out, line, entry, x + way(entry)), book, line, x, i + 1, end)
+	}
 
-expect upto(9).fold_with_index(
-	Bool.True,
-	|ok, _, n| {
-		data = upto(n)
-		var $want = [1, 0x0601 + 65536 * (5 + (n.to_u32_wrap() + 3) // 4), 7, 2, 1, n.to_u32_wrap()].fold([], byte_word).concat(data)
-		while $want.len() % 4 != 0 {
-			$want = $want.append(0)
+# A number before it is written. `digits` counts the zeros before a point as well.
+Digits : { value : U64, digits : U32, decimals : U32, sign : U32, point : U32, step : I32, count : U32, width : I32, font : U32 }
+
+shape_of : Book, U32, Pen.Figure -> Digits
+shape_of = |book, font, f| {
+	value = if (f.value < 0) (0.U64).minus_wrap(f.value.to_u64_wrap()) else f.value.to_u64_wrap()
+	decimals = f.decimals.min(19)
+	digits = digits_of(value, 1).max(decimals + 1)
+	sign = if (f.value < 0) book.ascii(font, 45) else if (f.plus and f.value > 0) book.ascii(font, 43) else 0
+	point = if (decimals > 0) book.ascii(font, 46) else 0
+	step = book.digit_width(font).to_i32_wrap()
+	inked = |entry| if (cell_of(entry) == 0) 0 else 1
+	# A book with no font draws no digits.
+	count = if (step == 0) 0 else digits + inked(sign) + inked(point)
+	{ value, digits, decimals, sign, point, step, count, width: step * digits.to_i32_wrap() + way(sign) + way(point), font }
+}
+
+digits_of : U64, U32 -> U32
+digits_of = |value, n| if (value < 10) n else digits_of(value // 10, n + 1)
+
+# Write a number from its last digit to its first. `end` is where digit `i`, counted from the
+# last, ends on the line.
+put_figure : Stage.Bytes, Book, Line, I32, Digits, U32, U64 -> Stage.Bytes
+put_figure = |out, book, line, end, d, i, rest|
+	if d.step == 0 {
+		out
+	} else if i == d.digits {
+		glyph(out, line, d.sign, end - way(d.sign))
+	} else {
+		entry = book.ascii(d.font, 48 + (rest % 10).to_u32_wrap())
+		start = end - d.step
+		# In the middle of its room.
+		next = glyph(out, line, entry, start + (d.step - way(entry)) // 2)
+		if d.decimals > 0 and i + 1 == d.decimals {
+			dot = start - way(d.point)
+			put_figure(glyph(next, line, d.point, dot), book, line, dot, d, i + 1, rest // 10)
+		} else {
+			put_figure(next, book, line, start, d, i + 1, rest // 10)
 		}
-		ok and Pen.new(k, 64).post(7, 0x1_0000_0002, data).commands(k) == $want
-	},
-)
-
-# The words of core's `Encoder.post`: header, port, stamp, byte count, the bytes, padded.
-expect words(Pen.new(k, 64).post(7, 0x1_0000_0002, [1, 2, 3, 4, 5]).commands(k)) == [1, 0x0007_0601, 7, 2, 1, 5, 0x04030201, 5]
-
-expect words(Pen.new(k, 64).post(7, 1, []).commands(k)) == [1, 0x0005_0601, 7, 1, 0, 0]
-
-# The long form past 65535 words.
-expect {
-	big = Pen.new(k, 64).post(1, 1, List.repeat(0, 262124)).commands(k)
-	words(big.sublist({ start: 4, len: 8 })) == [0x0601, 65537]
-}
-
-expect {
-	short = Pen.new(k, 64).post(1, 1, List.repeat(0, 262120)).commands(k)
-	words(short.sublist({ start: 4, len: 4 })) == [0xFFFF_0601]
-}
-
-# The words of `Solid`: a write opened, two words, closed; then one word more.
-expect words(Pen.new(k, 64).open_write(k, 7, 0x1_0000_0030).put(k, 5).put(k, 6).close_write(k).put(k, 9).commands(k)) == [1, 0x0201, 8, 7, 0x30, 1, 8, 5, 6, 9]
-
-expect words(Pen.new(k, 64).open_write(k, 7, 0).close_write(k).commands(k)) == [1, 0x0201, 6, 7, 0, 0, 0]
+	}

@@ -1,8 +1,9 @@
 import draw.Pen
 import draw.Key
+import stage.Stage
 
-## Takes the command list of a pen with a key of its own: draw does not expose `Key`.
+## Takes the bytes of a pen with a key of its own: draw does not expose `Key`.
 User :: [].{
-	steal : Pen -> List(U8)
-	steal = |pen| pen.commands(Key.make({}))
+	steal : Pen -> Stage.Bytes
+	steal = |pen| pen.done(Key.make({}))
 }

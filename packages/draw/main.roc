@@ -1,10 +1,15 @@
-## draw: the draw encoder of rocconstein (`Pen`), sprite batches (`Draw`), the sprite
-## pipeline with its shader and a generated atlas (`Sprites`), lit meshes in 3D (`Solid`) and a
-## buffer of cells as an image (`Field`).
+## draw: what a game puts into the picture of a `Stage`. `Draw` has the batches of sprites and
+## text, and `Pen` is what a drawing function writes with. The texts and images come from the
+## `Book` of the package `text`. `Models` draws the models of entities, `Streams` draws from
+## buffers that the GPU fills, and `Gizmo` draws debug lines.
 package
-	[Draw, Field, Pen, Solid, Sprites]
+	[Draw, Gizmo, Models, Pen, Streams]
 	{
+		assets: "../assets/main.roc",
+		gpu: "../gpu/main.roc",
 		math: "../math/main.roc",
 		rb: "../core/main.roc",
 		roc: "nightly-2026-12-16-0107675",
+		stage: "../stage/main.roc",
+		text: "../text/main.roc",
 	}

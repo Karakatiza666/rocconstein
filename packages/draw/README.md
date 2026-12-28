@@ -1,6 +1,49 @@
 # draw
 
-The draw encoder (`Pen`), sprite batches (`Draw`), the sprite pipeline (`Sprites`), lit meshes in 3D (`Solid`) and cells drawn as an image (`Field`).
+The drawing packages of a `Stage`: sprites and text (`Draw`, `Pen`), models (`Models`), draws from buffers of the GPU (`Streams`) and debug lines (`Gizmo`).
+
+## Sprites and text
+
+The images, fonts and texts come from a `Book` of the package `text`. One pipeline draws them all, so a drawing function can mix them, and each call of `batch` or `paint` is one draw.
+
+```roc
+# In a load task, with `built` from `Book.build`
+made = RoccoGpu.make!(gpu, Draw.kit(config, built))?
+art = Draw.handles(parts, built, made)
+# Then upload the pixels: `built.pictures` and the sheets on `Pictures` to `art.pictures`, the sheets on `Fields` to `art.fields`
+
+# An entity draws itself
+Rock := { at : Store.Pose }.{
+	pose = |r| r.at
+	draw = |_, pen, at| pen.sprite({ image: rock, w: 2, h: 2, tint: 0xFFFF_FFFF }, at)
+}
+
+# Each turn that draws, between `begin` and `finish` of the stage
+s2 = s1
+	|> Draw.batch(art, Blend(0), w.rocks, alpha)
+	|> Draw.paint(art, Screen, w.score, |pen, n| pen.count(gold, { value: n, decimals: 0, plus: Bool.False }, big, { x: 20, y: 40, z: 0 }))
+```
+
+- Sizes have the unit of the phase: a unit of the world, or a CSS pixel in `Screen`. The size of a text can be in CSS pixels in the world too, for names over heads.
+- Colours are `U32`, sRGB with straight alpha, r in the low byte.
+- Sprites and text do not write their depth. In a `Deep` view, things of the phase `Opaque` hide them.
+- An icon and a glyph take the colour of the tint. A picture in a text and an emoji take only its alpha.
+- Pass the values for `paint` as its argument. A function that captures values allocates.
+- `Draw.show_as` changes the picture of an image at run time, for example the button icons for another gamepad.
+
+### Formats
+
+A record has 32 bytes. `Pen` writes them, and the head of `sprite.wgsl` has the table. The cells and inks of a book have 32 bytes each, and `sprite.wgsl` declares them as `Cell` and `Ink`. Bind group 1 has:
+
+| Binding | Content |
+| --- | --- |
+| 0 | cells, storage |
+| 1 | inks, storage |
+| 2 | pictures, 2D array `Rgba8`, straight alpha: pictures, emoji and the fields of files |
+| 3 | sampler |
+| 4 | fields, 2D array `R8`: glyphs and icons, 128 on the outline |
+
+The shader multiplies the texels of a picture by their alpha before it mixes them, so a page needs no premultiplied pixels.
 
 ## Models
 
@@ -97,16 +140,18 @@ The vertex stage reads the buffers as storage buffers: one for `stream` and `lis
 
 | Limit | Value |
 | --- | --- |
-| Sprites in a batch | the `limit` of the batch; a sprite past it is dropped |
-| Sprite atlas | cells 0 to 255; a sprite size is below 16,777,216 pixels |
-| `Solid` instances | the `limit` of each batch; `stream`, `mesh_stream` and `line` each take one instance record more |
-| `Solid.indirect` | reads two storage buffers in the vertex stage, so it does not run where that device limit is 0 |
+| Sprites and glyphs | the room in the frame buffer, 32 bytes each. `Pen` leaves out what does not fit, a text or a number as a whole. `Stage.stats` does not count it |
+| Images and glyphs of a book | 65,535 cells in one page array for pictures and one for fields |
+| Inks | 255 |
+| Place on a line of text | 127 em to each side of the anchor |
+| Pictures | no mip levels: below half of their size they flicker. The filter is always linear |
+| Sprites in 3D | they face the camera and do not turn |
+| Rotation of a sprite | in steps of 1 / 65,536 of a turn |
 | `Models` | 32,767 materials in a model, and `Library.Config.materials` below 65,535 |
 | Fields of `Streams.Layout` | multiples of 4, less than 1,020 bytes |
 | Blended models | one draw each, no order between their own triangles |
 | Meshes | the built-in cube, sphere, capsule, plane and cylinder |
-| Lights | one directional light and an ambient term |
-| Objects on the GPU | made by a task; until `ready`, the command list is empty |
+| Objects on the GPU | made by a task. `Draw.no_handles` draws nothing until then |
 
 ## Determinism
 

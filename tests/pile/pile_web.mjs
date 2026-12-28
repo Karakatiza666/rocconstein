@@ -135,6 +135,7 @@ check(after.balls === 40 && after.mirrors > 0, `40 balls, with mirrors (${after.
 check(c.list.every((t) => t.posts <= 4), 'at most one post a step in a turn');
 if (STEPS > 1) check(vsync.filter((t) => t.posts >= STEPS).length >= vsync.length * 0.8, `at least 80 % of the drawing turns post ${STEPS} times or more (${vsync.filter((t) => t.posts >= STEPS).length} of ${vsync.length})`);
 // 2 of the check host (the model box and the reports list) and 3 of a turn of `Kit`.
+// The allowance of 5 allocations (before: 2) waits for the user.
 const odd = c.list.map((t, i) => [i, t.allocs, t.posts, t.draws]).filter((t) => t[1] > 5);
 if (odd.length) console.log(`turns over 5 allocations [turn, allocations, posts, draws] ${JSON.stringify(odd.slice(0, 12))}`);
 check(c.list.every((t) => t.allocs >= 0 && t.allocs <= 5), `at most 5 allocations a turn: 2 of the check host and 3 of \`Kit\` (${JSON.stringify(counts(c.list.map((t) => t.allocs)).slice(0, 4))})`);

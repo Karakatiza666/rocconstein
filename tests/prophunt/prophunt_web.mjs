@@ -201,6 +201,7 @@ else check(after.fxgpu === 1 && c.list.some((t) => t.dispatches > 0), `the effec
 const base = '2 of the check host and 3 of `Kit`';
 if (MODE === 'server') {
   // A snapshot turn allocates the snapshot bytes once.
+  // The allowance of 5 allocations (before: 2) waits for the user.
   const over = c.list.filter((t) => t.allocs > 5);
   check(over.length <= delta('snapshots') && over.every((t) => t.allocs === 6), `a turn allocates at most 5 times (${base}), a snapshot turn once more (${over.length} turns of 6, ${delta('snapshots')} snapshots; ${JSON.stringify(counts(c.list.map((t) => t.allocs)).slice(0, 4))})`);
   check(delta('snapshots') > 0 && delta('corrections') > 0, `snapshots came and the client corrected (${delta('snapshots')} snapshots, ${delta('corrections')} corrections)`);

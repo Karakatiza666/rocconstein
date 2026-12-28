@@ -20,6 +20,7 @@ export const BOUNDS = {
   crowd: { bytes: 1280, measured: 980 },
   cull: { bytes: 1280, measured: 820 },
   fluid: { bytes: 1536, measured: 1060 },
+  // The allowance of 5 allocations (before: 2) waits for the user.
   pile: { bytes: 3584, measured: 2740, allocs: 5 },
   prophunt: { bytes: 5120, measured: 3892, allocs: 5 },
   prophunt3d: { bytes: 7168, measured: 5572 },

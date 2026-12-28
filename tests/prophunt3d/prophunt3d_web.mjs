@@ -208,6 +208,14 @@ check(await until(loaded, 120000), `240 steps of warm-up, the effects world and 
 await page.evaluate(() => window.probeStats(100));
 const before = await hud();
 const t0 = Date.now();
+// The view of the start, before any look: everything of the room is in view. `stage` draws no mesh
+// that is out of view, so the count of the draws is exact only here.
+if (RUN !== 'nogpu') {
+  await page.evaluate(() => Object.assign(window.probe, { on: true, list: [] }));
+  check(await until(async () => (await page.evaluate(() => window.probe.list.filter((t) => t.draws > 0).length)) >= 30, 60000), '30 drawing turns in the view of the start');
+  const still = await page.evaluate(() => window.probe.list.filter((t) => t.draws > 0));
+  check(still.every((t) => t.draws === 10), `10 indexed draws in each drawing turn in the view of the start: room, props, marker, three thirds of the debris, two curtains (${JSON.stringify(still.reduce((m, t) => ({ ...m, [t.draws]: (m[t.draws] ?? 0) + 1 }), {}))})`);
+}
 await page.evaluate(() => Object.assign(window.probe, { on: true, list: [], places: new Set() }));
 const from = await page.evaluate(() => window.probe.turns);
 
@@ -305,7 +313,7 @@ if (MODE === 'server') {
 }
 if (MODE === 'lockstep') check(delta('compared') > TURNS / 3 && after.different === 0, `the hashes of the two peers are equal in every step (compared ${delta('compared')}, different ${after.different})`);
 if (RUN === 'nogpu') check(drawing.length === 0 && /no GPU/.test(await text('note')), `with no WebGPU nothing is drawn and the note says so (${drawing.length} drawing turns)`);
-else check(drawing.length > TURNS / 4 && drawing.every((t) => t.draws === 10 || t.draws === 11), `10 indexed draws in each drawing turn (room, props, marker, three thirds of the debris, two curtains), 11 in third person (${JSON.stringify(counts(drawing.map((t) => t.draws)))})`);
+else check(drawing.length > TURNS / 4 && drawing.every((t) => t.draws <= 11), `while the hunter looks around, at most the 10 draws of the start and the body of the hunter in third person (${JSON.stringify(counts(drawing.map((t) => t.draws)))})`);
 if (RUN !== 'nogpu') check(drawing.length > 0 && drawing.every((t) => t.curtain === 2), `both curtains are drawn in each drawing turn (${JSON.stringify(counts(drawing.map((t) => t.curtain)))} curtain draws per turn)`);
 
 // T2: the bytes of the counted turns (tests/copies/web.mjs).

@@ -6,7 +6,7 @@ place. A hit on a real prop costs one point of the hunter's 10. A bot plays the 
 hops and locks in place (a locked hider stops). It looks like a large crate.
 
 The rules are in the package `examples/prophunt3d/hunt3` (`Hunt3`); the loopback channel is
-`Net` of `examples/prophunt/hunt`. The game runs on `Kit` with its own turn, and uses `game`
+`Net` of `examples/prophunt/hunt`. The game runs on `Kit` (`Kit.loop`), and uses `game`
 (`Link`, `Mirror`), `phys`, `phys-cpu` (the 3D worlds), `phys-worker` (`Port`), `phys-auto`,
 `phys-gpu`, `cloth`, `stage`, `draw` (`Streams`), `assets` (`Look`), `input` and `math`
 (`Camera`).
@@ -90,7 +90,7 @@ lock) and `nogpu` (no WebGPU; the look by a drag with the secondary button).
 | Server | snapshots come, the client corrects, the server gets the shots |
 | Effects world | it steps with mirrors, on the GPU (on the CPU in `nogpu`) |
 | Draws (WebGPU) | at most 10 indexed draws in first person, 11 in third person; `stage` draws no mesh that is out of view |
-| Allocations | the check asks for at most 2 in each turn (the model box and the reports list of the check host). Most turns allocate 5 or 6 times in `local`, some up to 13, so it fails |
+| Allocations | the check asks for at most 2 in each turn (the model box and the reports list of the check host). With curtains, a turn of one step allocates 3 times, so the check fails with WebGPU; without WebGPU it passes |
 | Warm-up | 240 steps, and with WebGPU until the effects world runs on the GPU and the curtains are loaded (its load task can end later; its first turn fills it, about 75 allocations once) |
 | Command list | it stays in its place (the example gives it 64 KB at the start of the worlds) |
 | Page errors | none |

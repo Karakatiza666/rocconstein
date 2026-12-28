@@ -44,7 +44,7 @@ of the checkout and runs `tests/solid/solid_web.mjs` in headless Chromium with W
 | Picture | the far cube shows around the near one; the sky shows in a corner |
 | Other draws | the yellow sphere, the flag lit from its back, the red line and the sprite show |
 | Draws | 7 indexed draws and 2 other draws in each drawing turn |
-| Allocations | the check asks for at most 2 in each turn (the model box and the reports list of the check host). A turn of `Kit` allocates 2 times more, so this check fails |
+| Allocations | at most 2 in each turn (the model box and the reports list of the check host) |
 | Command list | it keeps its data pointer and capacity (frame counters `moved` 0, `shared` 0) |
 | Resize | a narrower page gives a narrower target and a new depth texture; the depth test holds there too |
 | Errors | no page error |

@@ -25,6 +25,7 @@ import auto.Auto
 import auto.Choose
 import cloth.Cloth
 import core.App
+import core.Controls
 import core.Ctx
 import core.Encoder
 import core.Frame
@@ -122,7 +123,7 @@ keys = Bindings.new(
 				Binding.on(View, Key(KeyV)).pressed(),
 			],
 		},
-		# One of the next two is on: `turn` picks it by the pointer lock.
+		# One of the next two is on: `contexts` picks it by the pointer lock.
 		{ name: "drag", modal: False, bindings: [Binding.on(Look, MouseDelta).while_down(Drag).scale2(1, -1)] },
 		{ name: "locked", modal: False, bindings: [Binding.on(Look, MouseDelta).scale2(1, -1)] },
 	],
@@ -537,7 +538,7 @@ match_phase : Game.Phase(W, Actions(Act), {}, [Nothing], RoccoFrame.Lent)
 match_phase = Game.custom(
 	{
 		name: "match",
-		turn: |w, x| (turned(w, x.kind, x.mail), x),
+		turn: |w, x| (turned(fx_turned(w, x.kind, RoccoFrame.readbacks(x)), x.kind, x.mail), x),
 		ready: |w, x, _| {
 			(w1, ok) = ready(w)
 			(w1, x, ok)
@@ -846,7 +847,7 @@ seal = |w, post, mail, events| {
 	(a1, post1) = Link.seal(a, post, mail)
 	(b1, post2) = if (g.mode == Lockstep or serving) Link.seal(b, post1, mail) else (b, post1)
 	(drape1, post3, near1) = sway(drape, a1, post2, near)
-	# The readbacks of the effects world are in since the start of the turn (`turn`).
+	# The readbacks of the effects world are in since the start of the turn (`match_phase`).
 	(fx5, post4, found) = Link.fx(fx4, post3, mail, events)
 	debris1 = if (hit) (debris + burst_size) % debris_count else debris
 	stats1 = { ..stats, bursts: if (hit) stats.bursts + 1 else stats.bursts, mirrors: mirror1.count(), fx_gpu: if (fx5.caps().determinism == Device) 1 else 0, fx_steps: fx5.now() }
@@ -1025,19 +1026,19 @@ curtains_on = |d|
 
 # One pass into the canvas with 4 samples, and no shadows.
 picture : Stage.Config
-picture = { ..Stage.light_solid, shadows: NoShadows, clear: { r: 0.55, g: 0.7, b: 0.9, a: 1 } }
+picture = { ..Stage.light_solid, tone: Clamp, shadows: NoShadows, clear: { r: 0.55, g: 0.7, b: 0.9, a: 1 } }
 
 # The sun from above and behind the hunter's start, so the faces toward the start are lit.
 sun : Stage.Light
-sun = Sun({ toward: { x: 0.3, y: 1.0, z: -0.6 }, colour: { x: 0.85, y: 0.85, z: 0.85 }, casts: False })
+sun = Sun({ toward: { x: 0.3, y: 1.0, z: -0.6 }, colour: { x: 0.77, y: 0.77, z: 0.77 }, casts: False })
 
 sky : Stage.Light
-sky = Ambient({ up: { x: 0.11, y: 0.11, z: 0.11 }, down: { x: 0.11, y: 0.11, z: 0.11 } })
+sky = Ambient({ up: { x: 0.05, y: 0.05, z: 0.05 }, down: { x: 0.05, y: 0.05, z: 0.05 } })
 
 Game3 : Kit(W, Act, {}, [Nothing])
 
 spec : Kit.Spec(W, Act, {}, [Nothing])
-spec = { canvas: "board", picture, keys, game, start: start_world, show, models: Kit.draw_models }
+spec = { canvas: "board", picture, keys, game, start: start_world, show, models: Kit.draw_models, no_gpu: Kit.run_without_gpu, contexts }
 
 Model : { kit : Game3, note : Str }
 
@@ -1045,7 +1046,7 @@ kit : Lens(Model, Game3)
 kit = Lens.new(|m| m.kit, |m, f| { ..m, kit: f(m.kit) })
 
 loop : Frame.Loop(Model)
-loop = Frame.loop(RoccoFrame.spec("board", "kit", game), kit, turn, Kit.out)
+loop = Kit.loop(spec, "kit", kit)
 
 main = App.{ init!, view, game: loop, services: [RoccoWorker.phys] }
 
@@ -1055,47 +1056,14 @@ drag_layer = Bindings.layer(keys, "drag")
 locked_layer : Bindings.Layer
 locked_layer = Bindings.layer(keys, "locked")
 
-# One turn of `Kit`, with two more things: the look follows the pointer lock, and the effects
-# world takes the readbacks, which the phases do not get. Without a GPU the game still runs.
-turn : Game3, Frame.Input -> Game3
-turn = |k, i| {
-	k1 = prepared(k, i.controls.pointer_locked(), i.turn, i.readbacks)
-	match k1.status {
-		Failed(_) => Kit.quiet(Kit.step(spec, k1, i))
-		_ => Kit.turn(spec, k1, i)
-	}
+# The look follows the pointer lock.
+contexts : Mapper(Act), Controls -> Mapper(Act)
+contexts = |m, c| {
+	locked = c.pointer_locked()
+	Mapper.turn_on(Mapper.turn_on(m, locked_layer, locked), drag_layer, !locked)
 }
 
-# Each field of the kit is named: with a record update, the old kit keeps a reference to the
-# worlds, and their next change copies them.
-prepared : Game3, Bool, [Vsync, Arrival(U32)], Frame.Arrivals -> Game3
-prepared = |k, locked, kind, readbacks| {
-	{ game: state, mapper, speakers, rumble, stage, models, library, art, cells, enc, devices, events, status, fault, paused, told, job, kept, loads, panels } = k
-	{ user, events: waiting, cues, engine } = state
-	{
-		game: { user: fx_turned(user, kind, readbacks), events: waiting, cues, engine },
-		mapper: Mapper.turn_on(Mapper.turn_on(mapper, locked_layer, locked), drag_layer, !locked),
-		speakers,
-		rumble,
-		stage,
-		models,
-		library,
-		art,
-		cells,
-		enc,
-		devices,
-		events,
-		status,
-		fault,
-		paused,
-		told,
-		job,
-		kept,
-		loads,
-		panels,
-	}
-}
-
+# The effects world takes the readbacks of the frame.
 fx_turned : W, [Vsync, Arrival(U32)], Frame.Arrivals -> W
 fx_turned = |w, kind, readbacks| {
 	{ phys, game: g, stats, things: t, me: m, marks: k, room, bits, drape, debris_gpu, near } = w

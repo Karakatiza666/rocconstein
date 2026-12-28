@@ -20,6 +20,7 @@ package does not import the platform, so `Gfx` repeats the structure of `Render.
 | Readback tag | below 65536 |
 | Textures of a `Gfx.Kit` | 2D and 2D arrays, no cube and no 3D textures |
 | Slots of a `Gfx.Shape` | no write access, and no textures of integer texels |
+| `Screen` in `Gfx.Format` | only for a texture of size `Follow`. It takes the format of the surface |
 
 ## Indirect dispatch
 

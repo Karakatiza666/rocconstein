@@ -58,7 +58,9 @@ Gfx := [].{
 	## side and layer count of a texture.
 	Caps : { bc : Bool, astc : Bool, rg11b10 : Bool, timestamps : Bool, texture_2d : U32, layers : U32 }
 
-	Format : [Rgba8, Rgba8Srgb, Rgba16Float, R32Float, Depth32, R8, Rg8, Rg16Float, Bgra8, Bgra8Srgb, Rgba32Float, Depth24Stencil8, Rg11b10Float, Bc5, Bc7, Bc7Srgb, Astc4x4, Astc4x4Srgb]
+	## `Screen` is the format of the surface that the texture follows. It is valid only in a
+	## texture whose size is `Follow`, and pipelines that draw into it name the target `Screen`.
+	Format : [Screen, Rgba8, Rgba8Srgb, Rgba16Float, R32Float, Depth32, R8, Rg8, Rg16Float, Bgra8, Bgra8Srgb, Rgba32Float, Depth24Stencil8, Rg11b10Float, Bc5, Bc7, Bc7Srgb, Astc4x4, Astc4x4Srgb]
 	BufferUsage : [Storage, Uniform, Vertex, Index, CopySrc, CopyDst, Indirect]
 	TextureUsage : [Sampled, StorageWrite, Target, CopySrc, CopyDst]
 
@@ -126,3 +128,10 @@ expect {
 }
 
 expect (shadow_shape.?samples ?? 1) == 4
+
+# The colour of a multisampled pass that resolves to the surface.
+expect {
+	colour : Gfx.Texture
+	colour = { size: Follow(1), layers: 0, mips: 1, samples: 4, format: Screen, usage: [Target], data: [] }
+	{ ..Gfx.no_kit, textures: [colour] }.textures.map(|t| t.format) == [Screen]
+}

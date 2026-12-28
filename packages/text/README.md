@@ -32,6 +32,10 @@ For another language, run the task again with another `text_of`.
 
 A text that is known only at run time, such as the name of a player, goes into a label slot: `label_job`, then `label_put`, then an upload and a write to the buffer of the cells.
 
+## Kerning
+
+`Book.jobs` puts the pairs of neighbours of the texts into the first request of each font (`Request.pairs`). The host answers their kerning, and `Book.build` moves the second character. The pairs cost 8 to 12 bytes each in the request and 4 bytes in the answer, and nothing in a turn: the places of a text are in the book. A font from a `File` has the kerning of its file. A label and a text drawn whole are shaped by the host with kerning.
+
 ## Pixel art
 
 `Book.pixels(Book.picture("hero"))` gives each texel of an image a sharp edge, at any size, place and angle. The edge between two texels is one device pixel wide, so texels keep an equal size when a texel is no whole number of pixels, and they do not flicker when the camera moves. Drawn smaller than its texels, the image gets the smooth filter. Pixel art and smooth images can be in one batch.
@@ -86,13 +90,13 @@ A part that fails leaves its boxes. The loader reports it and can run the part a
 | Inks | 255 |
 | A text | one line, 127 em, one `{n}` |
 | Outline and soft edge of an ink | together not wider than `spread` / `px` em |
-| Kerning | only fonts from a `File`. A host draws each character alone |
+| Kerning | between two characters of a text that is drawn glyph by glyph, not across `{..}`, and not in `Pen.number` or `dangerous_str`. A text drawn whole has the kerning of the host. Ligatures are not drawn glyph by glyph |
 | A text that is drawn whole | takes a cell of its own, with the width of the text |
 | Lines with letters of both directions | the parts around `{..}` go in one direction, that of the first letter |
 | Decimal separator | always a point |
 | Labels | a name that does not fit gets fewer texels: `label_put` gives the size for the next try |
 
-`widths.txt` has texts and their widths from a browser. A test lays them out and compares. `tests/text/widths.mjs` writes the file.
+`widths.txt` has texts, their widths and their pairs from a browser with kerning on. A test lays them out and compares. `tests/text/widths.mjs` writes the file.
 
 ## Determinism
 

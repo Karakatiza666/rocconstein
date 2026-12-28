@@ -34,13 +34,15 @@ const rows = await page.evaluate((texts) => {
   const segments = new Intl.Segmenter('en', { granularity: 'grapheme' });
   return texts.map(([family, text, whole]) => {
     context.font = `400 64px ${family}`;
-    // A book draws each character alone, so the pairs have no kerning and no ligatures.
-    context.fontKerning = 'none';
+    // A book draws each character alone and adds the kerning of each pair, so the text has no
+    // ligatures. A whole text is shaped by the engine, with its kerning.
     context.textRendering = whole ? 'auto' : 'optimizeSpeed';
-    const width = (t) => Math.round(context.measureText(t).width / 64 * 100000);
+    const width = (t, kerning = 'normal') => ((context.fontKerning = kerning), Math.round(context.measureText(t).width / 64 * 100000));
     const core = text.trim();
     const units = whole ? [core, ' '] : [...segments.segment(text)].map((s) => s.segment);
-    return [text, width(text), ...[...new Set(units)].flatMap((u) => [u, width(u)])].join('\t');
+    const pairs = whole ? [] : units.slice(1).map((right, i) => [units[i], right]);
+    const kerns = new Map(pairs.map(([a, b]) => [`${a}\u0001${b}`, width(a + b) - width(a + b, 'none')]).filter(([, v]) => v));
+    return [text, width(text), ...[...new Set(units)].flatMap((u) => [u, width(u)]), ...[...kerns].flat()].join('\t');
   });
 }, texts);
 await browser.close();

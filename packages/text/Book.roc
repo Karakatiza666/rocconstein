@@ -112,7 +112,7 @@ Book :: {
 	}
 
 	## The request and the answer of `TextRaster.raster!` of roc-boink. The answer has no pixels
-	## here, and one more field: write `kerns: []`.
+	## here.
 	Request : Sheet.Request
 	Sheet : Sheet.Data
 
@@ -277,7 +277,7 @@ Book :: {
 	label_job : Book.Spec, Str, U32 -> Book.Job
 	label_job = |spec, text, px| {
 		font = font_at(spec, spec.labels.font)
-		job_of({ ..font, px }, Field, [text])
+		job_of({ ..font, px }, Field, [text], [])
 	}
 
 	label_px : Book.Spec -> U32
@@ -492,7 +492,7 @@ tasks_of = |spec, text_of| {
 			_ => Err({})
 		},
 	)
-	icon_job = { family: "", weight: 400, px: 40, spread: icon_spread, ink: Field, texts: icons }
+	icon_job = { family: "", weight: 400, px: 40, spread: icon_spread, ink: Field, texts: icons, pairs: [] }
 	first = if (icons.is_empty()) [] else [{ font: Icons, glyphs: icons, job: Tiny(icon_job) }]
 	first.concat(spec.fonts.map_with_index(|font, i| font_tasks(spec, text_of, font, i)).join())
 }
@@ -510,11 +510,15 @@ font_tasks = |spec, text_of, font, index| {
 		_ => ""
 	}
 	units = plain.join_map(strings).prepend(more).prepend(always).join_map(Script.units)
-	one = |ink, texts| texts.map(|t| { font: Font(index), glyphs: t, job: job_of(font, ink, t) })
+	one = |ink, texts| texts.map(|t| { font: Font(index), glyphs: t, job: job_of(font, ink, t, []) })
 	in_colour = |u| u.kind == Emoji and is_host(font)
 	letters = unique(units.drop_if(in_colour).map(|u| u.text))
 	parts = if (is_host(font)) chunks(spec.page, font, letters) else [letters]
-	one(Field, parts)
+	# A file of metrics has its own kerning, and the built-in font has none. All pairs go with
+	# the first sheet, because the kerning of a font is one table.
+	pairs = if (is_host(font)) pairs_of(plain) else []
+	parts
+		.map_with_index(|t, i| { font: Font(index), glyphs: t, job: job_of(font, Field, t, if (i == 0) pairs else []) })
 		.concat(one(Field, chunks(spec.page, font, unique(whole.join_map(strings).join_map(whole_units)))))
 		.concat(one(Colour, chunks(spec.page, font, unique(units.keep_if(in_colour).map(|u| u.text)))))
 }
@@ -526,9 +530,28 @@ is_host = |font|
 		File(_) | Tiny => False
 	}
 
-job_of : Book.Font, [Field, Colour], List(Str) -> Book.Job
-job_of = |font, ink, texts| {
-	base = { family: "", weight: 400, px: font.px, spread: font.spread, ink, texts }
+# The neighbours in the texts that are not drawn as a whole, each pair once. No pair goes across
+# a number or an image, and an emoji has no kerning.
+pairs_of : List(List(Piece)) -> List(Sheet.Pair)
+pairs_of = |phrases| {
+	all = phrases.join_map(strings).join_map(
+		|t| {
+			units = Script.units(t)
+			units.map2(units.drop_first(1), |a, b| (a, b)).keep_oks(|(a, b)| if (a.kind == Emoji or b.kind == Emoji) Err({}) else Ok({ left: a.text, right: b.text }))
+		},
+	)
+	all.fold(
+		{ seen: Dict.empty(), out: [] },
+		|{ seen, out }, p| {
+			key = pair(p.left, p.right)
+			if (seen.contains(key)) { seen, out } else { seen: seen.insert(key, 0.U64), out: out.append(p) }
+		},
+	).out
+}
+
+job_of : Book.Font, [Field, Colour], List(Str), List(Sheet.Pair) -> Book.Job
+job_of = |font, ink, texts, pairs| {
+	base = { family: "", weight: 400, px: font.px, spread: font.spread, ink, texts, pairs }
 	match font.source {
 		Host(h) => Host({ ..base, family: h.family, weight: h.weight })
 		# The loader of a pack gives its fonts this name (`Library.font`).
@@ -1096,7 +1119,7 @@ expect {
 			File(_) => ("file", 0, 0)
 		},
 	)
-	body = request_of(list.get(1) ?? Tiny({ family: "", weight: 0, px: 0, spread: 0, ink: Colour, texts: [] }))
+	body = request_of(list.get(1) ?? Tiny({ family: "", weight: 0, px: 0, spread: 0, ink: Colour, texts: [], pairs: [] }))
 	kinds == [("", 40, 1), ("Sans", 32, 20), ("", 30, 95)] and Str.join_with(body.texts, "") == "0123456789+-.,:%/ Go" and body.weight == 700 and body.ink == Field
 }
 
@@ -1195,7 +1218,12 @@ expect widths_text.trim().split_on("\n").all(
 		}
 		text = cols.first() ?? ""
 		spec = one_font(host_font("f"), "k")
-		sheets = Book.jobs(spec, |_| text).map(|j| sheet_with(width_of, j))
+		# A pair that the engine kerns is in the row, with a byte 1 between its parts.
+		kerned = |j| {
+			r = request_of(j)
+			{ ..sheet_with(width_of, j), kerns: r.pairs.keep_oks(|p| cols.find_first_index(|c| c == "${p.left}\u(1)${p.right}").map_ok(|i| { left: p.left, right: p.right, advance: number(i + 1) / 100000 * r.px.to_f32() })) }
+		}
+		sheets = Book.jobs(spec, |_| text).map(kerned)
 		match Book.build(spec, |_| text, sheets, [], Book.no_packs) {
 			Ok(b) => (b.book.run(Book.word(spec, "k")).width.to_f32() - number(1) * 256 / 100000).abs() <= 1
 			Err(_) => False
@@ -1370,3 +1398,24 @@ expect {
 expect failure(build_with({ ..Book.tiny, images: [in_props("a", 0)] }, |_| "", [])) == "pack a: the index has no pack 2" and failure(build_packed({ ..Book.tiny, images: [Book.packed("a", { id: 0 })] }, [])) == "pack a: the index has no pack 0"
 
 expect failure(build_packed({ ..pack_spec, page: 63 }, [{ width: 32, height: 32 }])) == "full"
+
+# The pairs of the plain texts go with the first sheet of the font, each once. A whole text, a
+# number, an image and an emoji have no pairs, and a label is drawn as a whole.
+pairs_in : Str -> List((Str, Str))
+pairs_in = |text| {
+	spec = one_font(host_font("f"), "k")
+	Book.jobs(spec, |_| text).map(request_of).join_map(|r| r.pairs.map(|p| (p.left, p.right)))
+}
+
+expect pairs_in("AVAVA") == [("A", "V"), ("V", "A")]
+
+expect pairs_in("AV{n}AT⭐To") == [("A", "V"), ("A", "T"), ("T", "o")]
+
+expect pairs_in("ذهب") == []
+
+expect Book.jobs({ ..Book.tiny, words: [{ key: "k", font: "tiny" }] }, |_| "AV").all(|j| request_of(j).pairs.is_empty())
+
+expect match Book.label_job(test_spec, "AV", 20) {
+	Host(r) => r.pairs.is_empty()
+	_ => False
+}

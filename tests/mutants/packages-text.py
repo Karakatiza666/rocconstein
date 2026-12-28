@@ -61,6 +61,9 @@ MUTANTS = [
     ("a label larger than its slot", "Book.roc", "if sheet.width > place.width or sheet.height > place.height {", "if sheet.width > place.width {"),
     ("a label of one texel", "Book.roc", "if (smaller < 8) 0 else smaller", "smaller"),
     ("a label in the first cell", "Book.roc", "at: 32 * slot.cell.to_u64(), record", "at: 0, record"),
+    ("no pair is asked for", "Book.roc", "pairs = if (is_host(font)) pairs_of(plain) else []", "pairs = []"),
+    ("an emoji is kerned", "Book.roc", "if (a.kind == Emoji or b.kind == Emoji) Err({}) else", "if (Bool.False) Err({}) else"),
+    ("a pair is asked twice", "Book.roc", "if (seen.contains(key)) { seen, out } else", "if (Bool.False) { seen, out } else"),
     # Tiny.roc
     ("a bad size", "Tiny.roc", "r.px.max(10)", "r.px"),
     ("a glyph starts at its box", "Tiny.roc", "left: 0 - spread.to_f32()", "left: 0"),

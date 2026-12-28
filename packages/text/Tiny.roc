@@ -170,7 +170,7 @@ is_inked = |g, x, y| {
 # ------------------------------------------------------------ tests
 
 drawn : U32, U32, List(Str) -> { sheet : Sheet.Data, pixels : List(U8) }
-drawn = |px, spread, texts| Tiny.raster({ family: "", weight: 400, px, spread, ink: Field, texts })
+drawn = |px, spread, texts| Tiny.raster({ family: "", weight: 400, px, spread, ink: Field, texts, pairs: [] })
 
 # The byte of glyph `i` at a texel of its box.
 texel : { sheet : Sheet.Data, pixels : List(U8) }, U64, U32, U32 -> U8

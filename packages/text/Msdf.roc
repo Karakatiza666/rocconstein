@@ -82,7 +82,7 @@ metrics =
 	\\"kerning":[{"unicode1":65,"unicode2":32,"advance":-0.125}]}
 
 request : Sheet.Request
-request = { family: "", weight: 400, px: 32, spread: 2, ink: Colour, texts: ["A", " ", "B"] }
+request = { family: "", weight: 400, px: 32, spread: 2, ink: Colour, texts: ["A", " ", "B"], pairs: [] }
 
 expect match Msdf.sheet(metrics, request) {
 	Ok(s) =>

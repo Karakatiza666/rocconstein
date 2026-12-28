@@ -32,8 +32,9 @@ import stage.Stage
 # | 3 | streams | `stream`, `listed` and `mesh` |
 # | 4 | gizmo | `n` lines |
 # | 5 | actors | `n` / 5 actors with a fade and an overlay that take a step, and 64 with a model in the hand |
+# | 6 | actors_twice | the actors of `actors` in two draws with the same handles, each with its own `Models` |
 
-Model : { props : Store(Prop), more : Store(Prop), actors : Store(Actor), armed : Store(Actor), library : Library, models : Models, gizmo : Gizmo, stage : Stage, handles : Models.Handles, n : U64 }
+Model : { props : Store(Prop), more : Store(Prop), actors : Store(Actor), armed : Store(Actor), library : Library, models : Models, second : Models, gizmo : Gizmo, stage : Stage, handles : Models.Handles, n : U64 }
 
 Prop := { x : F32, z : F32, model : U32 }.{
 	pose3 : Prop -> Store.Pose3
@@ -55,7 +56,7 @@ Actor := { x : F32, z : F32, anim : Anim, steps : U32 }.{
 }
 
 main : App(Model)
-main = App.{ cases: 6, init, turn }
+main = App.{ cases: 7, init, turn }
 
 init : U64, U64 -> Model
 init = |case, n| {
@@ -66,11 +67,12 @@ init = |case, n| {
 	handles = { ..Models.handles(Stage.no_parts, { pipelines: [], buffers: [1, 2, 3, 4], textures: [], samplers: [], groups: [7] }, 21), kinds: [pair, pair, { main: 8, cast: 6 }], skinned_kinds: [pair, pair, pair], sheets: [9, 10] }
 	{
 		props: if (case == 1) spawn(Store.with_capacity3(n), n // 100, 65576, 1) else spawn(Store.with_capacity3(n), n, first, 40),
-		actors: if (case == 5) enlist(Store.with_capacity3(n), n // 5) else Store.with_capacity3(1),
-		armed: if (case == 5) enlist(Store.with_capacity3(64), 64) else Store.with_capacity3(1),
+		actors: if (case >= 5) enlist(Store.with_capacity3(n), n // 5) else Store.with_capacity3(1),
+		armed: if (case >= 5) enlist(Store.with_capacity3(64), 64) else Store.with_capacity3(1),
 		more: spawn(Store.with_capacity3(n), n // 10, first, 40),
 		library: loaded({}),
 		models: Models.new(n),
+		second: Models.new(n),
 		gizmo: Gizmo.new(n),
 		stage: Stage.new(config).install(Stage.no_parts),
 		handles,
@@ -155,41 +157,51 @@ loaded = |{}| {
 }
 
 turn : Model, U64 -> Model
-turn = |{ props, more, actors, armed, library, models, gizmo, stage, handles, n }, case| {
+turn = |{ props, more, actors, armed, library, models, second, gizmo, stage, handles, n }, case| {
 	camera = Camera.look_at({ x: 0, y: 12, z: -40 }, { x: 0, y: 0, z: 20 })
 	s1 = stage.turn()
 		.begin(Deep(camera), { width: 1920, height: 1080, scale: 1 })
 		.light(Sun({ toward: { x: 0.3, y: 1, z: 0.2 }, colour: { x: 1, y: 1, z: 1 }, casts: Bool.True }))
 	actors2 = actors.each({}, stepped)
 	armed2 = armed.each({}, stepped)
-	(models2, gizmo2, s2) = if case < 3 {
+	hold = |now, _, to| now.attach(to, { model: 65577, index: 0 }, Look.box(1, 0.1, 0.1, 0xFFFF_FFFF))
+	(models2, second2, gizmo2, s2) = if case < 3 {
 		(m, s) = models.begin(library, s1.eye_of()).batch(props, 0.5).batch(more, 0.5).draw(s1, handles)
 		# Each pane is an item, next to those of the two draws of `more`.
 		if m.count() == 0 or (case == 1 and s.stats().items < 5) {
 			crash "draw: the camera does not see the props"
 		}
-		(m, gizmo, s)
+		(m, second, gizmo, s)
 	} else if case == 3 {
-		(models, gizmo, streams(s1, library, handles))
+		(models, second, gizmo, streams(s1, library, handles))
 	} else if case == 5 {
 		(m, s) = models.begin(library, s1.eye_of())
 			.actors(actors2, 0.5)
-			.actors_with(armed2, 0.5, |now, _, to| now.attach(to, { model: 65577, index: 0 }, Look.box(1, 0.1, 0.1, 0xFFFF_FFFF)))
+			.actors_with(armed2, 0.5, hold)
 			.draw(s1, handles)
 		if m.unposed() > 0 or s.stats().items < 2 {
 			crash "draw: an actor found no room for its joints, or nothing was drawn"
 		}
-		(m, gizmo, s)
+		(m, second, gizmo, s)
+	} else if case == 6 {
+		# A read of `s1` after the first draw would copy the stage.
+		view = s1.eye_of()
+		(m, a) = models.begin(library, view).actors(actors2, 0.5).draw(s1, handles)
+		(o, b) = second.begin(library, view).actors_with(armed2, 0.5, hold).draw(a, handles)
+		if o.unposed() > 0 or m.count() == 0 or o.count() == 0 {
+			crash "draw: an actor found no room for its joints, or nothing was drawn"
+		}
+		(m, o, gizmo, b)
 	} else {
 		g = lines(gizmo.clear(), n)
-		(models, g, Gizmo.draw(s1, { pipeline: 5, empty: 7, records: 6 }, g))
+		(models, second, g, Gizmo.draw(s1, { pipeline: 5, empty: 7, records: 6 }, g))
 	}
 	s3 = s2.finish()
 	stats = s3.stats()
 	if stats.dropped > 0 or stats.items == 0 {
 		crash "draw: a room was dropped, or nothing was drawn"
 	}
-	{ props, more, actors: actors2, armed: armed2, library, models: models2, gizmo: gizmo2, stage: s3, handles, n }
+	{ props, more, actors: actors2, armed: armed2, library, models: models2, second: second2, gizmo: gizmo2, stage: s3, handles, n }
 }
 
 lines : Gizmo, U64 -> Gizmo

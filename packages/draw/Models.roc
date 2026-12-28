@@ -47,8 +47,9 @@ Models :: {
 }.{
 
 	# The skeletons that move in this frame, and the number of an actor for each block of
-	# matrices. `unposed` counts the actors that found no room. `post` is the dispatch.
-	Poses : { actors : List(Pose.Actor), owners : List(U32), unposed : U32, post : List(U8) }
+	# matrices. `unposed` counts the actors that found no room. `post` is the dispatch. `named`
+	# has 2 * i for each record i that names a matrix, and 1 more for an attached model.
+	Poses : { actors : List(Pose.Actor), owners : List(U32), unposed : U32, post : List(U8), named : List(U32) }
 
 	## An actor of this frame, to attach models to it.
 	Actor : {
@@ -120,7 +121,7 @@ Models :: {
 		glass: List.with_capacity(64),
 		counts: [],
 		order: List.with_capacity(instances),
-		poses: { actors: List.with_capacity(64), owners: List.with_capacity(512), unposed: 0, post: List.with_capacity(128) },
+		poses: { actors: List.with_capacity(64), owners: List.with_capacity(512), unposed: 0, post: List.with_capacity(128), named: List.with_capacity(64) },
 	}
 
 	## The rows of the built-in models for `Library.builtin`. Their meshes come from `fill`.
@@ -278,7 +279,7 @@ Models :: {
 			glass: glass.clear(),
 			counts: zeros_to(counts, buckets),
 			order,
-			poses: { actors: poses.actors.clear(), owners: poses.owners.clear(), unposed: 0, post: poses.post },
+			poses: { actors: poses.actors.clear(), owners: poses.owners.clear(), unposed: 0, post: poses.post, named: poses.named.clear() },
 		}
 	}
 
@@ -347,9 +348,10 @@ Models :: {
 						} else {
 							(posed, matrix0) = pose_in(poses, library, row, shown)
 							scale = scale_of(row, number, look)
+							named = if (matrix0 == 0) posed else name_record(posed, 2 * main.len().to_u32_wrap())
 							got = add({ records, main, cast, glass }, sight, look.colour, at, scale, extra_of(row, number) + matrix0.shl_wrap(16))
 							one_actor = { at, scale, extent: row.extent, seen: sight.main != no_bucket, casts: sight.cast != no_bucket, distance2: sight.distance2, matrix0, joints: row.joints }
-							({ table, view, records: got.records, main: got.main, cast: got.cast, glass: got.glass, counts, order, poses: posed }, one_actor)
+							({ table, view, records: got.records, main: got.main, cast: got.cast, glass: got.glass, counts, order, poses: named }, one_actor)
 						}
 					}
 					_ => ({ table, view, records, main, cast, glass, counts, order, poses }, no_actor(at))
@@ -367,34 +369,38 @@ Models :: {
 		match table {
 			Rows(library) if to.seen or to.casts => {
 				number = library.row_of(look.model)
-				got = match (Library.models_of(library).get(number.to_u64()), library.socket(socket)) {
+				(got, posed) = match (Library.models_of(library).get(number.to_u64()), library.socket(socket)) {
 					(Ok(row), Ok(place)) if row.live and !row.skinned => {
 						size = look.sx.max(look.sy).max(look.sz) * to.scale.x.max(to.scale.y).max(to.scale.z) / to.extent
 						bucket = 4 * number + level_of(row, size * view.pixels, row.radius * size, to.distance2, view.deep)
 						sight = { main: if (to.seen) bucket else no_bucket, cast: if (to.casts and row.casts) bucket else no_bucket, is_glass: row.kind == blend_kind, distance2: to.distance2 }
 						# The first block of matrices has identities, for an actor in its rest pose.
 						matrix = if (to.matrix0 == 0 or place.joint >= to.joints) 2 else to.matrix0 + place.joint
-						put_place(add({ records, main, cast, glass }, sight, look.colour, to.at, to.scale, row.material0.bitwise_and(0xFFFF) + matrix.shl_wrap(16)), place, attached_scale(row, number, look), 1 / to.extent)
+						named = if (matrix < still_matrices) poses else name_record(poses, 2 * main.len().to_u32_wrap() + 1)
+						(put_place(add({ records, main, cast, glass }, sight, look.colour, to.at, to.scale, row.material0.bitwise_and(0xFFFF) + matrix.shl_wrap(16)), place, attached_scale(row, number, look), 1 / to.extent), named)
 					}
-					_ => { records, main, cast, glass }
+					_ => ({ records, main, cast, glass }, poses)
 				}
-				{ table, view, records: got.records, main: got.main, cast: got.cast, glass: got.glass, counts, order, poses }
+				{ table, view, records: got.records, main: got.main, cast: got.cast, glass: got.glass, counts, order, poses: posed }
 			}
 			_ => { table, view, records, main, cast, glass, counts, order, poses }
 		}
 	}
 
-	## The actors of the frame that stand in their rest pose because the buffer of the joints
-	## is full. It holds 65,520 joints, and the joints of an actor fill whole blocks of 8.
+	## The actors that stand in their rest pose because the buffer of the joints is full. After a
+	## `draw` it counts those of all draws of the turn so far. All draws of a turn share the room
+	## for 65,520 joints, and the joints of an actor fill whole blocks of 8.
 	unposed : Models -> U32
 	unposed = |m| m.poses.unposed
 
 	## Write the instances to the frame buffer and draw them. Further instances need a `begin`.
 	draw : Models, Stage, Models.Handles -> (Models, Stage)
 	draw = |m, stage, set| {
-		{ table, view, records, main, cast, glass, counts, order, poses } = m
+		{ table, view, records: numbered, main, cast, glass, counts, order, poses: own } = m
 		match table {
 			Rows(library) if !set.kinds.is_empty() and !main.is_empty() => {
+				taken = stage.posed()
+				{ records, poses, blocks } = share(numbered, own, taken)
 				# One room, so the matrices and the records that name them come together.
 				(s1, room) = if poses.actors.is_empty() {
 					stage.room(16, |b| b.list(records))
@@ -404,7 +410,7 @@ Models :: {
 				if room.bytes == 0 {
 					({ table: NoLibrary, view, records, main, cast, glass, counts, order, poses }, s1)
 				} else {
-					(s2, posed) = post_poses(s1, room, records.len(), poses, set)
+					(s2, posed) = post_poses(s1, room, records.len(), poses, { blocks, after: taken.matrices }, set)
 					first = (room.offset // 16).to_u32_wrap() + 1
 					rows = Library.models_of(library)
 					a = draw_sorted(counts, order, main, rows, first, s2, Bool.False, set)
@@ -413,7 +419,7 @@ Models :: {
 					({ table: NoLibrary, view, records, main, cast, glass, counts: b.counts, order: b.order, poses: posed }, s3)
 				}
 			}
-			_ => ({ table: NoLibrary, view, records, main, cast, glass, counts, order, poses }, stage)
+			_ => ({ table: NoLibrary, view, records: numbered, main, cast, glass, counts, order, poses: { ..own, unposed: own.unposed + stage.posed().unposed } }, stage)
 		}
 	}
 
@@ -628,18 +634,18 @@ no_actor = |at| { at, scale: { x: 1, y: 1, z: 1 }, extent: 1, seen: Bool.False, 
 # Take matrices for the joints of an actor. Gives the number of the first one, or 0 when the
 # actor stands in its rest pose.
 pose_in : Models.Poses, Library, Library.Model, Anim.Shown -> (Models.Poses, U32)
-pose_in = |{ actors, owners, unposed, post }, library, row, shown| {
+pose_in = |{ actors, owners, unposed, post, named }, library, row, shown| {
 	own = sample_of(library, row.joints, shown.base)
 	from = sample_of(library, row.joints, shown.from)
 	# While the pack of the new clip loads, the old one goes on.
 	base = if (own.weight > 0) own else from
 	if !row.skinned or base.weight <= 0 {
-		({ actors, owners, unposed, post }, 0)
+		({ actors, owners, unposed, post, named }, 0)
 	} else {
 		first = Pose.block * owners.len().to_u32_wrap()
 		blocks = (row.joints + Pose.block - 1) // Pose.block
 		if first + blocks * Pose.block > most_items {
-			({ actors, owners, unposed: unposed + 1, post }, 0)
+			({ actors, owners, unposed: unposed + 1, post, named }, 0)
 		} else {
 			over = sample_of(library, row.joints, shown.over)
 			number = actors.len().to_u32_wrap()
@@ -664,7 +670,7 @@ pose_in = |{ actors, owners, unposed, post }, library, row, shown| {
 				joints: row.joints,
 				shrink: if (row.extent > 0) 1 / row.extent else 0,
 			}
-			({ actors: actors.append(one), owners: repeat_onto(owners, number, blocks), unposed, post }, still_matrices + first)
+			({ actors: actors.append(one), owners: repeat_onto(owners, number, blocks), unposed, post, named }, still_matrices + first)
 		}
 	}
 }
@@ -714,13 +720,56 @@ zeros = |b, n| if (n == 0) b else zeros(b.u32(0), n - 4)
 to_256 : U64 -> U64
 to_256 = |n| (n + 255) // 256 * 256
 
-# Dispatch the kernel over the actors of `room`, before all passes.
-post_poses : Stage, Stage.Room, U64, Models.Poses, Models.Handles -> (Stage, Models.Poses)
-post_poses = |stage, room, records_len, { actors, owners, unposed, post }, set| {
-	if owners.is_empty() {
-		(stage, { actors, owners, unposed, post })
+name_record : Models.Poses, U32 -> Models.Poses
+name_record = |{ actors, owners, unposed, post, named }, name| { actors, owners, unposed, post, named: named.append(name) }
+
+# Put the matrices of a draw behind those that the other draws of the turn took. The last actors
+# go to their rest pose when the rest of the buffer is too small. `blocks` is the number of the
+# blocks that stay.
+share : List(U8), Models.Poses, Stage.Posed -> { records : List(U8), poses : Models.Poses, blocks : U64 }
+share = |records, { actors, owners, unposed, post, named }, taken| {
+	room = ((most_items - taken.matrices) // Pose.block).to_u64()
+	# The owner of the first block that does not fit has no room for all its joints.
+	kept = match owners.get(room) {
+		Ok(actor) => actor.to_u64()
+		Err(_) => actors.len()
+	}
+	blocks = match actors.get(kept) {
+		Ok(actor) => (actor.first // Pose.block).to_u64()
+		Err(_) => owners.len()
+	}
+	all_unposed = taken.unposed + unposed + (actors.len() - kept).to_u32_wrap()
+	moved = if (taken.matrices == 0) records else move_matrices(records, named, taken.matrices, Pose.block * blocks.to_u32_wrap(), 0)
+	{ records: moved, poses: { actors, owners, unposed: all_unposed, post, named }, blocks }
+}
+
+# Add `by` to the number of the matrix in the records of `named`. A number from
+# `still_matrices + end` on becomes that of the rest pose.
+move_matrices : List(U8), List(U32), U32, U32, U64 -> List(U8)
+move_matrices = |records, named, by, end, i|
+	match named.get(i) {
+		Err(_) => records
+		Ok(name) => {
+			at = record_bytes * (name // 2).to_u64() + 46
+			own = (records.get(at) ?? 0).to_u32() + 256 * (records.get(at + 1) ?? 0).to_u32()
+			number = if (own < still_matrices + end) own + by else if (name % 2 == 1) 2 else 0
+			low = records.set(at, number.to_u8_wrap()) ?? crash bad_record
+			next = low.set(at + 1, (number // 256).to_u8_wrap()) ?? crash bad_record
+			move_matrices(next, named, by, end, i + 1)
+		}
+	}
+
+bad_record : Str
+bad_record = "draw: no such record"
+
+# Dispatch the kernel over the first `blocks` of `room`, before all passes. `after` is the number
+# of the matrices that the other draws of the turn took.
+post_poses : Stage, Stage.Room, U64, Models.Poses, { blocks : U64, after : U32 }, Models.Handles -> (Stage, Models.Poses)
+post_poses = |stage, room, records_len, { actors, owners, unposed, post, named }, { blocks, after }, set| {
+	if blocks == 0 {
+		(stage.with_posed({ matrices: after, unposed }), { actors, owners, unposed, post, named })
 	} else {
-		items = Pose.block.to_u64() * owners.len()
+		items = Pose.block.to_u64() * blocks
 		actors_at = room.offset + to_256(records_len)
 		actors_len = PoseGpu.actor_bytes * actors.len()
 		# `DispatchGroups` of `core.Encoder` with 5 entries, behind the contract word that
@@ -733,9 +782,11 @@ post_poses = |stage, room, records_len, { actors, owners, unposed, post }, set| 
 			|> binding(room.buffer, actors_at, actors_len)
 			|> binding(set.joints, 0, 0)
 			|> binding(set.keys, 0, 0)
-			|> binding(room.buffer, actors_at + to_256(actors_len), 4 * owners.len())
-			|> binding(set.poses, 48 * still_matrices.to_u64(), 48 * items)
-		(stage.records(list), { actors, owners, unposed, post: list })
+			|> binding(room.buffer, actors_at + to_256(actors_len), 4 * blocks)
+			|> binding(set.poses, 48 * (still_matrices + after).to_u64(), 48 * items)
+		# A binding starts at a multiple of 256 bytes, which is a multiple of 2 blocks.
+		end = after + (items.to_u32_wrap() + 15) // 16 * 16
+		(stage.records(list).with_posed({ matrices: end, unposed }), { actors, owners, unposed, post: list, named })
 	}
 }
 
@@ -1383,6 +1434,70 @@ expect {
 	(m1, first) = one_actor(Models.new(1))
 	(_, second) = one_actor(m1)
 	second.finish().commands() == first.finish().commands()
+}
+
+# Two draws of a turn with the same handles, begun before either is drawn. The matrices of the
+# second one come after the 2 blocks of the first, in the records and in the kernel, also those
+# of a model in a hand. `draw_two` gives the numbers of the matrices in the last records.
+draw_two : U32, (Models -> Models), (Models -> Models) -> { first : Models, second : Models, list : List(U8) }
+draw_two = |full, f, g| {
+	s1 = test_stage(test_config).with_posed({ matrices: full, unposed: 0 })
+	begun = |fill_in| fill_in(Models.new(1).begin(test_library({}), s1.eye_of()))
+	(one, two) = (begun(f), begun(g))
+	(first, s2) = one.draw(s1, test_handles)
+	(second, s3) = two.draw(s2, test_handles)
+	{ first, second, list: s3.finish().commands() }
+}
+
+# The high half of the last word of record `i`.
+number_at : Models, U64 -> U32
+number_at = |m, i| (m.records.get(48 * i + 46) ?? 0).to_u32() + 256 * (m.records.get(48 * i + 47) ?? 0).to_u32()
+
+# Where a dispatch writes: the offset and the size of its last binding.
+written : List(U8) -> List((U32, U32))
+written = |list| dispatches(list).map(|d| (d.get(26) ?? 0, d.get(28) ?? 0))
+
+armed : Models -> Models
+armed = |m| {
+	(m1, to) = act(m, 3, Anim.start(clip_of(1)))
+	m1.attach(to, hand, pack_model(0))
+}
+
+expect {
+	{ first, second, list } = draw_two(0, |m| act(m, 3, Anim.start(clip_of(0))).0, |m| act(armed(m), 3, Anim.start(clip_of(0))).0)
+	number_at(first, 0) == 16
+		and [0, 1, 3].map(|i| number_at(second, i)) == [32, 40, 48]
+		and written(list) == [(768, 768), (1536, 1536)]
+		and (first.unposed(), second.unposed()) == (0, 0)
+}
+
+# An actor of 3 blocks takes 4, because the binding of the next draw starts at a multiple of 256.
+expect {
+	three = |m| act(act(act(m, 3, Anim.start(clip_of(0))).0, 3, Anim.start(clip_of(0))).0, 3, Anim.start(clip_of(0))).0
+	odd = { matrices: 0, unposed: 0 }
+	(s2, _) = post_poses(test_stage(test_config), { buffer: 1, offset: 0, bytes: 1024 }, 48, three(Models.new(1).begin(test_library({}), test_stage(test_config).eye_of())).poses, { blocks: 3, after: 16 }, test_handles)
+	s2.posed() == { ..odd, matrices: 48 }
+}
+
+# The last two blocks of the buffer are free. The first actor of the second draw takes them. The
+# others and the model in the hand of one of them stand in the rest pose, and `unposed` counts
+# the actors of both draws. A draw after that has no room at all.
+expect {
+	one_actor = |m| act(m, 3, Anim.start(clip_of(0))).0
+	{ first, second, list } = draw_two(65520 - 32, one_actor, |m| armed(one_actor(m)))
+	none = draw_two(65520, |m| m.one(pack_model(0), still(0, 0, 0)), armed)
+	(number_at(first, 0), first.unposed()) == (65504, 0)
+		and [0, 1, 2].map(|i| number_at(second, i)) == [65520, 0, 2]
+		and second.unposed() == 1
+		and written(list) == [(48 * 65504, 768), (48 * 65520, 768)]
+		and ([0, 1].map(|i| number_at(none.second, i)), none.second.unposed(), dispatches(none.list).len()) == ([0, 2], 1, 0)
+}
+
+# The actors without room of a draw count in the draws after it, also in one of no actors.
+expect {
+	one_actor = |m| act(m, 3, Anim.start(clip_of(0))).0
+	(draws, empty) = (draw_two(65520, one_actor, one_actor), draw_two(65520, one_actor, |m| m))
+	(draws.first.unposed(), draws.second.unposed(), empty.second.unposed()) == (1, 2, 1)
 }
 
 # An actor that is not in the picture and casts no shadow has no matrices.

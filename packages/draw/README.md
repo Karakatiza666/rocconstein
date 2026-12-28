@@ -119,7 +119,8 @@ A slot is the `U32` that a draw reads for each instance: 1 + the place of a reco
 - An actor needs a clip with as many joints as its model. While no such clip is loaded, it stands in its rest pose. In a fade to a clip that is not loaded, the old clip goes on.
 - `attach` draws a model at a socket of the actor. The model has no skeleton of its own. A built-in capsule on a joint has ends that are not round when it is long.
 - An actor that is not in the picture and casts no shadow costs no work on the GPU.
-- The joints of all actors in a frame fit into 8,190 blocks of 8. The actors after that stand in their rest pose, and `Models.unposed` counts them.
+- Two draws in a turn may use the same handles, such as one for each view. Their actors keep their own poses. Read `Stage.eye_of` for the second `begin` from the stage that the first draw gives, or before that draw: a later read of the old stage copies it.
+- The joints of all actors in a turn fit into 8,190 blocks of 8, and the blocks of a draw are rounded up to an even number. The actors after that stand in their rest pose. `Models.unposed` counts them, after a draw also those of the draws before it in the turn.
 - With `Library.Config.joints` 0 there is no room for joints on the GPU. Then the packs have no skeletons.
 
 The 8 last bytes of a vertex:

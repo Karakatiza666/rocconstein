@@ -177,7 +177,11 @@ Stage :: {
 	Base : { cfg : Stage.Config, parts : Stage.Parts }
 
 	## The values of one frame. For the package only.
-	Now : { base : Box(Stage.Base), ready : Bool, live : Bool, sun : Lit.Sun, sky : Lit.Sky, view : Stage.View, dropped : U32 }
+	Now : { base : Box(Stage.Base), ready : Bool, live : Bool, sun : Lit.Sun, sky : Lit.Sky, view : Stage.View, dropped : U32, posed : Stage.Posed }
+
+	## The matrices for joints that the draws of a turn took, and the actors of the turn that
+	## found no room. For the package `draw` only.
+	Posed : { matrices : U32, unposed : U32 }
 
 	## 2D.
 	flat : Stage.Config
@@ -399,6 +403,7 @@ Stage :: {
 				sky: no_sky,
 				view: flat_view(Vec3.zero, { width: 1, height: 1, scale: 1 }, 1),
 				dropped: 0,
+				posed: { matrices: 0, unposed: 0 },
 			},
 			out: List.with_capacity(cfg.frame_bytes + 262144),
 			side: List.with_capacity(65536),
@@ -426,7 +431,7 @@ Stage :: {
 	turn = |s| {
 		{ now, out, side, draws, keys, spans, lamps } = s
 		{
-			now: { ..now, live: Bool.False, sun: no_sun, sky: no_sky, dropped: 0 },
+			now: { ..now, live: Bool.False, sun: no_sun, sky: no_sky, dropped: 0, posed: { matrices: 0, unposed: 0 } },
 			# The contract word of the command list.
 			out: out.clear() |> Put.u32(1),
 			side: side.clear(),
@@ -483,6 +488,17 @@ Stage :: {
 	## The camera of the frame.
 	eye_of : Stage -> Stage.View
 	eye_of = |s| s.now.view
+
+	## For the package `draw` only.
+	posed : Stage -> Stage.Posed
+	posed = |s| s.now.posed
+
+	## For the package `draw` only.
+	with_posed : Stage, Stage.Posed -> Stage
+	with_posed = |s, taken| {
+		{ now, out, side, draws, keys, spans, lamps } = s
+		{ now: { ..now, posed: taken }, out, side, draws, keys, spans, lamps }
+	}
 
 	## Whether a sphere can be in the picture.
 	sees : Stage.View, Vec3.Vec3, F32 -> Bool
@@ -1408,6 +1424,12 @@ expect {
 	cam = Camera.look_at(Vec3.zero, { x: 0, y: 0, z: 1 })
 	s = opened(Stage.solid, Deep(cam))
 	near_to(lands(s, 0, { x: 0, y: 0, z: cam.near }).depth, 1) and lands(s, 0, { x: 0, y: 0, z: 1 }).depth > lands(s, 0, { x: 0, y: 0, z: 2 }).depth
+}
+
+# The matrices of a turn are gone in the next one.
+expect {
+	s = opened(Stage.solid, Deep(Camera.look_at({ x: 0, y: 9, z: 0 }, Vec3.zero))).with_posed({ matrices: 32, unposed: 1 })
+	s.posed() == { matrices: 32, unposed: 1 } and s.finish().turn().posed() == { matrices: 0, unposed: 0 }
 }
 
 # A camera that looks straight down has a view.

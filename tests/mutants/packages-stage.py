@@ -16,8 +16,9 @@ MUTANTS = [
     ("Screen maps tones", "Stage.roc", "late = { ..main, prelude: prelude_of(show_flat) }", "late = main"),
     ("the depth and the resolved texture change places", "Stage.roc", "resolved: if (is_hdr) at(made.textures, 2)", "resolved: if (is_hdr) at(made.textures, 1)"),
     # Stage.roc: a turn
-    ("the sun stays for the next turn", "Stage.roc", "live: Bool.False, sun: no_sun, sky: no_sky, dropped: 0 }", "live: Bool.False, dropped: 0 }"),
-    ("the dropped rooms add up over turns", "Stage.roc", "sky: no_sky, dropped: 0 },\n\t\t\t# The", "sky: no_sky },\n\t\t\t# The"),
+    ("the sun stays for the next turn", "Stage.roc", "live: Bool.False, sun: no_sun, sky: no_sky, dropped: 0, posed", "live: Bool.False, dropped: 0, posed"),
+    ("the dropped rooms add up over turns", "Stage.roc", "sky: no_sky, dropped: 0, posed: ", "sky: no_sky, posed: "),
+    ("the matrices of the turn before are taken", "Stage.roc", "dropped: 0, posed: { matrices: 0, unposed: 0 } }", "dropped: 0 }"),
     ("a picture before install", "Stage.roc", "live: now.ready }", "live: Bool.True }"),
     ("a second begin writes again", "Stage.roc", "\t\tif now.live {\n\t\t\t{ now, out, side, draws, keys, spans, lamps }\n\t\t} else {\n\t\t\tview =", "\t\tif Bool.False {\n\t\t\t{ now, out, side, draws, keys, spans, lamps }\n\t\t} else {\n\t\t\tview ="),
     ("a room is not aligned", "Stage.roc", "start = pad(out, align)", "start = pad(out, 4)"),

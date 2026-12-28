@@ -1,0 +1,8 @@
+# The most Roc allocations, requested bytes and largest request of one turn after the warm-up,
+# less the new box of the model, on every target (tests/copies/run.sh). One row per case of
+# app.roc, in its order: <name> <allocs> <bytes> <largest>. Both body counts must give the same
+# three numbers (a copy grows with the body count). Raise a bound only with the approval of the
+# maintainer.
+# `stream`: one list of 289 heights for each of the 4 loads of a turn.
+land 0 0 0
+stream 4 5000 1200

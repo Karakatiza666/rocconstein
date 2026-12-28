@@ -31,6 +31,7 @@ import Collide
 import Keys
 import Mesh
 import Narrow
+import Query
 import Solve
 
 CpuWorld :: {
@@ -119,7 +120,7 @@ CpuWorld :: {
 		dims3: True,
 		shapes: [Sphere, Box, Capsule, Mesh],
 		joints: [],
-		geometry: [],
+		geometry: [Triangles, Heights],
 		character: True,
 		bullet: True,
 		history: 64,
@@ -268,8 +269,8 @@ CpuWorld :: {
 	## times), each part run here by `run_part`. With `serial` there is no part, so no bytes.
 	once : CpuWorld, List(U8), U64, U32, Bool, Wire.Writer, CpuWorld.Forks -> (CpuWorld, Wire.Writer)
 	once = |world, batch, n, epoch, replay, out, forks| {
-		lane0 = CpuWorld.lane(world.meshes)
 		(w1, k1, p1) = CpuWorld.split_step(world, batch, n, epoch, replay, forks)
+		lane0 = CpuWorld.lane(w1.meshes)
 		(lane1, a1) = CpuWorld.run_parts(lane0, p1, forks.shuffle)
 		(w2, k2, p2, o2) = CpuWorld.join_step(w1, k1, a1, out)
 		if k2.stage == 3 {
@@ -281,9 +282,10 @@ CpuWorld :: {
 		}
 	}
 
-	## A lane with no work lists yet, for a world with these meshes.
+	## A lane with no work lists yet, for a world with these meshes. A part holds the triangles of
+	## `Loaded` geometry that it needs, so a lane does not know what a step loads.
 	lane : Mesh.Table -> CpuWorld.Lane
-	lane = |meshes| { meshes, narrow: Narrow.lane, solve: Solve.lane }
+	lane = |meshes| { meshes: { ..meshes, loaded: [], leaving: 0 }, narrow: Narrow.lane, solve: Solve.lane }
 
 	## The answer of a part of a step (the first word names its kind): a pure function of the
 	## bytes and the meshes of the lane, whatever parts the lane ran before. The answer is
@@ -467,15 +469,17 @@ CpuWorld :: {
 			$p = Wire.put(Wire.put(Wire.put(Wire.put_u64($p, c.key), c.ga), c.gb), c.id)
 			$p = Wire.put_f32(Wire.put_f32(Wire.put_f32(Wire.put_f32($p, c.jn), c.jt.x), c.jt.y), c.jt.z)
 		}
-		Snapshot.encode({ step: w.step, bodies: $list, joints: [], geometry: [], private: Private({ backend: CpuWorld.name, version: CpuWorld.version, bytes: $p }) })
+		Snapshot.encode({ step: w.step, bodies: $list, joints: [], geometry: Mesh.names(w.meshes), private: Private({ backend: CpuWorld.name, version: CpuWorld.version, bytes: $p }) })
 	}
 
 	## The world of a snapshot, with the meshes and config of `w`. The private block of
-	## another backend or version is ignored: then the next contacts start new.
+	## another backend or version is ignored: then the next contacts start new. `Err` also when
+	## `w` does not hold the loaded geometry that the snapshot names.
 	restore : CpuWorld, List(U8) -> Try(CpuWorld, [BadSnapshot])
 	restore = |w, data| {
 		s = Snapshot.decode(data)?
-		{ setup, meshes, step: _, hot: _, cold: _, index: index0, drives, pairs, solv, contacts, scratch, touch: _, fresh, asks, kept, past, space: spaces0 } = w
+		{ setup, meshes: meshes0, step: _, hot: _, cold: _, index: index0, drives, pairs, solv, contacts, scratch, touch: _, fresh, asks, kept, past, space: spaces0 } = w
+		meshes = Mesh.restore(meshes0, s.geometry, s.step).map_err(|_| BadSnapshot)?
 		cap = setup.capacity.to_u64()
 		var $hot = Bodies.sized_hot(cap)
 		var $cold = Bodies.sized_cold(cap)
@@ -622,7 +626,7 @@ room_near = |near, cap| {
 ## parts of the narrow phase and the snapshot ticket of the batch.
 split_world : CpuWorld, List(U8), U64, Bool, CpuWorld.Forks -> (CpuWorld, List(List(U8)), U32)
 split_world = |world, batch, n, replay, forks| {
-	{ setup: setup0, meshes, step: _, hot: hot0, cold: cold0, index: index0, drives: drives0, pairs: pairs0, solv: solv0, contacts: contacts0, scratch: scratch0, touch, fresh: fresh0, asks: asks0, kept: kept0, past: past0, space: spaces0 } = world
+	{ setup: setup0, meshes: meshes0, step: _, hot: hot0, cold: cold0, index: index0, drives: drives0, pairs: pairs0, solv: solv0, contacts: contacts0, scratch: scratch0, touch, fresh: fresh0, asks: asks0, kept: kept0, past: past0, space: spaces0 } = world
 	(space0, spaces1) = take_space(spaces0)
 	{ rows: rows0, keys: keys0, radix: radix0, counts: counts0, cuts, kicks: kicks0 } = drives0
 	{ grid: grid0, temp: temp0, tree: tree0, near: near0, slo: slo0, shi: shi0, alo, ahi, cache, spare, isl, pools: pools0 } = space0
@@ -633,8 +637,8 @@ split_world = |world, batch, n, replay, forks| {
 	rows0r = with_room(rows0.clear(), drives_room(cap0))
 	kicks0r = with_room(kicks0.clear(), drives_room(cap0))
 	asks0r = with_room(asks0.clear(), setup0.asks_cap.to_u64())
-	(read, near1) = read_batch({ setup: setup0, hot: hot0, cold: cold0, index: index0, rows: rows0r, kicks: kicks0r, solv: solv0, kept: kept0, past: past0, asks: asks0r, meshes }, grid0, near0r, batch, replay)
-	{ setup, hot: hot1, cold: cold1, index: index1, rows, kicks, solv, kept: kept1, past, asks, ticket } = read
+	(read, near1) = read_batch({ setup: setup0, hot: hot0, cold: cold0, index: index0, rows: rows0r, kicks: kicks0r, solv: solv0, kept: kept0, past: past0, asks: asks0r, meshes: Mesh.drop_before(meshes0, n - n.min(setup0.history.to_u64())) }, grid0, near0r, batch, n, replay)
+	{ setup, meshes, hot: hot1, cold: cold1, index: index1, rows, kicks, solv, kept: kept1, past, asks, ticket } = read
 	dt = setup.step_ns.to_f32() / 1000000000.0
 	lock = setup.dims == D2
 	was_dirty = index1.dirty
@@ -664,7 +668,7 @@ split_world = |world, batch, n, replay, forks| {
 		if pairs1.len() < forks.pairs {
 			([], npool, spare0)
 		} else {
-			(ps, sp) = Narrow.parts(npool, spare0, pairs1, hot3, cold2, dt, forks.narrow_chunk, forks.most)
+			(ps, sp) = Narrow.parts(npool, spare0, pairs1, hot3, cold2, meshes, dt, forks.narrow_chunk, forks.most)
 			(ps, [], sp)
 		}
 	pools = { narrow: npool2, solve: spool, spare: spare1, work }
@@ -1070,13 +1074,14 @@ Read : {
 }
 
 ## Apply the records of a batch. `Setup` sizes the tables (a second one keeps the bodies).
-read_batch : Read, Broad.Grid, CpuWorld.Near, List(U8), Bool -> ({ setup : Wire.Setup, hot : Bodies.Hot, cold : Bodies.Cold, index : CpuWorld.Index, rows : List(Bodies.Drive), kicks : List(CpuWorld.Kick), solv : List(CpuWorld.Solv), kept : List({ step : U64, batch : List(U8) }), past : List({ step : U64, bodies : List(CpuWorld.Past) }), asks : List({ id : U32, ask : Phys.Ask }), ticket : U32 }, CpuWorld.Near)
-read_batch = |r, grid, near0, batch, replay| {
-	{ setup: setup0, hot: hot0, cold: cold0, index: index0, rows: rows0, kicks: kicks0, solv: solv0, kept: kept0, past: past0, asks: asks0, meshes } = r
+read_batch : Read, Broad.Grid, CpuWorld.Near, List(U8), U64, Bool -> ({ setup : Wire.Setup, meshes : Mesh.Table, hot : Bodies.Hot, cold : Bodies.Cold, index : CpuWorld.Index, rows : List(Bodies.Drive), kicks : List(CpuWorld.Kick), solv : List(CpuWorld.Solv), kept : List({ step : U64, batch : List(U8) }), past : List({ step : U64, bodies : List(CpuWorld.Past) }), asks : List({ id : U32, ask : Phys.Ask }), ticket : U32 }, CpuWorld.Near)
+read_batch = |r, grid, near0, batch, n, replay| {
+	{ setup: setup0, hot: hot0, cold: cold0, index: index0, rows: rows0, kicks: kicks0, solv: solv0, kept: kept0, past: past0, asks: asks0, meshes: meshes0 } = r
 	{ alive: alive0, chars, statics, moving, dirty: dirty0 } = index0
 	var $near = near0
 	var $grid_ok = grid.ok
 	var $setup = setup0
+	var $meshes = meshes0
 	var $hot = hot0
 	var $cold = cold0
 	var $alive = alive0
@@ -1099,6 +1104,7 @@ read_batch = |r, grid, near0, batch, replay| {
 				match record {
 					Setup(s) => {
 						$setup = s
+						$meshes = Mesh.sized($meshes, s.geometry_cap.to_u64())
 						cap = s.capacity.to_u64()
 						if $hot.flags.len() != cap {
 							$hot = Bodies.sized_hot(cap)
@@ -1117,7 +1123,7 @@ read_batch = |r, grid, near0, batch, replay| {
 					Spawn(s) => {
 						slot = s.slot.to_u64()
 						if slot < $hot.flags.len() {
-							(h, c) = Bodies.spawn($hot, $cold, meshes, slot, s.spec, s.gen, $setup.dims == D2)
+							(h, c) = Bodies.spawn($hot, $cold, $meshes, slot, s.spec, s.gen, $setup.dims == D2)
 							$hot = h
 							$cold = c
 							$rows = forget($rows, s.slot)
@@ -1151,7 +1157,7 @@ read_batch = |r, grid, near0, batch, replay| {
 								}
 								_ => {
 									now_grid = if ($grid_ok) grid else Broad.empty_grid
-									(h, c, rs, nr, moved) = drive($hot, $cold, $rows, $near, $alive, now_grid, i, d.drive, meshes)
+									(h, c, rs, nr, moved) = drive($hot, $cold, $rows, $near, $alive, now_grid, i, d.drive, $meshes)
 									$hot = h
 									$cold = c
 									$rows = rs
@@ -1172,8 +1178,34 @@ read_batch = |r, grid, near0, batch, replay| {
 						}
 					}
 					Correct(_) => {}
+					Load(l) => {
+						now_grid = if ($grid_ok) grid else Broad.empty_grid
+						(h, c, nr) = wake_on($hot, $cold, $near, $alive, now_grid, l.geometry.slot())
+						$hot = h
+						$cold = c
+						$near = nr
+						# A step that runs again finds the geometry that it loaded the first time.
+						again = if (replay) Mesh.revive($meshes, l.geometry) else Err(Missing)
+						$meshes =
+							match again {
+								Ok(m) => m
+								Err(_) => Mesh.load($meshes, l.geometry, l.what, batch, l.at, l.len)
+							}
+						$dirty = True
+					}
+					Unload(g) => {
+						now_grid = if ($grid_ok) grid else Broad.empty_grid
+						(h, c, nr) = wake_on($hot, $cold, $near, $alive, now_grid, g.slot())
+						$hot = h
+						$cold = c
+						$near = nr
+						$meshes = Mesh.unload($meshes, g, n)
+						$dirty = True
+					}
+					Join(_) => {}
+					Unjoin(_) => {}
+					Steer(_) => {}
 					Unknown(_) => {}
-					_ => {}
 				}
 			}
 			_ => {
@@ -1185,7 +1217,7 @@ read_batch = |r, grid, near0, batch, replay| {
 		i = d.slot.to_u64()
 		if is_live($hot.flags, i) and ($cold.gen.get(i) ?? 0) == d.gen {
 			now_grid = if ($grid_ok) grid else Broad.empty_grid
-			(h, c, rs, nr, moved) = drive($hot, $cold, $rows, $near, $alive, now_grid, i, d.drive, meshes)
+			(h, c, rs, nr, moved) = drive($hot, $cold, $rows, $near, $alive, now_grid, i, d.drive, $meshes)
 			$hot = h
 			$cold = c
 			$rows = rs
@@ -1193,7 +1225,27 @@ read_batch = |r, grid, near0, batch, replay| {
 			$dirty = $dirty or moved
 		}
 	}
-	({ setup: $setup, hot: $hot, cold: $cold, index: { alive: $alive, chars, statics, moving, dirty: $dirty }, rows: $rows, kicks: $kicks, solv: $solv, kept: $kept, past: $past, asks: $asks, ticket: $ticket }, $near)
+	({ setup: $setup, meshes: $meshes, hot: $hot, cold: $cold, index: { alive: $alive, chars, statics, moving, dirty: $dirty }, rows: $rows, kicks: $kicks, solv: $solv, kept: $kept, past: $past, asks: $asks, ticket: $ticket }, $near)
+}
+
+## Wakes the bodies at the bodies with the geometry of this slot, which goes away.
+wake_on : Bodies.Hot, Bodies.Cold, CpuWorld.Near, List(U32), Broad.Grid, U32 -> (Bodies.Hot, Bodies.Cold, CpuWorld.Near)
+wake_on = |hot, cold, near, alive, grid, slot| {
+	{ p, q, v, w, lo, hi, flags: flags0, layer, mask } = hot
+	{ gen, kind, shape, material, inv_m, inv_i, still: still0, ground, fall, walk } = cold
+	var $woken = { flags: flags0, still: still0, near }
+	for s in alive {
+		i = s.to_u64()
+		match shape.get(i) ?? Bodies.no_shape {
+			Loaded(g) =>
+				if g.slot() == slot {
+					$woken = wake_around($woken.flags, $woken.still, $woken.near, lo, hi, alive, grid, lo.get(i) ?? zero, hi.get(i) ?? zero)
+				}
+			_ => {}
+		}
+	}
+	{ flags, still, near: near2 } = $woken
+	({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall, walk }, near2)
 }
 
 ## A spawn ends the drives of the body that was in the slot before.
@@ -1726,8 +1778,8 @@ sphere_cast = |meshes, shape, op, oq, from, dir, len, r| {
 		Sphere(s) => Cast.ray(Sphere({ r: s.r + r }), pose, from, dir, len)
 		Capsule(c) => Cast.ray(Capsule({ r: c.r + r, half: c.half }), pose, from, dir, len)
 		Box(h) => Cast.ray(Box({ hx: h.hx + r, hy: h.hy + r, hz: h.hz + r }), pose, from, dir, len)
-		Mesh(id) =>
-			match mesh_ray(meshes, id, op, oq, from, dir, len + r) {
+		Mesh(_) | Loaded(_) =>
+			match Query.ray(meshes, shape, op, oq, from, dir, len + r) {
 				Hit(h) => {
 					back = r / Vec3.dot(dir, h.normal).abs().max(0.1)
 					t = (h.t - back).max(0.0)
@@ -1735,110 +1787,9 @@ sphere_cast = |meshes, shape, op, oq, from, dir, len, r| {
 				}
 				Miss => Miss
 			}
-		Hull(_) | Loaded(_) => Miss
+		Hull(_) => Miss
 	}
 }
-
-## A ray against the triangles of a mesh body (Moller-Trumbore); the normal faces the ray.
-mesh_ray : Mesh.Table, U32, V, Q, V, V, F32 -> Cast.Hit
-mesh_ray = |meshes, id, pm, qm, origin, dir, len|
-	match Mesh.find(meshes, id) {
-		Err(_) => Miss
-		Ok(d) => {
-			back = Quat.conjugate(qm)
-			o = Quat.rotate(Vec3.sub(origin, pm), back)
-			l = Quat.rotate(dir, back)
-			var $best = len
-			var $normal = zero
-			var $found = False
-			# The mid phase: leaves in index order whose box, grown by the margin, the ray meets
-			# before `$best`. A triangle that the ray meets before `$best` is in such a leaf.
-			var $i = 1.U64
-			while $i != 0 {
-				hit = ray_box(Mesh.node(d, $i), d.margin, o, l, $best)
-				if hit and $i >= d.leaves {
-					first = 4 * ($i - d.leaves)
-					var $t = first
-					while $t < first + 4 {
-						match d.tris.get($t) {
-							Ok(tri) => {
-								e1 = Vec3.sub(tri.b, tri.a)
-								e2 = Vec3.sub(tri.c, tri.a)
-								h = Vec3.cross(l, e2)
-								det = Vec3.dot(e1, h)
-								if det.abs() > 0.0000001 {
-									f = 1.0 / det
-									s = Vec3.sub(o, tri.a)
-									u = f * Vec3.dot(s, h)
-									qv = Vec3.cross(s, e1)
-									v = f * Vec3.dot(l, qv)
-									t = f * Vec3.dot(e2, qv)
-									if u >= 0.0 and v >= 0.0 and u + v <= 1.0 and t >= 0.0 and t <= $best {
-										$best = t
-										$normal = if (Vec3.dot(tri.n, l) > 0.0) Vec3.neg(tri.n) else tri.n
-										$found = True
-									}
-								}
-							}
-							Err(_) => {}
-						}
-						$t = $t + 1
-					}
-				}
-				$i = Mesh.next(d, $i, hit)
-			}
-			if $found {
-				Hit({ t: $best, point: Vec3.add(origin, Vec3.scale(dir, $best)), normal: Quat.rotate($normal, qm) })
-			} else {
-				Miss
-			}
-		}
-	}
-
-## The nearest point of a mesh body to `centre`, when it is within r.
-mesh_overlap : Mesh.Table, U32, V, Q, V, F32 -> Cast.Hit
-mesh_overlap = |meshes, id, pm, qm, centre, r|
-	match Mesh.find(meshes, id) {
-		Err(_) => Miss
-		Ok(d) => {
-			c = Quat.rotate(Vec3.sub(centre, pm), Quat.conjugate(qm))
-			var $best = F32.infinity
-			var $point = zero
-			var $normal = zero
-			# The mid phase: leaves in index order whose box is not farther than `$best` and r
-			# (with the margin). A farther triangle is not the answer: it is not nearer than
-			# `$best`, and when it is nearest the answer is Miss.
-			var $i = 1.U64
-			while $i != 0 {
-				hit = box_distance(Mesh.node(d, $i), c) <= $best.min(r) + d.margin
-				if hit and $i >= d.leaves {
-					first = 4 * ($i - d.leaves)
-					var $t = first
-					while $t < first + 4 {
-						match d.tris.get($t) {
-							Ok(tri) => {
-								q = Collide.on_triangle(c, tri.a, tri.b, tri.c)
-								dist = Vec3.length(Vec3.sub(c, q))
-								if dist < $best {
-									$best = dist
-									$point = q
-									$normal = if (dist > 0.0) Vec3.scale(Vec3.sub(c, q), 1.0 / dist) else tri.n
-								}
-							}
-							Err(_) => {}
-						}
-						$t = $t + 1
-					}
-				}
-				$i = Mesh.next(d, $i, hit)
-			}
-			if $best <= r {
-				Hit({ t: $best, point: Vec3.add(pm, Quat.rotate($point, qm)), normal: Quat.rotate($normal, qm) })
-			} else {
-				Miss
-			}
-		}
-	}
 
 ## The islands of this step: the awake dynamic bodies joined by the points between two of
 ## them, and the points in island order (a point goes to the island of its awake dynamic
@@ -1904,41 +1855,6 @@ sleep_islands = |hot, cold, alive, isl| {
 		}
 	}
 	({ p, q, v: $v, w: $w, lo, hi, flags: $flags, layer, mask }, cold, { parent: $parent, low: $low, order, counts, roots })
-}
-
-## The ray o + t l, t from 0 to `most`, meets the box grown by m. An empty box: False.
-ray_box : Mesh.Aabb, F32, V, V, F32 -> Bool
-ray_box = |b, m, o, l, most| {
-	if b.lo.x > b.hi.x {
-		return False
-	}
-	(a0, a1) = on_slab(b.lo.x - m, b.hi.x + m, o.x, l.x, 0.0, most)
-	(b0, b1) = on_slab(b.lo.y - m, b.hi.y + m, o.y, l.y, a0, a1)
-	(c0, c1) = on_slab(b.lo.z - m, b.hi.z + m, o.z, l.z, b0, b1)
-	c0 <= c1
-}
-
-# The part of [t0, t1] in which o + t l is between lo and hi on one axis.
-on_slab : F32, F32, F32, F32, F32, F32 -> (F32, F32)
-on_slab = |lo, hi, o, l, t0, t1|
-	if l.abs() < 0.000000001 {
-		if o >= lo and o <= hi (t0, t1) else (1.0, 0.0)
-	} else {
-		u = (lo - o) / l
-		w = (hi - o) / l
-		(t0.max(u.min(w)), t1.min(u.max(w)))
-	}
-
-## The distance from c to the box (0 inside). An empty box: infinity.
-box_distance : Mesh.Aabb, V -> F32
-box_distance = |b, c| {
-	if b.lo.x > b.hi.x {
-		return F32.infinity
-	}
-	dx = (b.lo.x - c.x).max(c.x - b.hi.x).max(0.0)
-	dy = (b.lo.y - c.y).max(c.y - b.hi.y).max(0.0)
-	dz = (b.lo.z - c.z).max(c.z - b.hi.z).max(0.0)
-	Math.sqrt(dx * dx + dy * dy + dz * dz)
 }
 
 ## Positions from velocities; a placed kinematic body goes to its pose. Sleep comes after it
@@ -2227,7 +2143,8 @@ answer_all = |out, asks, b, temp, tree, near| {
 					rows = b.past.len()
 					row = if (rows == 0) { step: 0, bodies: [] } else b.past.get(n % rows) ?? { step: 0, bodies: [] }
 					if row.step == n and n != 0 {
-						row.bodies.fold(Nothing, |best, x| nearest(best, a.ask, x.slot, x.gen, x.layer, x.shape, x.pose, b.meshes))
+						all = { ..b.meshes, past: True }
+						row.bodies.fold(Nothing, |best, x| nearest(best, a.ask, x.slot, x.gen, x.layer, x.shape, x.pose, all))
 					} else {
 						Nothing
 					}
@@ -2268,17 +2185,10 @@ nearest = |best, ask, slot, gen, layer, shape, pose, meshes| {
 				if dir == zero {
 					Miss
 				} else {
-					match shape {
-						Mesh(id) => mesh_ray(meshes, id, p, q, origin, dir, r.len)
-						_ => Cast.ray(shape, pose, origin, dir, r.len)
-					}
+					Query.ray(meshes, shape, p, q, origin, dir, r.len)
 				}
 			}
-			Overlap(o) =>
-				match shape {
-					Mesh(id) => mesh_overlap(meshes, id, p, q, origin, o.r)
-					_ => Cast.overlap(shape, pose, origin, o.r)
-				}
+			Overlap(o) => Query.overlap(meshes, shape, p, q, origin, o.r)
 		}
 	match got {
 		Miss => best
@@ -2976,155 +2886,6 @@ expect {
 	body_of(w, 2).p.x > 2.5
 }
 
-# The mid phase of a mesh gives the same answers as a stride over all triangles (S3).
-
-hill_mesh : Mesh.Table
-hill_mesh = {
-	n = 12.U64
-	var $points = []
-	var $z = 0.U64
-	while $z <= n {
-		var $x = 0.U64
-		while $x <= n {
-			h = 0.3 * ((($x * 7 + $z * 13) % 5).to_f32() - 2.0)
-			$points = $points.append({ x: $x.to_f32() - 6.0, y: h, z: $z.to_f32() - 6.0 })
-			$x = $x + 1
-		}
-		$z = $z + 1
-	}
-	var $tris = []
-	$z = 0
-	while $z < n {
-		var $x = 0.U64
-		while $x < n {
-			a = ($z * (n + 1) + $x).to_u32_wrap()
-			c = a + (n + 1).to_u32_wrap()
-			$tris = $tris.concat([a, c, a + 1, a + 1, c, c + 1])
-			$x = $x + 1
-		}
-		$z = $z + 1
-	}
-	Mesh.table([{ id: 5, points: $points, triangles: $tris }])
-}
-
-ray_all : Mesh.Table, U32, V, Q, V, V, F32 -> Cast.Hit
-ray_all = |meshes, id, pm, qm, origin, dir, len|
-	match Mesh.find(meshes, id) {
-		Err(_) => Miss
-		Ok(d) => {
-			back = Quat.conjugate(qm)
-			o = Quat.rotate(Vec3.sub(origin, pm), back)
-			l = Quat.rotate(dir, back)
-			var $best = len
-			var $normal = zero
-			var $found = False
-			for tri in d.tris {
-				e1 = Vec3.sub(tri.b, tri.a)
-				e2 = Vec3.sub(tri.c, tri.a)
-				h = Vec3.cross(l, e2)
-				det = Vec3.dot(e1, h)
-				if det.abs() > 0.0000001 {
-					f = 1.0 / det
-					s = Vec3.sub(o, tri.a)
-					u = f * Vec3.dot(s, h)
-					qv = Vec3.cross(s, e1)
-					v = f * Vec3.dot(l, qv)
-					t = f * Vec3.dot(e2, qv)
-					if u >= 0.0 and v >= 0.0 and u + v <= 1.0 and t >= 0.0 and t <= $best {
-						$best = t
-						$normal = if (Vec3.dot(tri.n, l) > 0.0) Vec3.neg(tri.n) else tri.n
-						$found = True
-					}
-				}
-			}
-			if $found {
-				Hit({ t: $best, point: Vec3.add(origin, Vec3.scale(dir, $best)), normal: Quat.rotate($normal, qm) })
-			} else {
-				Miss
-			}
-		}
-	}
-
-overlap_all : Mesh.Table, U32, V, Q, V, F32 -> Cast.Hit
-overlap_all = |meshes, id, pm, qm, centre, r|
-	match Mesh.find(meshes, id) {
-		Err(_) => Miss
-		Ok(d) => {
-			c = Quat.rotate(Vec3.sub(centre, pm), Quat.conjugate(qm))
-			var $best = F32.infinity
-			var $point = zero
-			var $normal = zero
-			for tri in d.tris {
-				q = Collide.on_triangle(c, tri.a, tri.b, tri.c)
-				dist = Vec3.length(Vec3.sub(c, q))
-				if dist < $best {
-					$best = dist
-					$point = q
-					$normal = if (dist > 0.0) Vec3.scale(Vec3.sub(c, q), 1.0 / dist) else tri.n
-				}
-			}
-			if $best <= r {
-				Hit({ t: $best, point: Vec3.add(pm, Quat.rotate($point, qm)), normal: Quat.rotate($normal, qm) })
-			} else {
-				Miss
-			}
-		}
-	}
-
-# Points over and in the hills, from a small hash.
-probe : U64 -> V
-probe = |k| {
-	f = |m, d| ((k * m + d) % 1000).to_f32() / 1000.0
-	{ x: 16.0 * f(7919, 13) - 8.0, y: 4.0 * f(104729, 7) - 1.5, z: 16.0 * f(15485863, 3) - 8.0 }
-}
-
-expect {
-	pm = { x: 1.0, y: -0.5, z: 2.0 }
-	qm = Quat.from_axis_angle({ x: 0.0, y: 1.0, z: 0.0 }, 0.4)
-	var $same = True
-	var $hits = 0.U64
-	var $k = 0.U64
-	while $k < 300 {
-		o = probe($k)
-		toward = probe($k + 1000)
-		dir0 = Vec3.sub(toward, o)
-		dir = if ($k % 3 == 0) { x: 0.0, y: -1.0, z: 0.0 } else dir0
-		len = if ($k % 2 == 0) 3.0 else 20.0
-		a = mesh_ray(hill_mesh, 5, pm, qm, o, dir, len)
-		b = ray_all(hill_mesh, 5, pm, qm, o, dir, len)
-		if a != b {
-			$same = False
-		}
-		if a != Miss {
-			$hits = $hits + 1
-		}
-		$k = $k + 1
-	}
-	$same and $hits > 30
-}
-
-expect {
-	pm = { x: -1.0, y: 0.5, z: 0.5 }
-	qm = Quat.from_axis_angle({ x: 1.0, y: 0.0, z: 0.0 }, 0.2)
-	var $same = True
-	var $hits = 0.U64
-	var $k = 0.U64
-	while $k < 300 {
-		c = probe($k)
-		r = if ($k % 2 == 0) 0.5 else 3.0
-		a = mesh_overlap(hill_mesh, 5, pm, qm, c, r)
-		b = overlap_all(hill_mesh, 5, pm, qm, c, r)
-		if a != b {
-			$same = False
-		}
-		if a != Miss {
-			$hits = $hits + 1
-		}
-		$k = $k + 1
-	}
-	$same and $hits > 50
-}
-
 # The contact cache: a box at rest on the slab keeps its points from step to step, each with
 # its own id and a normal impulse that holds the box up (S5).
 expect {
@@ -3340,4 +3101,140 @@ expect {
 	(a, ra) = $w.run(batch, Wire.Writer.new(4096))
 	(b, rb, forks) = fork_drive($w, batch, split_all)
 	!$snap.is_empty() and ra.bytes() == rb and bodies_of(a) == bodies_of(b) and forks == 2
+}
+
+# Loaded geometry: a flat mesh and a grid of hills.
+
+land : Phys.Config
+land = { ..conf, geometry_cap: 4 }
+
+geo : U32, U32 -> Phys.Geometry
+geo = |slot, gen| Phys.Geometry.make(slot, gen)
+
+grid_height : U64, U64 -> F32
+grid_height = |i, k| 0.4 * ((i * 3 + k * 5) % 4).to_f32()
+
+## A grid of 9 by 9 samples, 2 m apart.
+hill_grid : Phys.Collider
+hill_grid = Heights({ side: 9, step: 2.0, data: indices(81).fold([], |b, n| Wire.put_f32(b, grid_height(n % 9, n // 9))) })
+
+## The triangles of `hill_grid`, as a mesh.
+hill_tris : Phys.Collider
+hill_tris = {
+	points = indices(81).map(|n| { x: 2.0 * (n % 9).to_f32(), y: grid_height(n % 9, n // 9), z: 2.0 * (n // 9).to_f32() })
+	squares = indices(64).fold(
+		[],
+		|list, c| {
+			a = ((c // 8) * 9 + c % 8).to_u32_wrap()
+			list.concat([a, a + 9, a + 1, a + 10, a + 1, a + 9])
+		},
+	)
+	Triangles(Wire.put_triangles([], points, squares))
+}
+
+on_land : Phys.Geometry -> Phys.Spec
+on_land = |g| thing(Static, Loaded(g), 0.0, 0.0, 0.0)
+
+## Step 1 loads the geometry in slot 0 and spawns its body in slot 0. Balls, boxes and capsules
+## in the slots after it fall onto the hills.
+landing : Phys.Collider, Phys.Config -> List(U8)
+landing = |collider, c| {
+	loaded = Wire.put_load(Wire.put_setup(Wire.put_batch_head([], 1, 0), c), geo(0, 0), collider)
+	indices(12).fold(
+		Wire.put_spawn(loaded, 0, 0, on_land(geo(0, 0))),
+		|b, n| {
+			(x, z) = (2.3 + 3.7 * (n % 4).to_f32(), 2.9 + 4.1 * (n // 4).to_f32())
+			spec = if (n % 3 == 0) ball(0.4, x, 2.5, z) else if (n % 3 == 1) cube(0.35, x, 2.5, z) else { ..thing(Dynamic, Capsule({ r: 0.3, half: 0.3 }), x, 2.5, z), at: lying({ ..Phys.identity, x, y: 2.5, z }) }
+			Wire.put_spawn(b, n.to_u32_wrap() + 1, 0, spec)
+		},
+	)
+}
+
+landed_on : Phys.Collider, Phys.Config, CpuWorld.Forks, U64 -> CpuWorld
+landed_on = |collider, c, forks, steps| {
+	var $w = CpuWorld.new([]).run_with(landing(collider, c), Wire.Writer.new(4096), forks).0
+	while $w.step < steps {
+		$w = $w.run_with(Wire.put_batch_head([], $w.step + 1, 0), Wire.Writer.new(4096), forks).0
+	}
+	$w
+}
+
+# Bodies rest on the hills of a grid, and the parts of a step give the bits of the step in place.
+expect {
+	a = landed_on(hill_grid, land, CpuWorld.serial, 90)
+	b = landed_on(hill_grid, land, split_all, 90)
+	c = landed_on(hill_tris, land, split_all, 90)
+	d = landed_on(hill_tris, land, CpuWorld.serial, 90)
+	on_hills = indices(12).all(|n| body_of(a, n + 1).p.y > 0.2 and body_of(a, n + 1).p.y < 2.0)
+	on_hills and bodies_of(a) == bodies_of(b) and bodies_of(c) == bodies_of(d)
+}
+
+ball_on_flat : Phys.Collider -> CpuWorld
+ball_on_flat = |collider| {
+	spawned = |b| Wire.put_spawn(Wire.put_spawn(Wire.put_load(b, geo(1, 3), collider), 0, 0, on_land(geo(1, 3))), 1, 0, ball(0.5, 3.0, 0.5, 3.0))
+	idle(CpuWorld.new([]).run(spawned(Wire.put_setup(Wire.put_batch_head([], 1, 0), land)), Wire.Writer.new(4096)).0, 80)
+}
+
+flat_grid : Phys.Collider
+flat_grid = Heights({ side: 4, step: 2.0, data: List.repeat(0, 64) })
+
+# `Unload` wakes a sleeping body on the geometry, which then falls. A stale handle does nothing.
+expect {
+	w = ball_on_flat(flat_grid)
+	rests = body_of(w, 1).asleep and about(body_of(w, 1).p.y, 0.5, 0.03)
+	stale = idle(stepped(w, |b| Wire.put_unload(b, geo(1, 2))), 20)
+	gone = idle(stepped(w, |b| Wire.put_unload(b, geo(1, 3))), 20)
+	rests and about(body_of(stale, 1).p.y, 0.5, 0.03) and body_of(gone, 1).p.y < 0.0
+}
+
+# A load on a used slot replaces the geometry: the body with the handle from before has none.
+expect {
+	w = ball_on_flat(flat_grid)
+	other = idle(stepped(w, |b| Wire.put_load(b, geo(1, 4), flat_grid)), 20)
+	body_of(other, 1).p.y < 0.0
+}
+
+# A ball whose centre is below the surface of a grid comes up. One below a mesh does not.
+expect {
+	sunk = |collider| body_of(idle(stepped(ball_on_flat(collider), |b| Wire.put_drive(b, 1, 0, Place({ ..Phys.identity, x: 3.1, y: -0.2, z: 3.2 }))), 240), 1).p.y
+	flat_mesh = Triangles(Wire.put_triangles([], [{ x: 0.0, y: 0.0, z: 0.0 }, { x: 6.0, y: 0.0, z: 0.0 }, { x: 0.0, y: 0.0, z: 6.0 }, { x: 6.0, y: 0.0, z: 6.0 }], [0, 2, 1, 3, 1, 2]))
+	about(sunk(flat_grid), 0.5, 0.05) and sunk(flat_mesh) < -0.4
+}
+
+# A snapshot names the loaded geometry. A world without that geometry refuses it.
+expect {
+	w = ball_on_flat(flat_grid)
+	snap = CpuWorld.snapshot(w)
+	named = (Snapshot.decode(snap) ?? { step: 0, bodies: [], joints: [], geometry: [], private: NoPrivate }).geometry
+	refused = |x| match CpuWorld.restore(x, snap) {
+		Ok(_) => False
+		Err(_) => True
+	}
+	named == [geo(1, 3)] and !refused(w) and refused(world_of(land, [], 1))
+}
+
+# A correction to a step before a load and an unload runs both again, with the same bits.
+expect {
+	w0 = ball_on_flat(hill_grid)
+	snap = CpuWorld.snapshot(w0)
+	change = |w| {
+		w1 = stepped(w, |b| Wire.put_spawn(Wire.put_load(Wire.put_unload(b, geo(1, 3)), geo(2, 0), flat_grid), 2, 0, { ..on_land(geo(2, 0)), at: { ..Phys.identity, y: -1.0 } }))
+		idle(w1, 4)
+	}
+	w = change(w0)
+	n = w.step + 1
+	plain = stepped(w, |b| b)
+	again = stepped(w, |b| Wire.put_correct(b, w0.step, snap))
+	n == again.step and bodies_of(plain) == bodies_of(again) and body_of(again, 1).p.y < body_of(w0, 1).p.y and Mesh.names(again.meshes) == [geo(2, 0)]
+}
+
+# A ray against a step of the past hits geometry that is unloaded now. After `history` steps the
+# world has freed the geometry.
+expect {
+	down = |at| |b| Wire.put_ask(b, 1, { what: Ray({ dx: 0.0, dy: -1.0, dz: 0.0, len: 10.0 }), from: { ..Phys.identity, x: 5.0, y: 5.0, z: 1.0 }, mask: 1, at })
+	w = ball_on_flat(flat_grid)
+	past = w.step
+	gone = stepped(w, |b| Wire.put_unload(b, geo(1, 3)))
+	hit = |x, at| answers_in(result_of(x, down(at)).1).map(|a| a.1)
+	hit(w, Now) == [1] and hit(gone, Now) == [0] and hit(gone, Past(past)) == [1] and gone.meshes.leaving == 1 and idle(gone, 9).meshes.leaving == 0
 }

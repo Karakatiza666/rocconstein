@@ -13,8 +13,8 @@ Collide :: [].{
 	## `id`: the feature of the shapes that gives the point, the same from step to step while
 	## the shapes touch in the same way (the contact cache matches points by it). Spheres and
 	## capsules: 0, 1, 2 for the spheres of a capsule. Two boxes: the face axis << 8 | the
-	## point of the clip, or 0x8000 | the edge axis. A mesh: the triangle << 4 | the sphere or
-	## the corner of the box.
+	## point of the clip, or 0x8000 | the edge axis. Geometry: the triangle << 4 | the
+	## sphere or the corner of the box.
 	Contact : { point : Vec3.Vec3, normal : Vec3.Vec3, depth : F32, id : U32 }
 
 	## A gap below this gives a contact, so a resting contact does not come and go.
@@ -34,16 +34,16 @@ Collide :: [].{
 						(b0, b1) = ends(pb, qb, b.half)
 						spheres(out, gap, pa, a.r, closest_on_segment(b0, b1, pa), b.r, 0)
 					}
-					Mesh(id) => with_mesh(out, meshes, gap, id, pb, qb, sa, pa, qa, False)
-					Hull(_) | Loaded(_) => out
+					Mesh(_) | Loaded(_) => with_mesh(out, meshes, gap, sb, pb, qb, sa, pa, qa, False)
+					Hull(_) => out
 				}
 			Box(a) =>
 				match sb {
 					Sphere(b) => sphere_box(out, gap, pb, b.r, a, pa, qa, True, 0)
 					Box(b) => boxes(out, gap, a, pa, qa, b, pb, qb)
 					Capsule(b) => capsule_box(out, gap, pb, qb, b.r, b.half, a, pa, qa, True)
-					Mesh(id) => with_mesh(out, meshes, gap, id, pb, qb, sa, pa, qa, False)
-					Hull(_) | Loaded(_) => out
+					Mesh(_) | Loaded(_) => with_mesh(out, meshes, gap, sb, pb, qb, sa, pa, qa, False)
+					Hull(_) => out
 				}
 			Capsule(a) =>
 				match sb {
@@ -58,16 +58,15 @@ Collide :: [].{
 						(ca, cb) = closest_of_segments(a0, a1, b0, b1)
 						spheres(out, gap, ca, a.r, cb, b.r, 0)
 					}
-					Mesh(id) => with_mesh(out, meshes, gap, id, pb, qb, sa, pa, qa, False)
-					Hull(_) | Loaded(_) => out
+					Mesh(_) | Loaded(_) => with_mesh(out, meshes, gap, sb, pb, qb, sa, pa, qa, False)
+					Hull(_) => out
 				}
-			Mesh(id) =>
+			Mesh(_) | Loaded(_) =>
 				match sb {
-					Mesh(_) => out
-					Hull(_) | Loaded(_) => out
-					_ => with_mesh(out, meshes, gap, id, pa, qa, sb, pb, qb, True)
+					Mesh(_) | Hull(_) | Loaded(_) => out
+					_ => with_mesh(out, meshes, gap, sa, pa, qa, sb, pb, qb, True)
 				}
-			Hull(_) | Loaded(_) => out
+			Hull(_) => out
 		}
 
 	## The ends of the axis of a capsule: its local y.
@@ -78,8 +77,8 @@ Collide :: [].{
 	on_triangle : Vec3.Vec3, Vec3.Vec3, Vec3.Vec3, Vec3.Vec3 -> Vec3.Vec3
 	on_triangle = |p, a, b, c| closest_on_triangle(p, a, b, c)
 
-	## The bounds of a shape at a pose, with no margin. A mesh that is not in the table has
-	## empty bounds at its pose.
+	## The bounds of a shape at a pose, with no margin. Geometry that is not in the table
+	## has empty bounds at its pose.
 	bounds : Mesh.Table, Phys.Shape, Vec3.Vec3, Quat.Quat -> (Vec3.Vec3, Vec3.Vec3)
 	bounds = |meshes, shape, p, q|
 		match shape {
@@ -93,22 +92,27 @@ Collide :: [].{
 				r = { x: c.r, y: c.r, z: c.r }
 				(Vec3.sub(low(e0, e1), r), Vec3.add(high(e0, e1), r))
 			}
-			Mesh(id) =>
-				match Mesh.find(meshes, id) {
-					Ok(d) =>
-						if d.tris.is_empty() {
-							(p, p)
-						} else {
-							mid = Vec3.scale(Vec3.add(d.lo, d.hi), 0.5)
-							half = Vec3.scale(Vec3.sub(d.hi, d.lo), 0.5)
-							c = Vec3.add(p, Quat.rotate(mid, q))
-							e = extent(q, half.x, half.y, half.z)
-							(Vec3.sub(c, e), Vec3.add(c, e))
-						}
+			Mesh(_) | Loaded(_) =>
+				match Mesh.bounds(Mesh.get(meshes, shape)) {
+					Ok((lo, hi)) => {
+						mid = Vec3.scale(Vec3.add(lo, hi), 0.5)
+						half = Vec3.scale(Vec3.sub(hi, lo), 0.5)
+						c = Vec3.add(p, Quat.rotate(mid, q))
+						e = extent(q, half.x, half.y, half.z)
+						(Vec3.sub(c, e), Vec3.add(c, e))
+					}
 					Err(_) => (p, p)
 				}
-			Hull(_) | Loaded(_) => (p, p)
+			Hull(_) => (p, p)
 		}
+
+	## The triangles of geometry at (pm, qm) that `pair` tests against a shape with any gap up to
+	## `gap`, appended in index order.
+	nearby : List(Mesh.Numbered), Mesh.Table, F32, Phys.Shape, Vec3.Vec3, Quat.Quat, Phys.Shape, Vec3.Vec3, Quat.Quat -> List(Mesh.Numbered)
+	nearby = |out, meshes, gap, mesh, pm, qm, shape, ps, qs| {
+		{ lo, hi, .. } = in_mesh(meshes, gap, pm, qm, shape, ps, qs)
+		Mesh.fold_near(Mesh.get(meshes, mesh), lo, hi, out, |acc, x| acc.append(x))
+	}
 }
 
 V : Vec3.Vec3
@@ -491,62 +495,40 @@ clip_face = |out, gap, n, w, ref, k, inc, base| {
 	$out
 }
 
-## A shape against a static mesh at (pm, qm). `mesh_first`: the mesh is shape a.
-with_mesh : List(Collide.Contact), Mesh.Table, F32, U32, V, Quat.Quat, Phys.Shape, V, Quat.Quat, Bool -> List(Collide.Contact)
-with_mesh = |out, meshes, gap, id, pm, qm, shape, ps, qs, mesh_first|
-	match Mesh.find(meshes, id) {
-		Err(_) => out
-		Ok(d) => {
-			back = Quat.conjugate(qm)
-			lp = Quat.rotate(Vec3.sub(ps, pm), back)
-			lq = Quat.mul(back, qs)
-			(lo0, hi0) = Collide.bounds(meshes, shape, lp, lq)
-			m = { x: gap, y: gap, z: gap }
-			lo = Vec3.sub(lo0, m)
-			hi = Vec3.add(hi0, m)
-			# Contacts in mesh space, normal from the mesh to the shape; then to the world.
-			# The mid phase walks the leaves that meet the box in index order, so the triangles
-			# come in the same order as in a walk over all of them.
-			start = out.len()
-			var $out = out
-			var $i = 1.U64
-			while $i != 0 {
-				b = Mesh.node(d, $i)
-				hit = b.lo.x <= hi.x and b.hi.x >= lo.x and b.lo.y <= hi.y and b.hi.y >= lo.y and b.lo.z <= hi.z and b.hi.z >= lo.z
-				if hit and $i >= d.leaves {
-					first = 4 * ($i - d.leaves)
-					var $t = first
-					while $t < first + 4 {
-						match d.tris.get($t) {
-							Ok(tri) => {
-								$out = with_tri($out, gap, tri, $t.to_u32_wrap().shl_wrap(4), shape, lp, lq, lo, hi)
-							}
-							Err(_) => {}
-						}
-						$t = $t + 1
-					}
-				}
-				$i = Mesh.next(d, $i, hit)
-			}
-			to_world($out, start, pm, qm, mesh_first)
-		}
-	}
+## A shape against static geometry at (pm, qm). `mesh_first`: the geometry is shape a.
+with_mesh : List(Collide.Contact), Mesh.Table, F32, Phys.Shape, V, Quat.Quat, Phys.Shape, V, Quat.Quat, Bool -> List(Collide.Contact)
+with_mesh = |out, meshes, gap, mesh, pm, qm, shape, ps, qs, mesh_first| {
+	geometry = Mesh.get(meshes, mesh)
+	{ p: lp, q: lq, lo, hi } = in_mesh(meshes, gap, pm, qm, shape, ps, qs)
+	solid = Mesh.is_solid(geometry)
+	start = out.len()
+	# Contacts in the space of the geometry, normal from the geometry to the shape. Then to the world.
+	got = Mesh.fold_near(geometry, lo, hi, out, |acc, x| with_tri(acc, gap, solid, x.tri, x.index.shl_wrap(4), shape, lp, lq))
+	to_world(got, start, pm, qm, mesh_first)
+}
 
-with_tri : List(Collide.Contact), F32, Mesh.Tri, U32, Phys.Shape, V, Quat.Quat, V, V -> List(Collide.Contact)
-with_tri = |out, gap, tri, base, shape, lp, lq, lo, hi|
-	if tri.lo.x <= hi.x and tri.hi.x >= lo.x and tri.lo.y <= hi.y and tri.hi.y >= lo.y and tri.lo.z <= hi.z and tri.hi.z >= lo.z {
-		match shape {
-			Sphere(s) => tri_sphere(out, gap, tri, lp, s.r, base)
-			Capsule(c) => {
-				(e0, e1) = ends(lp, lq, c.half)
-				mid = Vec3.scale(Vec3.add(e0, e1), 0.5)
-				tri_sphere(tri_sphere(tri_sphere(out, gap, tri, e0, c.r, base), gap, tri, e1, c.r, base + 1), gap, tri, mid, c.r, base + 2)
-			}
-			Box(h) => tri_box(out, gap, tri, lp, lq, h, base)
-			_ => out
+## A shape in the space of geometry at (pm, qm), and its bounds there, grown by `gap`.
+in_mesh : Mesh.Table, F32, V, Quat.Quat, Phys.Shape, V, Quat.Quat -> { p : V, q : Quat.Quat, lo : V, hi : V }
+in_mesh = |meshes, gap, pm, qm, shape, ps, qs| {
+	back = Quat.conjugate(qm)
+	p = Quat.rotate(Vec3.sub(ps, pm), back)
+	q = Quat.mul(back, qs)
+	(lo, hi) = Collide.bounds(meshes, shape, p, q)
+	m = { x: gap, y: gap, z: gap }
+	{ p, q, lo: Vec3.sub(lo, m), hi: Vec3.add(hi, m) }
+}
+
+with_tri : List(Collide.Contact), F32, Bool, Mesh.Tri, U32, Phys.Shape, V, Quat.Quat -> List(Collide.Contact)
+with_tri = |out, gap, solid, tri, base, shape, lp, lq|
+	match shape {
+		Sphere(s) => tri_sphere(out, gap, solid, tri, lp, s.r, base)
+		Capsule(c) => {
+			(e0, e1) = ends(lp, lq, c.half)
+			mid = Vec3.scale(Vec3.add(e0, e1), 0.5)
+			tri_sphere(tri_sphere(tri_sphere(out, gap, solid, tri, e0, c.r, base), gap, solid, tri, e1, c.r, base + 1), gap, solid, tri, mid, c.r, base + 2)
 		}
-	} else {
-		out
+		Box(h) => tri_box(out, gap, solid, tri, lp, lq, h, base)
+		_ => out
 	}
 
 to_world : List(Collide.Contact), U64, V, Quat.Quat, Bool -> List(Collide.Contact)
@@ -562,8 +544,14 @@ to_world = |out, start, pm, qm, mesh_first| {
 	$out
 }
 
-tri_sphere : List(Collide.Contact), F32, Mesh.Tri, V, F32, U32 -> List(Collide.Contact)
-tri_sphere = |out, gap, tri, c, r, id| {
+## A sphere and a triangle, which has two sides. `solid`: the triangle is the top of solid
+## ground, so a centre below it is pushed up through it, and not down by its edges.
+tri_sphere : List(Collide.Contact), F32, Bool, Mesh.Tri, V, F32, U32 -> List(Collide.Contact)
+tri_sphere = |out, gap, solid, tri, c, r, id| {
+	above = Vec3.dot(Vec3.sub(c, tri.a), tri.n)
+	if solid and above < 0.0 {
+		return if (is_over(tri, c)) put(out, Vec3.sub(c, Vec3.scale(tri.n, above)), tri.n, r - above, id) else out
+	}
 	q = closest_on_triangle(c, tri.a, tri.b, tri.c)
 	d = Vec3.sub(c, q)
 	dist2 = Vec3.dot(d, d)
@@ -577,13 +565,22 @@ tri_sphere = |out, gap, tri, c, r, id| {
 	}
 }
 
+## The point c is above or below the triangle, whose corners go counter-clockwise from above. A
+## point on an edge counts.
+is_over : Mesh.Tri, V -> Bool
+is_over = |tri, c| {
+	left_of = |a, b| (b.z - a.z) * (c.x - a.x) - (b.x - a.x) * (c.z - a.z) >= 0.0
+	left_of(tri.a, tri.b) and left_of(tri.b, tri.c) and left_of(tri.c, tri.a)
+}
+
 ## The corners of a box that lie on or below the plane of the triangle, over the triangle.
-tri_box : List(Collide.Contact), F32, Mesh.Tri, V, Quat.Quat, { hx : F32, hy : F32, hz : F32 }, U32 -> List(Collide.Contact)
-tri_box = |out, gap, tri, p, q, h, base| {
+## `solid`: the box is above the triangle, wherever its centre is.
+tri_box : List(Collide.Contact), F32, Bool, Mesh.Tri, V, Quat.Quat, { hx : F32, hy : F32, hz : F32 }, U32 -> List(Collide.Contact)
+tri_box = |out, gap, solid, tri, p, q, h, base| {
 	a0 = Quat.rotate(ex, q)
 	a1 = Quat.rotate(ey, q)
 	a2 = Quat.rotate(ez, q)
-	n = if (Vec3.dot(Vec3.sub(p, tri.a), tri.n) < 0.0) Vec3.neg(tri.n) else tri.n
+	n = if (!solid and Vec3.dot(Vec3.sub(p, tri.a), tri.n) < 0.0) Vec3.neg(tri.n) else tri.n
 	below = 2.0 * (h.hx.max(h.hy).max(h.hz))
 	var $out = out
 	var $c = 0.U64
@@ -743,15 +740,15 @@ expect {
 
 # Bounds: a turned box, a lying capsule, the floor mesh.
 expect {
-	(lo, hi) = Collide.bounds([], Box({ hx: 1.0, hy: 3.0, hz: 2.0 }), at(1.0, 0.0, 0.0), side)
+	(lo, hi) = Collide.bounds(Mesh.table([]), Box({ hx: 1.0, hy: 3.0, hz: 2.0 }), at(1.0, 0.0, 0.0), side)
 	same(lo, at(-2.0, -1.0, -2.0)) and same(hi, at(4.0, 1.0, 2.0))
 }
 expect {
-	(lo, hi) = Collide.bounds([], pill, at(0.0, 0.0, 0.0), side)
+	(lo, hi) = Collide.bounds(Mesh.table([]), pill, at(0.0, 0.0, 0.0), side)
 	same(lo, at(-1.5, -0.5, -0.5)) and same(hi, at(1.5, 0.5, 0.5))
 }
 expect Collide.bounds(Mesh.table([floor]), Mesh(3), at(0.0, 1.0, 0.0), none) == (at(-10.0, 1.0, -10.0), at(10.0, 1.0, 10.0))
-expect Collide.bounds([], Mesh(3), at(0.0, 1.0, 0.0), none) == (at(0.0, 1.0, 0.0), at(0.0, 1.0, 0.0))
+expect Collide.bounds(Mesh.table([]), Mesh(3), at(0.0, 1.0, 0.0), none) == (at(0.0, 1.0, 0.0), at(0.0, 1.0, 0.0))
 
 # The closest points of two segments, parallel ones included.
 expect {
@@ -781,29 +778,25 @@ expect deep(depths(cs(cube, at(0.0, 0.0, 0.0), none, cube, at(0.0, -1.9, 0.0), n
 expect deep(depths(cs(Sphere({ r: 0.5 }), at(0.8, 0.0, 0.0), none, cube, at(0.0, 0.0, 0.0), none), Vec3.neg(ex)), [0.7])
 
 # The mid phase of a mesh gives the same contacts, in the same order, as a walk over all
-# triangles (S3).
+# triangles.
 
-with_mesh_all : List(Collide.Contact), Mesh.Table, F32, U32, V, Quat.Quat, Phys.Shape, V, Quat.Quat, Bool -> List(Collide.Contact)
-with_mesh_all = |out, meshes, gap, id, pm, qm, shape, ps, qs, mesh_first|
-	match Mesh.find(meshes, id) {
-		Err(_) => out
-		Ok(d) => {
-			back = Quat.conjugate(qm)
-			lp = Quat.rotate(Vec3.sub(ps, pm), back)
-			lq = Quat.mul(back, qs)
-			(lo0, hi0) = Collide.bounds(meshes, shape, lp, lq)
-			m = { x: gap, y: gap, z: gap }
-			lo = Vec3.sub(lo0, m)
-			hi = Vec3.add(hi0, m)
+with_mesh_all : List(Collide.Contact), Mesh.Table, F32, Phys.Shape, V, Quat.Quat, Phys.Shape, V, Quat.Quat, Bool -> List(Collide.Contact)
+with_mesh_all = |out, meshes, gap, mesh, pm, qm, shape, ps, qs, mesh_first|
+	match Mesh.get(meshes, mesh) {
+		Tree(d) => {
+			{ p, q, lo, hi } = in_mesh(meshes, gap, pm, qm, shape, ps, qs)
 			start = out.len()
 			var $out = out
 			var $t = 0.U32
 			for tri in d.tris {
-				$out = with_tri($out, gap, tri, $t.shl_wrap(4), shape, lp, lq, lo, hi)
+				if tri.lo.x <= hi.x and tri.hi.x >= lo.x and tri.lo.y <= hi.y and tri.hi.y >= lo.y and tri.lo.z <= hi.z and tri.hi.z >= lo.z {
+					$out = with_tri($out, gap, False, tri, $t.shl_wrap(4), shape, p, q)
+				}
 				$t = $t + 1
 			}
 			to_world($out, start, pm, qm, mesh_first)
 		}
+		_ => out
 	}
 
 hills : Mesh.Table
@@ -847,8 +840,8 @@ expect {
 		ps = at(14.0 * f(7919, 13) - 7.0, 2.0 * f(104729, 7) - 1.0, 14.0 * f(15485863, 3) - 7.0)
 		qs = Quat.from_axis_angle(Vec3.normalize(at(f(31, 1) + 0.1, f(37, 2), f(41, 3))), 6.0 * f(43, 4))
 		shape = shapes.get($k % 3) ?? Sphere({ r: 0.5 })
-		a = with_mesh([], hills, Collide.margin, 5, pm, qm, shape, ps, qs, $k % 2 == 0)
-		b = with_mesh_all([], hills, Collide.margin, 5, pm, qm, shape, ps, qs, $k % 2 == 0)
+		a = with_mesh([], hills, Collide.margin, Mesh(5), pm, qm, shape, ps, qs, $k % 2 == 0)
+		b = with_mesh_all([], hills, Collide.margin, Mesh(5), pm, qm, shape, ps, qs, $k % 2 == 0)
 		if a != b {
 			$same = False
 		}

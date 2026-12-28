@@ -1,12 +1,13 @@
 ## The narrow phase of the CPU world: the contact points of the pairs of the broad phase, in
 ## key order. `sweep` runs it in place. A step with forks (docs/design/perf/cpu-physics.md 8.2)
 ## cuts the pairs into parts of bytes (`parts`); `run` gives the points of the pairs of a part
-## (a pure function of its bytes and the meshes), and `merge` appends them in part order. The
-## parts run `meet` on the same values, so the lists, bits and wakes are those of `sweep`.
+## (a pure function of its bytes and the meshes with an id), and `merge` appends them in part order. The
+## parts run `meet` on the same values, so the lists, bits and wakes are those of `sweep`. The
+## triangles of a pair are those of `Loaded` geometry near the other body: lanes do not have it.
 ##
 ## | Part | Words |
 ## | --- | --- |
-## | in | `tag` (1), dt, pair count; a pair: slot a, slot b, then each body: kind, flags, gen, shape (4), p (3), q (4), v (3) |
+## | in | `tag` (1), dt, pair count; a pair: slot a, slot b, then each body: kind, flags, gen, shape (4), p (3), q (4), v (3); then the count of the triangles (bit 31: solid), then each one: index, a, b, c (3 each) |
 ## | out | pair count; a pair: slot a, slot b, wakes (bit 0: a, bit 1: b), touch (0 or 1), point count, then each point: ra, rb, n, t1, t2 (3 each), vmin, id |
 import math.Quat
 import math.Vec3
@@ -71,8 +72,8 @@ Narrow :: [].{
 	## The parts are written into the lists of `pool` (the answers of the last fork), then into
 	## those of `spare`, so a step with no more parts than before allocates nothing; the pool
 	## lists past the last part go to `spare`.
-	parts : List(List(U8)), List(List(U8)), List(U64), Bodies.Hot, Bodies.Cold, F32, U64, U64 -> (List(List(U8)), List(List(U8)))
-	parts = |pool, spare, pairs, hot, cold, dt, chunk, most| {
+	parts : List(List(U8)), List(List(U8)), List(U64), Bodies.Hot, Bodies.Cold, Mesh.Table, F32, U64, U64 -> (List(List(U8)), List(List(U8)))
+	parts = |pool, spare, pairs, hot, cold, meshes, dt, chunk, most| {
 		var $total = 0.U64
 		var $last = none_found
 		for key in pairs {
@@ -92,6 +93,7 @@ Narrow :: [].{
 		var $spare = spare1
 		var $n = 0.U64
 		var $part = start_part(first, dt)
+		var $tris = []
 		var $count = 0.U32
 		var $w = 0.U64
 		$last = none_found
@@ -99,7 +101,9 @@ Narrow :: [].{
 			if key != $last {
 				$last = key
 				if tested(hot, key) {
-					$part = put_pair($part, hot, cold, key)
+					(part2, tris2) = put_pair($part, $tris, hot, cold, meshes, key)
+					$part = part2
+					$tris = tris2
 					$count = $count + 1
 					$w = $w + weight(cold.shape, key)
 					if $w >= size {
@@ -161,23 +165,44 @@ Narrow :: [].{
 		var $flags = flags0.clear()
 		var $still = still0.clear()
 		var $slots = slots0.clear()
+		var $loaded = []
+		var $at = 12.U64
 		var $k = 0.U64
 		while $k < 2 * count {
 			if $k % 2 == 0 {
-				pair_at = 12 + ($k // 2) * pair_bytes
-				$slots = $slots.append(Wire.word_at(part, pair_at)).append(Wire.word_at(part, pair_at + 4))
+				$slots = $slots.append(Wire.word_at(part, $at)).append(Wire.word_at(part, $at + 4))
+				$at = $at + 8
 			}
-			at = 12 + ($k // 2) * pair_bytes + 8 + ($k % 2) * body_bytes
+			at = $at
 			$kind = $kind.append(Wire.word_at(part, at))
 			$flags = $flags.append(Wire.word_at(part, at + 4).to_u8_wrap())
 			$gen = $gen.append(Wire.word_at(part, at + 8))
-			$shape = $shape.append(Wire.shape_at(part, at + 12) ?? Bodies.no_shape)
+			# The geometry of pair k is slot k of the table of this part.
+			$shape = $shape.append(
+				match Wire.shape_at(part, at + 12) {
+					Ok(Loaded(_)) => Loaded(Phys.Geometry.make(($k // 2).to_u32_wrap(), 0))
+					Ok(s) => s
+					Err(_) => Bodies.no_shape
+				},
+			)
 			$p = $p.append(vec_at(part, at + 28))
 			$q = $q.append({ x: Wire.f32_at(part, at + 40), y: Wire.f32_at(part, at + 44), z: Wire.f32_at(part, at + 48), w: Wire.f32_at(part, at + 52) })
 			$v = $v.append(vec_at(part, at + 56))
 			$still = $still.append(0)
+			$at = $at + body_bytes
+			if $k % 2 == 1 {
+				(few, after) = triangles_at(part, $at)
+				$at = after
+				if !few.tris.is_empty() or !$loaded.is_empty() {
+					while $loaded.len() < $k // 2 {
+						$loaded = $loaded.append(Mesh.no_loaded)
+					}
+					$loaded = $loaded.append({ gen: 0, gone_at: Mesh.present, geometry: Few(few) })
+				}
+			}
 			$k = $k + 1
 		}
+		table = { ..meshes, loaded: $loaded }
 		seen = { p: $p, q: $q, v: $v, gen: $gen, kind: $kind, shape: $shape }
 		var $m = { flags: $flags, still: $still, contacts: contacts0.clear(), scratch, fresh: fresh0.clear() }
 		var $out = Wire.put(part.clear(), count.to_u32_wrap())
@@ -189,7 +214,7 @@ Narrow :: [].{
 			sb = 2 * $k + 1
 			asleep_a = Bodies.is_on($m.flags.get(sa) ?? 0, Bodies.asleep)
 			asleep_b = Bodies.is_on($m.flags.get(sb) ?? 0, Bodies.asleep)
-			$m = meet($m, seen, sa, sb, meshes, dt)
+			$m = meet($m, seen, sa, sb, table, dt)
 			woke_a = asleep_a and !Bodies.is_on($m.flags.get(sa) ?? 0, Bodies.asleep)
 			woke_b = asleep_b and !Bodies.is_on($m.flags.get(sb) ?? 0, Bodies.asleep)
 			wakes = (if (woke_a) 1.U32 else 0).bitwise_or(if (woke_b) 2 else 0)
@@ -338,12 +363,12 @@ slop = 0.005
 ahead : F32
 ahead = 0.1
 
-## Bytes of a body, a pair and a point in a part.
+## Bytes of a body, a triangle and a point in a part.
 body_bytes : U64
 body_bytes = 68
 
-pair_bytes : U64
-pair_bytes = 8 + 2 * body_bytes
+tri_bytes : U64
+tri_bytes = 40
 
 point_bytes : U64
 point_bytes = 68
@@ -366,22 +391,58 @@ tested = |hot, key| {
 ## A pair weighs 8 with a mesh (its triangles), else 1.
 weight : List(Phys.Shape), U64 -> U64
 weight = |shapes, key| {
-	is_mesh = |i|
-		match shapes.get(i) ?? Bodies.no_shape {
-			Mesh(_) => True
-			_ => False
-		}
+	is_mesh = |i| Bodies.is_mesh(shapes.get(i) ?? Bodies.no_shape)
 	if (is_mesh(key.shr_zf_wrap(32)) or is_mesh(key.bitwise_and(0xFFFFFFFF))) 8 else 1
 }
 
 start_part : List(U8), F32 -> List(U8)
 start_part = |b, dt| Wire.put(Wire.put_f32(Wire.put(b, Narrow.tag), dt), 0)
 
-put_pair : List(U8), Bodies.Hot, Bodies.Cold, U64 -> List(U8)
-put_pair = |part, hot, cold, key| {
+## `tris`: a work list.
+put_pair : List(U8), List(Mesh.Numbered), Bodies.Hot, Bodies.Cold, Mesh.Table, U64 -> (List(U8), List(Mesh.Numbered))
+put_pair = |part, tris, hot, cold, meshes, key| {
 	a = key.shr_zf_wrap(32)
 	b = key.bitwise_and(0xFFFFFFFF)
-	put_body(put_body(Wire.put(Wire.put(part, a.to_u32_wrap()), b.to_u32_wrap()), hot, cold, a), hot, cold, b)
+	bodies = put_body(put_body(Wire.put(Wire.put(part, a.to_u32_wrap()), b.to_u32_wrap()), hot, cold, a), hot, cold, b)
+	shape = |i| cold.shape.get(i) ?? Bodies.no_shape
+	match (shape(a), shape(b)) {
+		(Loaded(_), _) => put_triangles(bodies, tris, hot, cold, meshes, a, b)
+		(_, Loaded(_)) => put_triangles(bodies, tris, hot, cold, meshes, b, a)
+		_ => (Wire.put(bodies, 0), tris)
+	}
+}
+
+## The triangles of the geometry of body g that body i can touch in this step.
+put_triangles : List(U8), List(Mesh.Numbered), Bodies.Hot, Bodies.Cold, Mesh.Table, U64, U64 -> (List(U8), List(Mesh.Numbered))
+put_triangles = |part, tris, hot, cold, meshes, g, i| {
+	shape = |k| cold.shape.get(k) ?? Bodies.no_shape
+	p = |k| hot.p.get(k) ?? zero
+	q = |k| hot.q.get(k) ?? Quat.identity
+	near = Collide.nearby(tris.clear(), meshes, Collide.margin + ahead, shape(g), p(g), q(g), shape(i), p(i), q(i))
+	solid = if (Mesh.is_solid(Mesh.get(meshes, shape(g)))) solid_bit else 0
+	var $b = Wire.put(part, near.len().to_u32_wrap().bitwise_or(solid))
+	for x in near {
+		$b = put_vec(put_vec(put_vec(Wire.put($b, x.index), x.tri.a), x.tri.b), x.tri.c)
+	}
+	($b, near)
+}
+
+solid_bit : U32
+solid_bit = 0x80000000
+
+## The triangles of a pair at byte `at`, and the byte after them.
+triangles_at : List(U8), U64 -> ({ tris : List(Mesh.Numbered), solid : Bool }, U64)
+triangles_at = |part, at| {
+	head = Wire.word_at(part, at)
+	count = head.bitwise_and(0x7FFFFFFF).to_u64()
+	var $tris = if (count == 0) [] else List.with_capacity(count)
+	var $k = 0.U64
+	while $k < count {
+		t = at + 4 + $k * tri_bytes
+		$tris = $tris.append({ index: Wire.word_at(part, t), tri: Mesh.tri(vec_at(part, t + 4), vec_at(part, t + 16), vec_at(part, t + 28)) })
+		$k = $k + 1
+	}
+	({ tris: $tris, solid: head.bitwise_and(solid_bit) != 0 }, at + 4 + count * tri_bytes)
 }
 
 put_body : List(U8), Bodies.Hot, Bodies.Cold, U64 -> List(U8)

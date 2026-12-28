@@ -1,7 +1,10 @@
-## Static triangle meshes for `Mesh(id)` shapes. The points are in the local space of the
-## body. A world gets its meshes when it is made (`CpuWorld.new`); a Worker service gets them
-## as bytes (`encode`, `decode`) in its start message.
+## The static geometry of a world, in the local space of its body: the triangle meshes of
+## `Mesh(id)` shapes, and the meshes and height grids of `Loaded` shapes. A world gets the
+## meshes with an id when it is made (`CpuWorld.new`). A Worker service gets them as bytes
+## (`encode`, `decode`) in its start message. The `Load` and `Unload` records of a batch change
+## the other ones.
 import math.Vec3
+import phys.Phys
 import phys.Wire
 
 Mesh :: [].{
@@ -21,11 +24,277 @@ Mesh :: [].{
 
 	Aabb : { lo : Vec3.Vec3, hi : Vec3.Vec3 }
 
-	Table : List(Mesh.Data)
+	## A square grid of heights (`Phys.Collider`). Triangle 2c is the one at sample (i, k) of
+	## square c = k (side - 1) + i, and triangle 2c + 1 the one at (i + 1, k + 1).
+	Grid : { side : U64, step : F32, heights : List(F32), lo : Vec3.Vec3, hi : Vec3.Vec3 }
 
-	## The table of the sources. A triangle with an index out of range is left out.
+	## A triangle with its index in its geometry.
+	Numbered : { index : U32, tri : Mesh.Tri }
+
+	## `Few`: the triangles of a geometry near one body, in index order, in a part of a step.
+	## `solid`: they are from a grid.
+	Geometry : [Nothing, Tree(Mesh.Data), Grid(Mesh.Grid), Few({ tris : List(Mesh.Numbered), solid : Bool })]
+
+	## A slot of `Sim.load`. `gone_at`: the step that unloaded it, or `present`. A world keeps
+	## unloaded geometry for its history, because a correction can go back to a step that used it.
+	Loaded : { gen : U32, gone_at : U64, geometry : Mesh.Geometry }
+
+	present : U64
+	present = 0xFFFFFFFFFFFFFFFF
+
+	no_loaded : Mesh.Loaded
+	no_loaded = { gen: 0, gone_at: 0, geometry: Nothing }
+
+	## `made`: by id. `loaded`: by slot. `leaving`: how many slots hold unloaded geometry.
+	## `past`: `get` gives unloaded geometry too, for a query against the pose history.
+	Table : { made : List(Mesh.Data), loaded : List(Mesh.Loaded), leaving : U32, past : Bool }
+
+	## The table of the sources, with no slot for `Sim.load`. A triangle with an index out of
+	## range is left out.
 	table : List(Mesh.Source) -> Mesh.Table
-	table = |sources| sources.map(|s| Mesh.data(s))
+	table = |sources| {
+		var $made = List.with_capacity(sources.len())
+		for s in sources {
+			$made = put_by_id($made, Mesh.data(s))
+		}
+		{ made: $made, loaded: [], leaving: 0, past: False }
+	}
+
+	## The geometry of a shape. `Nothing` for a shape with none, and for a stale handle.
+	get : Mesh.Table, Phys.Shape -> Mesh.Geometry
+	get = |t, shape|
+		match shape {
+			Mesh(id) =>
+				match Mesh.find(t, id) {
+					Ok(d) => Tree(d)
+					Err(_) => Nothing
+				}
+			Loaded(g) => {
+				l = t.loaded.get(g.slot().to_u64()) ?? Mesh.no_loaded
+				if (l.gen == g.gen() and (t.past or l.gone_at == Mesh.present)) l.geometry else Nothing
+			}
+			_ => Nothing
+		}
+
+	## The table with `n` slots for `Sim.load`.
+	sized : Mesh.Table, U64 -> Mesh.Table
+	sized = |t, n| {
+		{ made, loaded, leaving, past } = t
+		if loaded.len() == n {
+			{ made, loaded, leaving, past }
+		} else {
+			{ made, loaded: List.repeat(Mesh.no_loaded, n), leaving: 0, past }
+		}
+	}
+
+	## Geometry in a slot, from the `len` bytes at `at` of a batch. A slot out of range is ignored.
+	load : Mesh.Table, Phys.Geometry, Wire.Collider, List(U8), U64, U64 -> Mesh.Table
+	load = |t, handle, what, batch, at, len| {
+		geometry =
+			match what {
+				Triangles => Tree(Mesh.data(source_at(batch, at)))
+				Heights(h) => Grid(grid_at(h.side.to_u64(), h.step, batch, at, len))
+			}
+		Mesh.put(t, handle, { gen: handle.gen(), gone_at: Mesh.present, geometry })
+	}
+
+	## The geometry of a handle is gone from this step on. Its data stays until `drop_before`.
+	unload : Mesh.Table, Phys.Geometry, U64 -> Mesh.Table
+	unload = |t, handle, step| {
+		l = t.loaded.get(handle.slot().to_u64()) ?? Mesh.no_loaded
+		if (l.gen == handle.gen() and l.gone_at == Mesh.present) Mesh.put(t, handle, { ..l, gone_at: step }) else t
+	}
+
+	put : Mesh.Table, Phys.Geometry, Mesh.Loaded -> Mesh.Table
+	put = |t, handle, l| {
+		{ made, loaded, leaving, past } = t
+		i = handle.slot().to_u64()
+		if i >= loaded.len() {
+			{ made, loaded, leaving, past }
+		} else {
+			was = if (is_leaving(loaded.get(i) ?? Mesh.no_loaded)) 1 else 0
+			now = if (is_leaving(l)) 1 else 0
+			{ made, loaded: loaded.set(i, l) ?? [], leaving: leaving + now - was, past }
+		}
+	}
+
+	## Frees the geometry that was unloaded before `step`.
+	drop_before : Mesh.Table, U64 -> Mesh.Table
+	drop_before = |t, step| {
+		if t.leaving == 0 {
+			return t
+		}
+		{ made, loaded: loaded0, leaving, past } = t
+		var $loaded = loaded0
+		var $leaving = leaving
+		var $i = 0.U64
+		while $i < $loaded.len() {
+			l = $loaded.get($i) ?? Mesh.no_loaded
+			if is_leaving(l) and l.gone_at < step {
+				$loaded = $loaded.set($i, { ..l, geometry: Nothing }) ?? []
+				$leaving = $leaving - 1
+			}
+			$i = $i + 1
+		}
+		{ made, loaded: $loaded, leaving: $leaving, past }
+	}
+
+	## The handles of the loaded geometry, in slot order.
+	names : Mesh.Table -> List(Phys.Geometry)
+	names = |t| {
+		var $out = []
+		var $i = 0.U32
+		for l in t.loaded {
+			if l.gone_at == Mesh.present {
+				$out = $out.append(Phys.Geometry.make($i, l.gen))
+			}
+			$i = $i + 1
+		}
+		$out
+	}
+
+	## The table of a step in the past, at which exactly this geometry was loaded. `Err`: some of
+	## it is not here. Geometry that is loaded later stays as unloaded at `step`, so `revive`
+	## can bring it back.
+	restore : Mesh.Table, List(Phys.Geometry), U64 -> Try(Mesh.Table, [Missing])
+	restore = |t, handles, step| {
+		all = { ..t, past: True }
+		if !handles.all(|g| Mesh.get(all, Loaded(g)) != Nothing) {
+			return Err(Missing)
+		}
+		var $t = t
+		for g in Mesh.names(t) {
+			if !handles.contains(g) {
+				$t = Mesh.unload($t, g, step)
+			}
+		}
+		for g in handles {
+			$t = Mesh.revive($t, g) ?? $t
+		}
+		Ok($t)
+	}
+
+	## Unloaded geometry whose data is still here, loaded again.
+	revive : Mesh.Table, Phys.Geometry -> Try(Mesh.Table, [Missing])
+	revive = |t, handle| {
+		l = t.loaded.get(handle.slot().to_u64()) ?? Mesh.no_loaded
+		if (l.gen != handle.gen() or l.geometry == Nothing) Err(Missing) else Ok(Mesh.put(t, handle, { ..l, gone_at: Mesh.present }))
+	}
+
+	## `f` over the triangles whose bounds meet the box, in index order. The box is in the space
+	## of the geometry.
+	fold_near : Mesh.Geometry, Vec3.Vec3, Vec3.Vec3, a, (a, Mesh.Numbered -> a) -> a
+	fold_near = |geometry, lo, hi, init, f| {
+		var $acc = init
+		match geometry {
+			Nothing => {}
+			Few(few) =>
+				for x in few.tris {
+					if meets(x.tri.lo, x.tri.hi, lo, hi) {
+						$acc = f($acc, x)
+					}
+				}
+			Tree(d) => {
+				var $i = 1.U64
+				while $i != 0 {
+					b = Mesh.node(d, $i)
+					hit = meets(b.lo, b.hi, lo, hi)
+					if hit and $i >= d.leaves {
+						first = 4 * ($i - d.leaves)
+						var $t = first
+						while $t < first + 4 {
+							match d.tris.get($t) {
+								Ok(one) =>
+									if meets(one.lo, one.hi, lo, hi) {
+										$acc = f($acc, { index: $t.to_u32_wrap(), tri: one })
+									}
+								Err(_) => {}
+							}
+							$t = $t + 1
+						}
+					}
+					$i = Mesh.next(d, $i, hit)
+				}
+			}
+			Grid(g) =>
+				match Mesh.squares(g, lo, hi) {
+					Outside => {}
+					Squares(all) => {
+						var $k = all.k0
+						while $k <= all.k1 {
+							var $i = all.i0
+							while $i <= all.i1 {
+								(low_y, high_y) = Mesh.span(g, $i, $k)
+								if low_y <= hi.y and high_y >= lo.y {
+									(x, y) = Mesh.square(g, $i, $k)
+									if meets(x.tri.lo, x.tri.hi, lo, hi) {
+										$acc = f($acc, x)
+									}
+									if meets(y.tri.lo, y.tri.hi, lo, hi) {
+										$acc = f($acc, y)
+									}
+								}
+								$i = $i + 1
+							}
+							$k = $k + 1
+						}
+					}
+				}
+		}
+		$acc
+	}
+
+	## True when the ground under the surface of the geometry is solid (a grid).
+	is_solid : Mesh.Geometry -> Bool
+	is_solid = |geometry|
+		match geometry {
+			Grid(_) => True
+			Few(few) => few.solid
+			_ => False
+		}
+
+	## The bounds of geometry that has a triangle.
+	bounds : Mesh.Geometry -> Try((Vec3.Vec3, Vec3.Vec3), [NoTriangle])
+	bounds = |geometry|
+		match geometry {
+			Tree(d) => if (d.tris.is_empty()) Err(NoTriangle) else Ok((d.lo, d.hi))
+			Grid(g) => Ok((g.lo, g.hi))
+			_ => Err(NoTriangle)
+		}
+
+	## The squares of a grid under the x and z of a box (last ones included).
+	squares : Mesh.Grid, Vec3.Vec3, Vec3.Vec3 -> [Outside, Squares({ i0 : U64, i1 : U64, k0 : U64, k1 : U64 })]
+	squares = |g, lo, hi| {
+		last = g.side.to_i32_wrap() - 2
+		index = |x| (x / g.step).max(-1.0).min(g.side.to_f32()).floor_to_i32_try() ?? -1
+		(i0, i1, k0, k1) = (index(lo.x).max(0), index(hi.x).min(last), index(lo.z).max(0), index(hi.z).min(last))
+		if i0 > i1 or k0 > k1 {
+			Outside
+		} else {
+			Squares({ i0: i0.to_u64_wrap(), i1: i1.to_u64_wrap(), k0: k0.to_u64_wrap(), k1: k1.to_u64_wrap() })
+		}
+	}
+
+	## The two triangles of square (i, k) of a grid.
+	square : Mesh.Grid, U64, U64 -> (Mesh.Numbered, Mesh.Numbered)
+	square = |g, i, k| {
+		corner = |x, z| { x: x.to_f32() * g.step, y: g.heights.get(z * g.side + x) ?? 0.0, z: z.to_f32() * g.step }
+		(b, c) = (corner(i + 1, k), corner(i, k + 1))
+		first = 2 * (k * (g.side - 1) + i).to_u32_wrap()
+		({ index: first, tri: Mesh.tri(corner(i, k), c, b) }, { index: first + 1, tri: Mesh.tri(corner(i + 1, k + 1), b, c) })
+	}
+
+	## The lowest and highest corner of square (i, k) of a grid.
+	span : Mesh.Grid, U64, U64 -> (F32, F32)
+	span = |g, i, k| {
+		at = |n| g.heights.get(n) ?? 0.0
+		n = k * g.side + i
+		(a, b, c, d) = (at(n), at(n + 1), at(n + g.side), at(n + g.side + 1))
+		(a.min(b).min(c).min(d), a.max(b).max(c).max(d))
+	}
+
+	tri : Vec3.Vec3, Vec3.Vec3, Vec3.Vec3 -> Mesh.Tri
+	tri = |a, b, c| { a, b, c, n: Vec3.normalize(Vec3.cross(Vec3.sub(b, a), Vec3.sub(c, a))), lo: low(low(a, b), c), hi: high(high(a, b), c) }
 
 	data : Mesh.Source -> Mesh.Data
 	data = |s| {
@@ -39,12 +308,10 @@ Mesh :: [].{
 			ix = |k| (s.triangles.get(base + k) ?? 0xFFFFFFFF).to_u64()
 			match (s.points.get(ix(0)), s.points.get(ix(1)), s.points.get(ix(2))) {
 				(Ok(a), Ok(b), Ok(c)) => {
-					lo = low(low(a, b), c)
-					hi = high(high(a, b), c)
-					n = Vec3.normalize(Vec3.cross(Vec3.sub(b, a), Vec3.sub(c, a)))
-					$tris = $tris.append({ a, b, c, n, lo, hi })
-					$lo = low($lo, lo)
-					$hi = high($hi, hi)
+					one = Mesh.tri(a, b, c)
+					$tris = $tris.append(one)
+					$lo = low($lo, one.lo)
+					$hi = high($hi, one.hi)
 				}
 				_ => {}
 			}
@@ -82,21 +349,11 @@ Mesh :: [].{
 	node : Mesh.Data, U64 -> Mesh.Aabb
 	node = |d, i| d.nodes.get(i) ?? empty
 
-	## The mesh with this id.
+	## The mesh with this id (a binary search).
 	find : Mesh.Table, U32 -> Try(Mesh.Data, [Missing])
 	find = |t, id| {
-		var $i = 0.U64
-		while $i < t.len() {
-			match t.get($i) {
-				Ok(d) =>
-					if d.id == id {
-						return Ok(d)
-					}
-				Err(_) => {}
-			}
-			$i = $i + 1
-		}
-		Err(Missing)
+		d = t.made.get(place_of(t.made, id)).map_err(|_| Missing)?
+		if (d.id == id) Ok(d) else Err(Missing)
 	}
 
 	## Words: mesh count; per mesh: id, point count, triangle index count, the points (3 F32
@@ -136,24 +393,83 @@ Mesh :: [].{
 			if body + points * 12 + indices * 4 > b.len() {
 				return Err(BadMesh)
 			}
-			var $ps = List.with_capacity(points)
-			var $k = 0.U64
-			while $k < points {
-				at = body + $k * 12
-				$ps = $ps.append({ x: Wire.f32_at(b, at), y: Wire.f32_at(b, at + 4), z: Wire.f32_at(b, at + 8) })
-				$k = $k + 1
-			}
-			var $ts = List.with_capacity(indices)
-			$k = 0
-			while $k < indices {
-				$ts = $ts.append(Wire.word_at(b, body + points * 12 + $k * 4))
-				$k = $k + 1
-			}
-			$out = $out.append({ id, points: $ps, triangles: $ts })
+			$out = $out.append({ ..source_at(b, $at + 4), id })
 			$at = body + points * 12 + indices * 4
 			$i = $i + 1
 		}
 		Ok($out)
+	}
+}
+
+# The points and indices of the bytes of `Wire.put_triangles` at `at`.
+source_at : List(U8), U64 -> Mesh.Source
+source_at = |b, at| {
+	points = Wire.word_at(b, at).to_u64()
+	indices = Wire.word_at(b, at + 4).to_u64()
+	var $points = List.with_capacity(points)
+	var $k = 0.U64
+	while $k < points {
+		p = at + 8 + $k * 12
+		$points = $points.append({ x: Wire.f32_at(b, p), y: Wire.f32_at(b, p + 4), z: Wire.f32_at(b, p + 8) })
+		$k = $k + 1
+	}
+	var $triangles = List.with_capacity(indices)
+	$k = 0
+	while $k < indices {
+		$triangles = $triangles.append(Wire.word_at(b, at + 8 + points * 12 + $k * 4))
+		$k = $k + 1
+	}
+	{ id: 0, points: $points, triangles: $triangles }
+}
+
+grid_at : U64, F32, List(U8), U64, U64 -> Mesh.Grid
+grid_at = |side, step, b, at, len| {
+	var $heights = List.with_capacity(len // 4)
+	var $lo = F32.infinity
+	var $hi = -F32.infinity
+	var $k = 0.U64
+	while $k < len // 4 {
+		y = Wire.f32_at(b, at + 4 * $k)
+		$heights = $heights.append(y)
+		$lo = $lo.min(y)
+		$hi = $hi.max(y)
+		$k = $k + 1
+	}
+	wide = (side - 1).to_f32() * step
+	{ side, step, heights: $heights, lo: { x: 0.0, y: $lo, z: 0.0 }, hi: { x: wide, y: $hi, z: wide } }
+}
+
+is_leaving : Mesh.Loaded -> Bool
+is_leaving = |l| l.gone_at != Mesh.present and l.geometry != Nothing
+
+# The first place in `made` whose id is not below `id`.
+place_of : List(Mesh.Data), U32 -> U64
+place_of = |made, id| {
+	var $lo = 0.U64
+	var $hi = made.len()
+	while $lo < $hi {
+		mid = ($lo + $hi) // 2
+		below =
+			match made.get(mid) {
+				Ok(d) => d.id < id
+				Err(_) => False
+			}
+		if below {
+			$lo = mid + 1
+		} else {
+			$hi = mid
+		}
+	}
+	$lo
+}
+
+# `made` with one more mesh, by id. Of two meshes with one id, the first one counts.
+put_by_id : List(Mesh.Data), Mesh.Data -> List(Mesh.Data)
+put_by_id = |made, d| {
+	at = place_of(made, d.id)
+	match made.get(at) {
+		Ok(other) => if (other.id == d.id) made else made.take_first(at).append(d).concat(made.drop_first(at))
+		Err(_) => made.append(d)
 	}
 }
 
@@ -191,6 +507,9 @@ tree = |tris| {
 	}
 	($nodes, $leaves)
 }
+
+meets : Vec3.Vec3, Vec3.Vec3, Vec3.Vec3, Vec3.Vec3 -> Bool
+meets = |lo_a, hi_a, lo_b, hi_b| lo_a.x <= hi_b.x and hi_a.x >= lo_b.x and lo_a.y <= hi_b.y and hi_a.y >= lo_b.y and lo_a.z <= hi_b.z and hi_a.z >= lo_b.z
 
 low : Vec3.Vec3, Vec3.Vec3 -> Vec3.Vec3
 low = |a, b| { x: a.x.min(b.x), y: a.y.min(b.y), z: a.z.min(b.z) }

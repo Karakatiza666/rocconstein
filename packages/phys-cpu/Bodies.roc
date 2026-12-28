@@ -201,10 +201,11 @@ Bodies :: [].{
 		}
 	}
 
+	## A shape with static geometry of a `Mesh.Table`.
 	is_mesh : Phys.Shape -> Bool
 	is_mesh = |s|
 		match s {
-			Mesh(_) => True
+			Mesh(_) | Loaded(_) => True
 			_ => False
 		}
 

@@ -1,0 +1,105 @@
+app [Model, main] {
+	cpu: "../../../../packages/phys-cpu/main.roc",
+	pf: platform "../../platform/main.roc",
+	phys: "../../../../packages/phys/main.roc",
+	roc: "nightly-2026-12-16-0107675",
+}
+
+import pf.App
+import cpu.Inline
+import phys.Phys
+import phys.Sim
+import phys.Wire
+
+# The cases of `phys-cpu`, in the order of bounds.txt. A turn is `frames` steps of a world with
+# 2 bodies for 5 entities, on the main thread (`Inline`).
+#
+# | Case | Name | What a step does |
+# | --- | --- | --- |
+# | 0 | land | balls rest on a loaded height grid |
+# | 1 | stream | as `land`, and each step loads a grid with its body and unloads the one before |
+
+Model : { sim : Sim(Inline), patch : [NoPatch, Patch({ geometry : Phys.Geometry, body : Phys.Body })] }
+
+main : App(Model)
+main = App.{ cases: 2, init, turn }
+
+frames : U64
+frames = 4
+
+side_of : U64 -> U64
+side_of = |n| {
+	var $s = 1.U64
+	while $s * $s < n {
+		$s = $s + 1
+	}
+	$s
+}
+
+ball : U64, U64 -> Phys.Spec
+ball = |i, s| Phys.solid(Sphere({ r: 0.5 }), { ..Phys.identity, x: 1 + 1.5 * (i % s).to_f32(), y: 1.5, z: 1 + 1.5 * (i // s).to_f32() })
+
+## A grid of `side` samples, 2 m apart, with low hills.
+grid : U64 -> Phys.Collider
+grid = |side| {
+	var $data = List.with_capacity(4 * side * side)
+	var $i = 0.U64
+	while $i < side * side {
+		$data = Wire.put_f32($data, 0.2 * (($i % side * 3 + $i // side * 5) % 4).to_f32())
+		$i = $i + 1
+	}
+	Heights({ side: side.to_u32_wrap(), step: 2, data: $data })
+}
+
+ground : Phys.Geometry -> Phys.Spec
+ground = |g| { ..Phys.solid(Loaded(g), Phys.identity), kind: Static }
+
+small : Phys.Collider
+small = grid(17)
+
+init : U64, U64 -> Model
+init = |case, n| {
+	count = n * 2 // 5
+	s = side_of(count)
+	config = { ..Phys.config(count.to_u32_wrap() + 8), geometry_cap: 4, history: 2 }
+	sim0 = Sim.start(config, Inline.new([])) ?? crash "refused"
+	(sim1, land) = sim0.load(grid(s + 2))
+	(sim2, _) = sim1.add(ground(land ?? crash "geometry"))
+	var $sim = sim2
+	var $i = 0.U64
+	while $i < count {
+		(next, _) = $sim.add(ball($i, s))
+		$sim = next
+		$i = $i + 1
+	}
+	_ = case
+	{ sim: $sim, patch: NoPatch }
+}
+
+turn : Model, U64 -> Model
+turn = |m, case| steps(m, case, frames)
+
+steps : Model, U64, U64 -> Model
+steps = |m, case, left| {
+	if left == 0 {
+		return m
+	}
+	{ sim, patch } = m
+	(s1, _) = sim.turn(Vsync).take({}).gate()
+	(s2, patch2) = if (case == 1) stream(s1, patch) else (s1, patch)
+	(s3, _) = s2.seal({})
+	steps({ sim: s3.take({}), patch: patch2 }, case, left - 1)
+}
+
+stream : Sim(Inline), [NoPatch, Patch({ geometry : Phys.Geometry, body : Phys.Body })] -> (Sim(Inline), [NoPatch, Patch({ geometry : Phys.Geometry, body : Phys.Body })])
+stream = |sim, patch| {
+	s1 =
+		match patch {
+			Patch(p) => sim.remove(p.body).unload(p.geometry)
+			NoPatch => sim
+		}
+	(s2, got) = s1.load(small)
+	geometry = got ?? crash "geometry"
+	(s3, body) = s2.add({ ..ground(geometry), at: { ..Phys.identity, y: -20 } })
+	(s3, Patch({ geometry, body: body ?? crash "full" }))
+}

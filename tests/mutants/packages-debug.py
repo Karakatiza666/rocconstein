@@ -1,0 +1,25 @@
+PACKAGE = "packages/debug"
+
+MUTANTS = [
+    ("a step of a setting is a tenth", "Setting.roc", "step: (hi - lo) / 20 }", "step: (hi - lo) / 10 }"),
+    ("no lower limit", "Setting.roc", "clamp = |r, v| if (v < r.lo) r.lo else", "clamp = |r, v| if (v < r.hi - 2 * r.hi) r.lo else"),
+    ("a flat setting divides by zero", "Setting.roc", "if (r.hi > r.lo)", "if (r.hi >= r.lo)"),
+    ("a closed panel measures", "Debug.roc", "if !state.open {\n\t\t\t(state, game)", "if state.gap_ns == 1 {\n\t\t\t(state, game)"),
+    ("a knob is not clamped", "Debug.roc", "with_knob(game, k, |_| k.setting.clamp(value))", "with_knob(game, k, |_| value)"),
+    ("select does not wrap", "Debug.roc", ".mod_by(n.to_i64_wrap())", ".max(0)"),
+    ("a group shows while the panel is closed", "Debug.roc", "state.open and state.groups", "state.groups"),
+    ("toggle_group only switches on", "Debug.roc", "groups.bitwise_xor(", "groups.bitwise_or("),
+    ("the base is not taken away from the largest", "Debug.roc", "largest = if (row.largest > base.largest) row.largest - base.largest else 0", "largest = row.largest"),
+    ("the base is not taken away from the bytes", "Debug.roc", "if (mean > base) mean - base else 0", "mean"),
+    ("the counts go to the entry before", "Debug.roc", "rows.set(k, with_counts(row, stats))", "rows.set((k + entries - 1) % entries, with_counts(row, stats))"),
+    ("a held entry is counted", "Debug.roc", "Entry(k) => if (at == (k + 1) % entries) {", "Entry(k) => if (at != entries) {"),
+    ("no turn of nothing before a step", "Debug.roc", "(at == 0 and measured_one != Base)", "(at == 99 and measured_one != Base)"),
+    ("a profile does not end", "Debug.roc", "if (k + 1 == entries) rounds_left - 1 else rounds_left", "rounds_left"),
+    ("a profile ends in the wrong mode", "Debug.roc", "Game.set_mode(game, after))", "Game.set_mode(game, Run))"),
+    ("a close keeps the mode of the profile", "Debug.roc", "On({ after, .. }) => Game.set_mode(game, after)", "On(_) => game"),
+    ("an old table stays", "Debug.roc", "rows: cleared(rows, 0),", "rows,"),
+    ("a turn without counters is not a run", "Debug.roc", "NoStats => { ..sum, runs: sum.runs + 1 }", "NoStats => sum"),
+    ("the largest request is the last one", "Debug.roc", "largest: largest.max(c.largest),", "largest: c.largest,"),
+    ("the lines of a profile are the full ones", "Debug.roc", "} else if state.run != Off {", "} else if state.run != Off and state.open == False {"),
+    ("the entity is the next one", "Debug.roc", "found: if (at == index)", "found: if (at == index + 1)"),
+]

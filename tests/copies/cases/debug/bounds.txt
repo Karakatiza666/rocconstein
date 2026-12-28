@@ -1,0 +1,3 @@
+# The bounds of the cases of app.roc (see ../core/bounds.txt for the columns).
+closed 0 0 0
+profiling 0 0 0

@@ -1,0 +1,4 @@
+description = "A debug panel for a game: counters of a turn, the phase that allocates, knobs and groups of debug lines"
+tags = ["game", "debug", "profiler", "tools"]
+license = "UPL-1.0"
+docs = "https://github.com/Karakatiza666/rocconstein/tree/main/packages/debug"

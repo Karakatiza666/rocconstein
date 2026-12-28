@@ -39,9 +39,10 @@ No trap is checked by two tools.
 
 The check reads text, not types. It finds a form only when the text shows that it costs something, so it misses:
 
-- a part that reaches its change through a value of a function parameter, or through a lens that the app does not define (a lens of the app or package is followed)
+- in L2, a change through a lens that the app or package does not define
+- a change in a function that gets the World through a parameter and is not in the app or package
 - a buffer that one function clears and another one fills with `concat` while it is empty
 - a part with the name of a field that another type declares as a number
-- a `for` of the engine over a list that was taken out of the record the wrong way, such as through a second binding
+- a `for` of the engine over a field that the function first binds to a name (L3 reports `for x in q.items`, not `items = q.items` and then `for x in items`)
 
 A lint of systems with the reify compiler (`Lint.system`, later `Lint.gpu`) is Not built yet.

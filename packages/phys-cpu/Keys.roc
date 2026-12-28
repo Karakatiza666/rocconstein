@@ -8,6 +8,12 @@ Keys :: [].{
 	room : List(a), U64 -> List(a)
 	room = |list, n| if (list.capacity() >= n) list else list.reserve(n - list.len())
 
+	## The list with item `i` set to x. Past the end: no items, so callers check the bounds. With
+	## `--opt=size` this is a call, which keeps the code small. The loops over all bodies and
+	## points use `set` instead, because the calls made a step 3 % slower.
+	put : List(a), U64, a -> List(a)
+	put = |list, i, x| list.set(i, x) ?? []
+
 	## `n` items `x`, in the list (no allocation when it has room for them).
 	fill : List(a), a, U64 -> List(a)
 	fill = |list, x, n| {

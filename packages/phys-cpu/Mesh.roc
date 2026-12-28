@@ -3,6 +3,7 @@
 ## meshes with an id when it is made (`CpuWorld.new`). A Worker service gets them as bytes
 ## (`encode`, `decode`) in its start message. The `Load` and `Unload` records of a batch change
 ## the other ones.
+import Keys
 import math.Vec3
 import phys.Phys
 import phys.Wire
@@ -114,7 +115,7 @@ Mesh :: [].{
 		} else {
 			was = if (is_leaving(loaded.get(i) ?? Mesh.no_loaded)) 1 else 0
 			now = if (is_leaving(l)) 1 else 0
-			{ made, loaded: loaded.set(i, l) ?? [], leaving: leaving + now - was, past }
+			{ made, loaded: Keys.put(loaded, i, l), leaving: leaving + now - was, past }
 		}
 	}
 
@@ -131,7 +132,7 @@ Mesh :: [].{
 		while $i < $loaded.len() {
 			l = $loaded.get($i) ?? Mesh.no_loaded
 			if is_leaving(l) and l.gone_at < step {
-				$loaded = $loaded.set($i, { ..l, geometry: Nothing }) ?? []
+				$loaded = Keys.put($loaded, $i, { ..l, geometry: Nothing })
 				$leaving = $leaving - 1
 			}
 			$i = $i + 1
@@ -495,14 +496,14 @@ tree = |tris| {
 	for tri in tris {
 		at = $leaves + $t // 4
 		b = $nodes.get(at) ?? empty
-		$nodes = $nodes.set(at, { lo: low(b.lo, tri.lo), hi: high(b.hi, tri.hi) }) ?? []
+		$nodes = Keys.put($nodes, at, { lo: low(b.lo, tri.lo), hi: high(b.hi, tri.hi) })
 		$t = $t + 1
 	}
 	$i = $leaves - 1
 	while $i >= 1 {
 		l = $nodes.get(2 * $i) ?? empty
 		r = $nodes.get(2 * $i + 1) ?? empty
-		$nodes = $nodes.set($i, { lo: low(l.lo, r.lo), hi: high(l.hi, r.hi) }) ?? []
+		$nodes = Keys.put($nodes, $i, { lo: low(l.lo, r.lo), hi: high(l.hi, r.hi) })
 		$i = $i - 1
 	}
 	($nodes, $leaves)

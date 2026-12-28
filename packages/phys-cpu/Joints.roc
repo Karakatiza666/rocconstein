@@ -71,7 +71,7 @@ Joints :: [].{
 		there = |x| if (is_some(x)) 1 else 0
 		old = there(Joints.get(t, slot))
 		{ list: list0, count, apart } = t
-		list = list0.set(i, joint) ?? []
+		list = Keys.put(list0, i, joint)
 		{ list, count: count + there(joint) - old, apart }
 	}
 
@@ -81,16 +81,12 @@ Joints :: [].{
 	new : Phys.JointSpec, U32 -> Joints.Joint
 	new = |spec, gen| { gen, spec, lin: Vec3.zero, ang: Vec3.zero, one: 0.0, two: 0.0, three: 0.0 }
 
-	## The motor of a hinge. Other joints have none.
-	steer : Joints.Table, U32, Phys.Motor -> Joints.Table
-	steer = |t, slot, motor|
-		match Joints.get(t, slot) {
-			Some(j) =>
-				match j.spec.kind {
-					Hinge(h) => { ..t, list: t.list.set(slot.to_u64(), Some({ ..j, spec: { ..j.spec, kind: Hinge({ ..h, motor }) } })) ?? [] }
-					_ => t
-				}
-			None => t
+	## The joint with another motor, for a hinge. Other joints have none.
+	steered : Joints.Joint, Phys.Motor -> Joints.Joint
+	steered = |j, motor|
+		match j.spec.kind {
+			Hinge(h) => { ..j, spec: { ..j.spec, kind: Hinge({ ..h, motor }) } }
+			_ => j
 		}
 
 	## The slot of body b, or `cap` (a slot without a body) for a joint with the world.
@@ -128,7 +124,7 @@ Joints :: [].{
 		while $i < $pairs.len() {
 			key = $pairs.get($i) ?? 0
 			if !Joints.is_apart(t, key) {
-				$pairs = $pairs.set($keep, key) ?? []
+				$pairs = Keys.put($pairs, $keep, key)
 				$keep = $keep + 1
 			}
 			$i = $i + 1
@@ -198,7 +194,7 @@ Joints :: [].{
 						} else {
 							{ ..j, three: c.jn }
 						}
-					$list = $list.set(slot.to_u64(), Some(next)) ?? []
+					$list = Keys.put($list, slot.to_u64(), Some(next))
 				}
 				None => {}
 			}

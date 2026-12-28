@@ -338,3 +338,27 @@ expect {
 	all = Replay.play(plain_spec, first, inputs, Loop.lend([], Open, Vsync, {}, [])).0
 	Game.held(first) and Game.tick(first) == 1 and Game.tick(all) == 6 and !Game.held(all)
 }
+
+# A turn takes the results that waited, so its step reads the newest view and not that of step 1.
+expect {
+	mails = [(10, Vsync, Open), (20, Vsync, Shut), (30, Vsync, Open)]
+	turns(noted_spec, Game.start(noted_spec, fresh(when_ready)), mails).user.note.view_at(2) == At(1)
+		and turns(noted_spec, Game.start(noted_spec, fresh(when_ready)), [(10, Vsync, Open), (20, Vsync, Shut), (30, Vsync, Shut), (40, Vsync, Open)]).user.note.view_at(3) == At(2)
+}
+
+# `contacts_noted` gives out the same events as `contacts`.
+expect {
+	open = [(10, Vsync, Open), (30, Vsync, Open)]
+	noted = turns(noted_spec, Game.start(noted_spec, fresh(fixed)), open)
+	sim_log(noted) == sim_log(turns(plain_spec, Game.start(plain_spec, fresh(fixed)), open)) and sim_log(noted).contains("sim begin")
+}
+
+# A replay holds a step until the view of its note is there, where a run without a note goes on.
+expect {
+	run = recorded([Open, Open, Open, Open, Open, Open])
+	late = |note| [Open, Shut, Shut].fold(
+		Game.start(noted_spec, { ..fresh(when_ready), note }),
+		|s, mail| Game.one(noted_spec, s, 0, Loop.lend([], mail, Vsync, {}, [])).0,
+	)
+	Game.held(late(run.user.note)) and !Game.held(late(Replay.new(8)))
+}

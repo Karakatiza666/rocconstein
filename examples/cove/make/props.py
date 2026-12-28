@@ -159,6 +159,8 @@ class Mesh:
                 faces[axis, side] = corners
                 self.face(top if top and axis == 1 and side > 0 else material, corners)
         # The bevels: between two faces a strip, between three a triangle.
+        if not bevel:
+            return self
         sign = lambda x: 1 if x > 0 else -1
         find = lambda key, want: next(c for c in faces[key] if all(sign(c[0][k] - at[k]) == want[k] for k in range(3)))
         for a in range(3):
@@ -283,8 +285,9 @@ def lamp():
 
 def models():
     return {
-        "floor": Mesh().box((2, 0.25, 2), material="stone", top="flags", bevel=0.015, per=2),
-        "wall": Mesh().box((2, 1.25, 0.3), low=0.55).box((2, 0.1, 0.4), (0, 1.35, 0), bevel=0.05),
+        # Floors and walls stand side by side, where each bevel would show as a dark line.
+        "floor": Mesh().box((2, 0.25, 2), material="stone", top="flags", bevel=0, per=2),
+        "wall": Mesh().box((2, 1.25, 0.3), bevel=0, low=0.55).box((2, 0.1, 0.4), (0, 1.35, 0), bevel=0.05),
         "pillar": Mesh().box((0.35, 1.5, 0.35), low=0.6, per=1.4).box((0.5, 0.15, 0.5), (0, -1.35, 0), low=0.7, per=1.4).box((0.48, 0.12, 0.48), (0, 1.42, 0), per=1.4),
         "step": Mesh().box((2, 0.15, 0.5), top="flags", bevel=0.03, low=0.75),
         "crate": Mesh().box((0.5, 0.5, 0.5), material="crate", bevel=0.03, per=0),

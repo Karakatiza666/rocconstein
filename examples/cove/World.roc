@@ -1,6 +1,7 @@
 import Pieces
 import Player
 import cpu.Inline
+import game.Chase
 import phys.Phys
 import phys.Sim
 import rb.Game
@@ -17,6 +18,7 @@ World :: [].{
 		player : Phys.Pose,
 		yaw : F32,
 		pitch : F32,
+		chase : Chase,
 		blow : Pieces.Blow,
 		row : U64,
 		loot : U64,
@@ -32,6 +34,7 @@ World :: [].{
 		player: Phys.identity,
 		yaw: 0,
 		pitch: -0.3,
+		chase: Chase.new(Chase.tuning),
 		blow: NoBlow,
 		row: 0,
 		loot: 0,

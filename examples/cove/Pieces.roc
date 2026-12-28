@@ -50,6 +50,9 @@ Pieces :: [].{
 				_ => (l, out)
 			}
 
+		hang : Loose, Phys.Joint, Phys.Pose -> Loose
+		hang = |l, joint, { x, y, z, .. }| { ..l, joint: Hangs({ joint, hook: { x, y, z } }) }
+
 		## The rope `broken` broke. Its lamp falls.
 		fall : Loose, Phys.Joint -> Loose
 		fall = |l, broken|
@@ -89,15 +92,15 @@ Pieces :: [].{
 	crate : Phys.Spec -> Pieces.Loose
 	crate = |spec| { body: Body.new(spec.at), spec, look: Look.model(Props.crate), joint: Free }
 
-	## A lamp whose body is in the world already.
-	lamp : Phys.Body, Phys.Spec, { joint : Phys.Joint, hook : Vec3.Vec3 } -> Pieces.Loose
-	lamp = |handle, spec, rope_of| { body: Body.of(handle, spec.at), spec, look: Look.model(Props.lamp), joint: Hangs(rope_of) }
+	## A lamp below `hook`, without its rope yet.
+	lamp : Phys.Pose -> Pieces.Loose
+	lamp = |hook| {
+		spec = { ..Phys.solid(Box({ hx: 0.22, hy: 0.28, hz: 0.22 }), { ..hook, y: hook.y - 1 }), report: True }
+		{ body: Body.new(spec.at), spec, look: Look.model(Props.lamp), joint: Free }
+	}
 
 	raft : Phys.Spec, F32 -> Pieces.Raft
 	raft = |spec, to| { body: Body.new(spec.at), spec, to, time: 0 }
-
-	lamp_spec : Phys.Pose -> Phys.Spec
-	lamp_spec = |hook| { ..Phys.solid(Box({ hx: 0.22, hy: 0.28, hz: 0.22 }), { ..hook, y: hook.y - 1 }), report: True }
 
 	## The rope from the top of a lamp to its hook. A hard pull breaks it.
 	rope : Phys.Body, Phys.Pose -> Phys.JointSpec

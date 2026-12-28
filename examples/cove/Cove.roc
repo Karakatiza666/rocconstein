@@ -10,10 +10,8 @@ import assets.Look
 import draw.Models
 import draw.Pen
 import game.Bodies
-import game.Loop
+import game.Chase
 import input.Actions
-import math.Camera
-import math.Vec3
 import phys.Phys
 import rb.Game
 import rb.Store
@@ -47,11 +45,11 @@ game = {
 	events: 64,
 	cues: { room: 64, window: 0 },
 	stores: [Game.store3("players", World.players), Game.store3("loose", World.loose), Game.store3("rafts", World.rafts), Game.store3("coins", World.coins)],
-	phases: [
-		Loop.contacts("contacts", World.sim, touched),
-		Bodies.follow("follow players", World.players, World.sim),
-		Bodies.follow("follow loose", World.loose, World.sim),
-		Bodies.follow("follow rafts", World.rafts, World.sim),
+	phases: Bodies.phases(World.sim, touched, [
+		Bodies.pair("players", World.players, World.sim),
+		Bodies.pair("loose", World.loose, World.sim),
+		Bodies.pair("rafts", World.rafts, World.sim),
+	], [
 		Game.run("enter", enter),
 		Game.run("look", look_around),
 		Game.each_out("players", World.players, |w| w.yaw, Player.step),
@@ -59,11 +57,7 @@ game = {
 		Game.each_out("coins", World.coins, |w| w.player, Pieces.Coin.step),
 		Game.on("events", happened),
 		Game.each_out("loose", World.loose, |w| w.blow, Pieces.Loose.step),
-		Bodies.drive("drive players", World.players, World.sim),
-		Bodies.drive("drive loose", World.loose, World.sim),
-		Bodies.drive("drive rafts", World.rafts, World.sim),
-		Loop.seal("seal", World.sim),
-	],
+	]),
 	huds: [Game.hud("loot", |w| w.loot)],
 	merge: Actions.merge,
 }
@@ -88,32 +82,19 @@ place = |g, row, _|
 		(Kind(Coin), _) => g.spawn3(World.coins, { at: row.at, turn: row.at.x, taken: False })
 		(Kind(Crate), Body(spec)) => g.spawn3(World.loose, Pieces.crate(spec))
 		(Kind(Raft({ to })), Body(spec)) => g.spawn3(World.rafts, Pieces.raft(spec, to))
-		(Kind(Lamp), _) => hang(g, row.at)
+		(Kind(Lamp), _) => Bodies.spawn_joined(g, World.loose, World.sim, Pieces.lamp(row.at), { joint: |held| Pieces.rope(held, row.at), hold: |l, joint| l.hang(joint, row.at) })
 		_ => g
 	}
-
-# A lamp needs its body before the rope can hold it.
-hang : Cove.G, Phys.Pose -> Cove.G
-hang = |g, hook| {
-	spec = Pieces.lamp_spec(hook)
-	match g.ask(World.sim, |s| s.add(spec)) {
-		(g2, Ok(body)) => {
-			(g3, joint) = g2.ask(World.sim, |s| s.join(Pieces.rope(body, hook)))
-			g3.spawn3(World.loose, Pieces.lamp(body, spec, { joint: joint ?? crash "no room for the rope of a lamp", hook: { x: hook.x, y: hook.y, z: hook.z } }))
-		}
-		(_, Err(_)) => crash "no room for a lamp"
-	}
-}
 
 look_around : Cove.G, Cove.Ctx -> Cove.G
 look_around = |g, c| {
 	turn = c.input.motion2(Look)
 	g.edit(|w| {
-		..w,
-		yaw: w.yaw - turn.x,
-		pitch: (w.pitch + turn.y).min(0.2).max(-1.2),
-		player: w.players.fold(w.player, |_, _, p| p.body.at),
-		blow: NoBlow,
+		yaw = w.yaw - turn.x
+		pitch = (w.pitch + turn.y).min(0.2).max(-1.2)
+		player = w.players.fold(w.player, |_, _, p| p.body.at)
+		chase = w.chase.step(w.sim, Chase.tuning, { at: { x: player.x, y: player.y + 0.6, z: player.z }, yaw, pitch, mask: Arena.blocks_view, dt: c.dt })
+		{ ..w, yaw, pitch, player, chase, blow: NoBlow }
 	})
 }
 
@@ -135,12 +116,7 @@ touched = |g, _, ev|
 show : World.W, Show -> Show
 show = |w, s| {
 	target = w.players.fold_drawn3(s.alpha(), { x: 0, y: 0, z: 0 }, |_, _, _, at| { x: at.x, y: at.y + 1.6, z: at.z })
-	way = Camera.forward(w.yaw, w.pitch)
-	far = free_way(w, target, way)
-	behind = Vec3.add(target, Vec3.scale(way, -far))
-	# With a wall close behind, the camera looks from above, not into the helmet.
-	eye = { ..behind, y: behind.y + (3 - far).max(0) }
-	s.eye(Deep(Camera.look_at(eye, target)))
+	s.eye(Deep(w.chase.camera({ at: target, yaw: w.yaw, pitch: w.pitch, alpha: s.alpha() })))
 		.light(Sun({ toward: { x: 0.5, y: 0.8, z: -0.45 }, colour: { x: 2.6, y: 2.4, z: 2.1 }, casts: True }))
 		.light(Ambient({ up: { x: 0.45, y: 0.55, z: 0.7 }, down: { x: 0.2, y: 0.18, z: 0.15 } }))
 		.stage(w.loose, |stage, all, alpha| all.fold_drawn3(alpha, stage, shine))
@@ -152,17 +128,6 @@ show = |w, s| {
 		.models_with(w.players, |models, all, alpha| models.actors_with(all, alpha, |m, _, knight| m.attach(knight, Knight.hand, Look.model(Knight.sword))))
 		.music(Signals.waves)
 		.hud(w.loot, |pen, n| pen.number({ value: n.to_i64_wrap(), decimals: 0, plus: False }, { ink, size: 32, unit: Px, colour: 0xFF60_D0FF, align: Start }, { x: 24, y: 48, z: 0 }))
-}
-
-# How far the camera can stand behind the player with no wall between them.
-free_way : World.W, Vec3.Vec3, Vec3.Vec3 -> F32
-free_way = |w, { x, y, z }, way| {
-	far = 6
-	ask = { what: Ray({ dx: -way.x, dy: -way.y, dz: -way.z, len: far }), from: { ..Phys.identity, x, y, z }, mask: Arena.blocks_view, at: Now }
-	match w.sim.ray_at(w.sim.view_step(), ask) {
-		Ok(Hit({ x: hx, y: hy, z: hz, .. })) => (Vec3.length(Vec3.sub({ x: hx, y: hy, z: hz }, { x, y, z })) - 0.2).max(1)
-		_ => far
-	}
 }
 
 shine : Stage, Store.Id, Pieces.Loose, Store.Pose3 -> Stage

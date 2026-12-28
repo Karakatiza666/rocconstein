@@ -72,13 +72,6 @@ Player := { body : Body, stride : Stride, anim : Anim, home : Phys.Pose, air : U
 radius : F32
 radius = 0.4
 
-# The speeds at which the feet of the two clips stand still on the ground, in m/s.
-walk_pace : F32
-walk_pace = 0.8
-
-run_pace : F32
-run_pace = 4.3
-
 tuning : Stride.Tuning
 tuning = { ..Stride.tuning, walk: 1.5, run: 4.5, turn: 10 }
 
@@ -87,9 +80,9 @@ gait = |anim, speed, air|
 	if air > 6 {
 		anim.play(Knight.fall, 0.2)
 	} else if speed > 2.2 {
-		anim.play_synced(Knight.run, 0.2).at_speed(speed / run_pace)
+		anim.play_paced(Knight.run, { speed, fade: 0.2 })
 	} else if speed > 0.1 {
-		anim.play_synced(Knight.walk, 0.2).at_speed(speed / walk_pace)
+		anim.play_paced(Knight.walk, { speed, fade: 0.2 })
 	} else {
 		anim.play(Knight.idle, 0.25)
 	}

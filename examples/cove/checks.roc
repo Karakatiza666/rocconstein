@@ -169,3 +169,14 @@ expect {
 	low = things(struck, True).map(|l| l.body.at.y)
 	hung(there) == 3 and hung(struck) == 2 and low.any(|y| y < 0.4) and heard(struck).get(4) == Ok(1)
 }
+
+# With the back to the south wall, the camera is close and looks from above.
+expect {
+	there = wait(run(begun, 3.1415927, 240), 30)
+	looks = Game.between(there, |g| g.edit(|w| { ..w, yaw: 0, pitch: -0.3 }))
+	{ at, .. } = the_player(there).body
+	eye = |s| s.user.chase.camera({ at: { x: at.x, y: at.y + 0.6, z: at.z }, yaw: 0, pitch: -0.3, alpha: 1 }).eye
+	free = eye(wait(Game.between(begun, |g| g.edit(|w| { ..w, yaw: 0, pitch: -0.3 })), 60))
+	close = eye(wait(looks, 60))
+	near(free.y - at.y, 0.6 + 6 * 0.29552, 0.1) and at.z - close.z < 0.4 and close.y > at.y + 2.5
+}

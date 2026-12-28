@@ -1316,16 +1316,13 @@ expect {
 	seen(s.finish()).drop_first(3).take_first(8) == [106, 103, 107, 100, 104, 101, 102, 105].map(|p| Pipeline(p))
 }
 
-# The sort against the sort of the standard library, for lists of 0 to 60 keys.
+# The sort against the sort of the standard library, for lists of 0 to 59 keys.
 expect {
-	var $n = 0.U64
-	var $ok = Bool.True
-	while $n < 60 {
-		keys = List.repeat(0.U64, $n).map_with_index(|_, i| (i * 7919 + $n * 31) % 101)
-		$ok = $ok and in_order(keys) == keys.sort_with(|a, b| if (a < b) Before else if (a > b) After else Same)
-		$n = $n + 1
+	sorts = |n| {
+		keys = List.repeat(0.U64, n).map_with_index(|_, i| (i * 7919 + n * 31) % 101)
+		in_order(keys) == keys.sort_with(|a, b| if (a < b) Before else if (a > b) After else Same)
 	}
-	$ok
+	List.repeat(0.U64, 60).map_with_index(|_, n| sorts(n)) == List.repeat(Bool.True, 60)
 }
 
 # Items over the limit are dropped and counted.

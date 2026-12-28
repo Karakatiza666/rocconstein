@@ -18,11 +18,12 @@ import stage.Stage
 # | 2 | flat | the same with `Flat` |
 # | 3 | dropped | `Flat` with a frame buffer that is too small for the `n` records |
 # | 4 | arrival | a turn with no `begin` |
+# | 5 | encoder | `Flat` with records of an encoder and no side write |
 
 Model : { stage : Stage, records : List(U8), bytes : U32, n : U64 }
 
 main : App(Model)
-main = App.{ cases: 5, init, turn }
+main = App.{ cases: 6, init, turn }
 
 init : U64, U64 -> Model
 init = |case, n| {
@@ -50,7 +51,8 @@ turn = |{ stage, records, bytes: _, n }, case| {
 	}
 	(s2, room) = s1.room(32, |b| fill(b, n))
 	s3 = draws(s2, 0, room.offset.to_u32_wrap())
-	s4 = s3.write({ buffer: 9, offset: 64 }, |b| b.two(1, 2).f32(3)).records(records).finish()
+	written = if (case == 5) s3 else s3.write({ buffer: 9, offset: 64 }, |b| b.two(1, 2).f32(3))
+	s4 = written.records(records).finish()
 	expected_drop = if (case == 3) 1 else 0
 	stats = s4.stats()
 	if stats.dropped != expected_drop {

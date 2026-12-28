@@ -507,7 +507,12 @@ Stage :: {
 	records : Stage, List(U8) -> Stage
 	records = |s, list| {
 		{ now, out, side, draws, keys, spans, lamps } = s
-		{ now, out, side: side.concat(list.drop_first(4)), draws, keys, spans, lamps }
+		# `concat` onto an empty list shares the list of the app, and `side` would lose its room.
+		more = match U32.from_le_bytes(list, 4) {
+			Ok(first) => Put.u32(side, first).concat(list.drop_first(8))
+			Err(_) => side
+		}
+		{ now, out, side: more, draws, keys, spans, lamps }
 	}
 
 	## Add draws to a phase. `f` sets the pipeline, the groups 1 to 3 and the buffers that its
@@ -1604,4 +1609,11 @@ expect {
 	dark(ahead(Stage.flat).light(bulb(5, 10)))
 		and dark(Stage.new(Stage.solid).turn().light(bulb(5, 10)))
 		and dark(ahead(Stage.solid).light(Point({ at: { x: 5, y: 0, z: 10 }, range: 0, colour: Vec3.one })))
+}
+
+# The records of encoders come one after the other, also with no side write before them. A list
+# with the contract word only adds nothing.
+expect {
+	list = Stage.new(Stage.solid).turn().records([1, 0, 0, 0]).records([1, 0, 0, 0, 2, 4, 2, 0, 5, 0, 0, 0]).records([1, 0, 0, 0, 3, 4, 1, 0]).finish().commands()
+	list.drop_first(4) == [2, 4, 2, 0, 5, 0, 0, 0, 3, 4, 1, 0]
 }

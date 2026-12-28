@@ -1327,6 +1327,10 @@ expect {
 	v = Stage.eye_of(opened(Stage.solid, Deep(Camera.look_at(Vec3.zero, { x: 0, y: 0, z: 1 }))))
 	f = Stage.eye_of(opened(Stage.flat, Field({ width: 400, height: 300 })))
 	Stage.sees(v, { x: 0, y: 0, z: 10 }, 1)
+		# The sphere touches the side plane, though its middle is more than 1 outside.
+		and Stage.sees(v, { x: 11.5, y: 0, z: 10 }, 1)
+		and !Stage.sees(v, { x: 0, y: 0, z: -1.05 }, 1)
+		and Stage.sees(f, { x: 468, y: 150, z: 0 }, 5)
 		and !Stage.sees(v, { x: 0, y: 0, z: -10 }, 1)
 		and Stage.sees(v, { x: 0, y: 0, z: -10 }, 11)
 		and !Stage.sees(v, { x: 40, y: 0, z: 10 }, 1)

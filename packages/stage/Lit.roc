@@ -136,5 +136,6 @@ expect [0.U32, 1, 2].fold(
 # A point nearer to the sun has the smaller depth, also for a sun straight above.
 expect {
 	m = Lit.matrix([], 0, noon, three, ahead)
-	through(m, { x: 0, y: 1, z: 1 }).z < through(m, { x: 0, y: 0, z: 1 }).z
+	step = through(m, { x: 1, y: 0, z: 1 })
+	through(m, { x: 0, y: 1, z: 1 }).z < through(m, { x: 0, y: 0, z: 1 }).z and step != through(m, { x: 0, y: 0, z: 1 })
 }

@@ -116,7 +116,7 @@ Anim :: {
 	}
 
 	## Whether the last `advance` passed a mark of `marker`, in the current clip or in the
-	## overlay. Each mark counts once, also at the seam of a loop. A mark at the end of a clip
+	## overlay. Each mark counts once, also at the end of a loop. A mark at the end of a clip
 	## that does not loop counts when the clip ends.
 	passed : Anim, Handle.Marker -> Bool
 	passed = |a, marker| any_passed(a.base, a.over, marker.marks, 0)
@@ -335,7 +335,7 @@ expect {
 	near(a.play_synced(run, 0.2).time(), 0.15) and a.play(run, 0.2).time() == 0 and near(a.play_synced(run, 0.2).play_synced(walk, 0.2).time(), 0.3)
 }
 
-# A draw between two steps goes over the seam of a loop.
+# A draw between two steps goes over the end of a loop.
 expect {
 	a = after(Anim.start(walk), 10, 0.095).advance(0.1)
 	near(a.time(), 0.05) and near(a.shown(0.25).base.time, 0.975) and near(a.shown(0.75).base.time, 0.025)

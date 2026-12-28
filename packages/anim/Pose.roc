@@ -189,12 +189,10 @@ unit = |m| {
 low : U32 -> F32
 low = |word| high(word.shl_wrap(16))
 
+# With a branch for the sign, SwiftShader (the software device of Chromium) does not finish the
+# compilation of the kernel.
 high : U32 -> F32
-high = |word| {
-	bits = word.shr_zf_wrap(16)
-	size = if (bits >= 0x8000) bits.to_f32() - 65536 else bits.to_f32()
-	(size / 32767).max(-1)
-}
+high = |word| ((word.shr_zf_wrap(16).bitwise_xor(0x8000).to_f32() - 32768) / 32767).max(-1)
 
 # The rotation goes the short way and does not have length 1.
 between : Pose.Place, Pose.Place, F32 -> Pose.Place
@@ -294,7 +292,7 @@ poses = {
 in_pose : U32 -> Pose.Actor
 in_pose = |p| { base_a: 3 * p, base_b: 3 * p, base_t: 0, base_extent: 4, from_a: 0, from_b: 0, from_t: 0, from_extent: 4, from_weight: 0, over_a: 0, over_b: 0, over_t: 0, over_extent: 4, over_weight: 0, mask: 0, first: 0, first_joint: 0, joints: 3, shrink: 0.5 }
 
-# Where the vertex at `x` of the arm goes that hangs on joint `joint`.
+# Where the vertex at `x` of the arm goes that follows joint `joint`.
 goes : Pose.Actor, U32, F32 -> (F32, F32)
 goes = |actor, joint, x| {
 	m = Pose.pose(joint, { actors: Items.({ list: [actor] }), joints: Items.({ list: arm }), keys: Items.({ list: poses }), owners: Items.({ list: [0.U32] }) })

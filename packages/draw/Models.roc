@@ -1203,10 +1203,13 @@ expect {
 		crash "a pipeline"
 	}
 	entry = |pair| (shape_at(pair.main).fragment, shape_at(pair.cast).fragment, shape_at(pair.cast).color_targets.len())
+	vertex_entries = |pairs| pairs.map(|pair| (shape_at(pair.main).vertex, shape_at(pair.cast).vertex))
 	expected = [("fragment", "", 0), ("fragment_cutout", "cast_cutout", 0), ("fragment_blend", "", 0)]
 	strides = |pairs| pairs.map(|pair| shape_at(pair.main).buffers.map(|b| b.stride))
 	set.kinds.map(entry) == expected
 		and set.skinned_kinds.map(entry) == expected
+		and vertex_entries(set.kinds) == List.repeat(("vertex", "vertex"), 3)
+		and vertex_entries(set.skinned_kinds) == List.repeat(("vertex_skinned", "vertex_skinned"), 3)
 		and strides(set.kinds) == List.repeat([20, 4], 3)
 		and strides(set.skinned_kinds) == List.repeat([28, 4], 3)
 		and kit.buffers.map(|b| b.size) == [262144 * 20, 65536 * 28, 1048576 * 4, 4096 * 48, 4096 * 64, 262144 * 16, 65536 * 48]
@@ -1348,6 +1351,15 @@ expect {
 		and matrix_of(3, Anim.start(clip_of(0)).play(far, 1)) == (16, 1)
 }
 
+# A second frame has its own actors only.
+expect {
+	s1 = test_stage(test_config)
+	one_actor = |m| act(m.begin(test_library({}), s1.eye_of()), 3, Anim.start(clip_of(0))).0.draw(s1, test_handles)
+	(m1, first) = one_actor(Models.new(1))
+	(_, second) = one_actor(m1)
+	second.finish().commands() == first.finish().commands()
+}
+
 # An actor that is not in the picture and casts no shadow has no matrices.
 expect {
 	{ models, list } = acted(|m| m.actor(pack_model(3), Anim.start(clip_of(0)).shown(1), still(0, 0, -80)).0)
@@ -1369,8 +1381,9 @@ expect {
 	(full, last) = fill_up(Models.new(1).poses, 4095)
 	(over, none) = pose_in(full, library, row, shown)
 	(over2, _) = pose_in(over, library, row, shown)
+	(_, plain) = pose_in(Models.new(1).poses, library, { ..row, skinned: Bool.False }, shown)
 	m = { ..Models.new(1), poses: over2 }
-	(last, full.unposed, none, over2.actors.len()) == (16 + 4094 * 16, 0, 0, 4095) and m.unposed() == 2
+	(last, full.unposed, none, plain, over2.actors.len()) == (16 + 4094 * 16, 0, 0, 0, 4095) and m.unposed() == 2
 		and m.begin(library, test_stage(test_config).eye_of()).unposed() == 0
 }
 
@@ -1404,8 +1417,8 @@ expect {
 	(order_of(list, 1, 3), order_of(list, 0, 3)) == ([3, 1, 0], [3, 1, 0])
 }
 
-# In the rest pose the identities take the place of the joints. Nothing hangs on an actor
-# that is not drawn, on an unknown socket, and nothing with a skeleton hangs on a joint.
+# In the rest pose the identities take the place of the joints. Nothing is attached to an actor
+# that is not drawn, on an unknown socket, and no model with a skeleton is attached.
 expect {
 	count_of = |to_z, socket, look| {
 		{ models, list } = acted(

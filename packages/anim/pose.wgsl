@@ -107,23 +107,15 @@ fn r2(p0 : u32) -> f32 {
 	let n0 = 16u;
 	let n1 = (p0 >> u32(n0));
 	let n2 = 32768u;
-	let n3 = (n1 < n2);
-	let n4 = f32(n1);
-	var n7_0 : f32;
-	if (n3) {
-		let n7_t0 = n4;
-		n7_0 = n7_t0;
-	} else {
-		let n5 = 65536f;
-		let n6 = (n4 - n5);
-		let n7_t0 = n6;
-		n7_0 = n7_t0;
-	}
-	let n8 = 32767f;
-	let n9 = (n7_0 / n8);
-	let n10 = (-1f);
-	let n11 = max(n9, n10);
-	return n11;
+	let n3 = (n1 ^ n2);
+	let n4 = f32(n3);
+	let n5 = 32768f;
+	let n6 = (n4 - n5);
+	let n7 = 32767f;
+	let n8 = (n6 / n7);
+	let n9 = (-1f);
+	let n10 = max(n8, n9);
+	return n10;
 }
 
 fn r3(p0 : u32) -> f32 {

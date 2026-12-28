@@ -37,7 +37,7 @@ An `Anim` is a value without lists. It has the lengths of its clips, so a step d
 
 ## Markers
 
-A marker is a named moment of one or more clips, such as a footstep. `passed` is true in one step for each time that the clip goes past it, also over the seam of a loop, backwards, and with an `advance` longer than the loop. More than one pass in one step counts as one. The clip that fades out does not count.
+A marker is a named moment of one or more clips, such as a footstep. `passed` is true in one step for each time that the clip goes past it, also over the end of a loop, backwards, and with an `advance` longer than the loop. More than one pass in one step counts as one. The clip that fades out does not count.
 
 ## Formats
 

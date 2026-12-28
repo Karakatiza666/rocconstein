@@ -34,7 +34,7 @@ MUTANTS = [
     ("a loop reaches its length", "Anim.roc", "if (up < length) up else 0", "up"),
     ("a loop ends", "Anim.roc", "!a.base.loops and a.base.time", "a.base.time"),
     ("a draw shows the end of the step", "Anim.roc", "l.moved * (1 - alpha)", "0 * alpha"),
-    ("a draw goes past the seam", "Anim.roc", "if (l.loops) wrapped(time, l.seconds) else time, weight", "time, weight"),
+    ("a draw goes past the end of a loop", "Anim.roc", "if (l.loops) wrapped(time, l.seconds) else time, weight", "time, weight"),
     ("the weights jump", "Anim.roc", "w.was + (w.now - w.was) * alpha", "w.now + 0 * alpha"),
     # Anim.roc: markers
     ("markers of the overlay do not count", "Anim.roc", "crossed(base, mark) or crossed(over, mark) or", "crossed(base, mark) or"),
@@ -43,7 +43,7 @@ MUTANTS = [
     ("a mark at the end of a loop is lost", "Anim.roc", "if (l.loops and mark.at >= l.seconds) 0 else mark.at", "mark.at"),
     ("a mark on a step counts twice", "Anim.roc", "at >= low and (at < high or", "at >= low and (at <= high or"),
     ("a mark at the end of a clip is lost", "Anim.roc", "(!l.loops and high >= l.seconds)", "Bool.False"),
-    ("the seam of a loop loses marks", "Anim.roc", "at >= low or at < high", "at >= low"),
+    ("the end of a loop loses marks", "Anim.roc", "at >= low or at < high", "at >= low"),
     ("a long step loses marks", "Anim.roc", "if l.loops and l.moved.abs() >= l.seconds {", "if Bool.False {"),
     ("backwards loses marks", "Anim.roc", "if (l.moved > 0) (l.was, l.time) else (l.time, l.was)", "(l.was, l.time)"),
     # Pose.roc: the rows of the bake

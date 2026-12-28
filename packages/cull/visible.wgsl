@@ -2,7 +2,8 @@
 // radius in w. A slot at or above `n`, or with a radius below 0, is in no list. The planes are
 // left, right, bottom, top, near, far with unit normals that point into the view (math
 // Frustum). The LOD is by the squared distance from the eye to the center. Stream k gets
-// slot + 1 when the instance is visible at LOD k, else 0 (the compaction keeps nonzero words).
+// 1 + 3 * i when instance i is visible at LOD k, else 0 (the compaction keeps nonzero words):
+// the place of its 48-byte record in units of 16 bytes, plus 1.
 
 struct Params {
 	planes : array<vec4<f32>, 6>,
@@ -52,7 +53,8 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
 			}
 		}
 	}
-	lod0[i] = select(0u, i + 1u, lod == 0u);
-	lod1[i] = select(0u, i + 1u, lod == 1u);
-	lod2[i] = select(0u, i + 1u, lod == 2u);
+	let slot = 1u + 3u * i;
+	lod0[i] = select(0u, slot, lod == 0u);
+	lod1[i] = select(0u, slot, lod == 1u);
+	lod2[i] = select(0u, slot, lod == 2u);
 }

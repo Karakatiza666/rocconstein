@@ -19,8 +19,8 @@ import "args.wgsl" as args_source : Str
 ## Streams, none doubled: 0 bounds (16 bytes: center, radius; the app writes them, a radius
 ## below 0 marks an empty slot), 1 to 3 the LOD words of each slot, then flags, positions and
 ## the scratch of the compaction, then the args (15 words). Params window 0: the view (44
-## words). Events 0 to 2: the list of each LOD, whose words are `slot + 1`, so a vertex stage
-## reads `list[instance_index] - 1u`.
+## words). Events 0 to 2: the list of each LOD. The word of instance i is `1 + 3 * i`, the slot
+## of its record for `Streams.listed` of `draw`, which draws each LOD.
 Cull :: [].{
 
 	## The indices of one mesh in the index buffer, for one LOD.
@@ -37,6 +37,14 @@ Cull :: [].{
 	## `counts`; with `Bool.False` there is no readback and `gate` never holds. `latency`,
 	## `max_steps`, `stall_frames`, `tag`: as `Rg.Spec`.
 	Config : { capacity : U32, counts : Bool, latency : Rg.Latency, max_steps : U32, stall_frames : U32, tag : U32 }
+
+	## Where the words of a list start in a buffer of `lists`, in bytes.
+	list_at : U64
+	list_at = 256
+
+	## Where the 5 words of the draw of a LOD are in the buffer `args`, in bytes.
+	draw_at : U64 -> U64
+	draw_at = |lod| 20 * lod
 
 	## A distance past every instance.
 	far : F32
@@ -171,9 +179,9 @@ Cull :: [].{
 	}
 
 	## Load task: the buffers (owner `App`) and the store. The args buffer also gets
-	## `Indirect` usage. `args`: the buffer of the indirect draws (LOD k from byte `20 k`).
-	## `lists`: the buffer of the list of each LOD (`slot + 1` words from byte 256). Then make
-	## the pipelines with `Rg.compile!(compiler, store, Cull.graph(cfg))`.
+	## `Indirect` usage. `args`: the buffer of the indirect draws (`draw_at`). `lists`: the
+	## buffer of the list of each LOD (`list_at`). Then make the pipelines with
+	## `Rg.compile!(compiler, store, Cull.graph(cfg))`.
 	new! : g, Cull.Config, (b -> U64) => Try({ store : Rg.Store(b), args : b, lists : List(b) }, [Refused(Rg.Problem), Failed(e)])
 		where [g.Rg.GpuMaker(b, sf, e)]
 	new! = |maker, cfg, id| {
@@ -328,10 +336,11 @@ visible_twin = |d, windows| {
 			} else {
 				lod = lod_of(params, bounds, i)
 				{ l0, l1, l2 } = o
+				slot = 1 + 3 * id.x
 				{
-					l0: Words.set(l0, 4 * i, if (lod == 0) id.x + 1 else 0),
-					l1: Words.set(l1, 4 * i, if (lod == 1) id.x + 1 else 0),
-					l2: Words.set(l2, 4 * i, if (lod == 2) id.x + 1 else 0),
+					l0: Words.set(l0, 4 * i, if (lod == 0) slot else 0),
+					l1: Words.set(l1, 4 * i, if (lod == 1) slot else 0),
+					l2: Words.set(l2, 4 * i, if (lod == 2) slot else 0),
 				}
 			}
 		},
@@ -348,7 +357,7 @@ args_twin = |_, windows| {
 		count = Words.get(win(windows, 1 + $k), 0)
 		# Mesh k: words 32 + 4 k of the params.
 		mesh = 128 + 16 * $k
-		at = 20 * $k
+		at = Cull.draw_at($k)
 		$args = Words.set($args, at, Words.get(params, mesh))
 		$args = Words.set($args, at + 4, count)
 		$args = Words.set($args, at + 8, Words.get(params, mesh + 4))
@@ -430,7 +439,7 @@ run = |cfg, bounds, views| {
 		while $k < 3 {
 			bytes = cpu2.bytes_at(handles.get(args_at + 2 + $k) ?? 0)
 			count = Words.get(bytes, 0).to_u64()
-			$lists = $lists.append(Words.words_of(bytes.sublist({ start: 256, len: 4 * count })).map(|w| w - 1))
+			$lists = $lists.append(Words.words_of(bytes.sublist({ start: Cull.list_at, len: 4 * count })).map(|w| if (w % 3 == 1) w // 3 else 0xFFFF_FFFF))
 			$k = $k + 1
 		}
 		args = Words.words_of(cpu2.bytes_at(handles.get(args_at) ?? 0).sublist({ start: 0, len: 60 }))

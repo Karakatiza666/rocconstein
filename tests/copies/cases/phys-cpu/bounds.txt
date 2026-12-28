@@ -6,3 +6,5 @@
 # `stream`: one list of 289 heights for each of the 4 loads of a turn.
 land 0 0 0
 stream 4 5000 1200
+joints 0 0 0
+walk 0 0 0

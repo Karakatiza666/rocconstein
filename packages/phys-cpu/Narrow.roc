@@ -20,7 +20,9 @@ import Mesh
 Narrow :: [].{
 
 	## A solver point: bodies `a`, `b` (slots, or solver indices in a part of the solve), the
-	## arms, the normal and tangents, the masses, the bias velocity and the impulses.
+	## arms, the normal and tangents, the masses, the bias velocity and the impulses. `kind`:
+	## `touching`, or a point of a joint (`Joints`). `most`: the largest impulse of a `driven`
+	## point. `soft`: how much a spring gives way, against the mass of the point (0: not at all).
 	Contact : {
 		a : U32,
 		b : U32,
@@ -37,7 +39,38 @@ Narrow :: [].{
 		jt1 : F32,
 		jt2 : F32,
 		id : U32,
+		kind : U32,
+		most : F32,
+		soft : F32,
 	}
+
+	## The kinds of a point, by what the solver does with n and with the tangents.
+	##
+	## | Kind | Works on | n | t1, t2 |
+	## | --- | --- | --- | --- |
+	## | `touching` | the points | pushes only | friction |
+	## | `pinned` | the points | both ways | both ways |
+	## | `roped` | the points | pushes only | nothing |
+	## | `lined` | the turn | both ways | t1 both ways |
+	## | `turned` | the turn | pushes only | nothing |
+	## | `driven` | the turn | both ways, up to `most` | nothing |
+	touching : U32
+	touching = 0
+
+	pinned : U32
+	pinned = 1
+
+	roped : U32
+	roped = 2
+
+	lined : U32
+	lined = 3
+
+	turned : U32
+	turned = 4
+
+	driven : U32
+	driven = 5
 
 	## Two bodies in contact, a below b, for events. `first`, `count`: their solver contacts.
 	## `impulse`: the sum of their normal impulses. `at`, `normal`: the strongest of them.
@@ -54,7 +87,7 @@ Narrow :: [].{
 	tag = 1
 
 	no_contact : Narrow.Contact
-	no_contact = { a: 0, b: 0, ra: zero, rb: zero, n: ey, t1: ex, t2: ez, mn: 0.0, mt1: 0.0, mt2: 0.0, vmin: 0.0, jn: 0.0, jt1: 0.0, jt2: 0.0, id: 0 }
+	no_contact = { a: 0, b: 0, ra: zero, rb: zero, n: ey, t1: ex, t2: ez, mn: 0.0, mt1: 0.0, mt2: 0.0, vmin: 0.0, jn: 0.0, jt1: 0.0, jt2: 0.0, id: 0, kind: 0, most: 0.0, soft: 0.0 }
 
 	## At most 4 points of a pair (positions in `got`; `none_found` for no point): all of them
 	## when there are 4 or fewer; else the deepest, the one furthest from it, the one that makes
@@ -319,6 +352,9 @@ Narrow :: [].{
 					jt1: 0.0,
 					jt2: 0.0,
 					id: Wire.word_at(answer, $at + 64),
+					kind: Narrow.touching,
+					most: 0.0,
+					soft: 0.0,
 				})
 				$at = $at + point_bytes
 				$i = $i + 1
@@ -549,6 +585,9 @@ meet = |m, seen, sa, sb, meshes, dt| {
 					jt1: 0.0,
 					jt2: 0.0,
 					id: c.id,
+					kind: Narrow.touching,
+					most: 0.0,
+					soft: 0.0,
 				})
 			}
 		}

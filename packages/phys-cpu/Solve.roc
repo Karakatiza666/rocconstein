@@ -6,7 +6,7 @@
 ##
 ## | Part | Words |
 ## | --- | --- |
-## | in | `tag` (2), lock, body count, point count; a body: slot, v (3), w (3), inv_m, ii (6); a point: index, local a, local b, ra, rb, n, t1, t2 (3 each), vmin, jn, jt1, jt2 |
+## | in | `tag` (2), lock, body count, point count; a body: slot, v (3), w (3), inv_m, ii (6); a point: index, local a, local b, ra, rb, n, t1, t2 (3 each), vmin, jn, jt1, jt2, kind, most, soft |
 ## | out | body count, point count; a body: slot, v (3), w (3); a point: index, mn, mt1, mt2, jn, jt1, jt2 |
 import math.Quat
 import math.Vec3
@@ -30,6 +30,10 @@ Solve :: [].{
 	## Solver passes and friction.
 	passes : U64
 	passes = 6
+
+	## More turns over the points of joints, after each pass.
+	joint_turns : U64
+	joint_turns = 2
 
 	friction : F32
 	friction = 0.5
@@ -162,6 +166,9 @@ Solve :: [].{
 				jt1: Wire.f32_at(part, at + 80),
 				jt2: Wire.f32_at(part, at + 84),
 				id: Wire.word_at(part, at),
+				kind: Wire.word_at(part, at + 88),
+				most: Wire.f32_at(part, at + 92),
+				soft: Wire.f32_at(part, at + 96),
 			})
 			$order = $order.append($i.to_u32_wrap())
 			$i = $i + 1
@@ -237,7 +244,7 @@ body_bytes : U64
 body_bytes = 56
 
 point_bytes : U64
-point_bytes = 88
+point_bytes = 100
 
 ## The local index of a slot in a part; a new slot goes at the end.
 add_body : List(U32), List(U32), U32 -> (List(U32), List(U32))
@@ -264,6 +271,7 @@ encode = |buf, solv, contacts, local, slots, points, lock| {
 		$b = Wire.put(Wire.put(Wire.put($b, k), local.get(c.a.to_u64()) ?? 0), local.get(c.b.to_u64()) ?? 0)
 		$b = put_vec(put_vec(put_vec(put_vec(put_vec($b, c.ra), c.rb), c.n), c.t1), c.t2)
 		$b = Wire.put_f32(Wire.put_f32(Wire.put_f32(Wire.put_f32($b, c.vmin), c.jn), c.jt1), c.jt2)
+		$b = Wire.put_f32(Wire.put_f32(Wire.put($b, c.kind), c.most), c.soft)
 	}
 	$b
 }
@@ -332,18 +340,83 @@ apply = |sa, sb, ra, rb, p, lock| {
 	(a, b)
 }
 
+## Impulse p on b and -p on a, at the arms or, for a point that works on the turn, as a twist.
+push : U32, Solve.Solv, Solve.Solv, V, V, V, Bool -> (Solve.Solv, Solve.Solv)
+push = |kind, sa, sb, ra, rb, p, lock| {
+	if kind < Narrow.lined {
+		return apply(sa, sb, ra, rb, p, lock)
+	}
+	(
+		{ ..sa, w: lock_w(Vec3.sub(sa.w, times(sa.ii, p)), lock) },
+		{ ..sb, w: lock_w(Vec3.add(sb.w, times(sb.ii, p)), lock) },
+	)
+}
+
+## The masses of a point of a joint. A tangent that the kind does not use has mass 0.
+joint_masses : Narrow.Contact, Solve.Solv, Solve.Solv -> Narrow.Contact
+joint_masses = |c, sa, sb| {
+	mass = |dir|
+		if c.kind < Narrow.lined {
+			mass_along(sa, sb, c.ra, c.rb, dir)
+		} else {
+			k = Vec3.dot(dir, times(sa.ii, dir)) + Vec3.dot(dir, times(sb.ii, dir))
+			if (k > 0.0) 1.0 / k else 0.0
+		}
+	{
+		..c,
+		mn: mass(c.n) / (1.0 + c.soft),
+		mt1: if (c.kind == Narrow.pinned or c.kind == Narrow.lined) mass(c.t1) else 0.0,
+		mt2: if (c.kind == Narrow.pinned) mass(c.t2) else 0.0,
+	}
+}
+
+## One pass over a point of a joint: the tangents first, then n.
+joint_point : Narrow.Contact, Solve.Solv, Solve.Solv, Bool -> (Solve.Solv, Solve.Solv, Narrow.Contact)
+joint_point = |c, sa0, sb0, lock| {
+	speed = |sa, sb, dir| Vec3.dot(if (c.kind < Narrow.lined) relative(sa, sb, c.ra, c.rb) else Vec3.sub(sb.w, sa.w), dir)
+	(sa1, sb1, jt1) =
+		if c.mt1 == 0.0 {
+			(sa0, sb0, c.jt1)
+		} else {
+			more = -c.mt1 * speed(sa0, sb0, c.t1)
+			(a, b) = push(c.kind, sa0, sb0, c.ra, c.rb, Vec3.scale(c.t1, more), lock)
+			(a, b, c.jt1 + more)
+		}
+	(sa2, sb2, jt2) =
+		if c.mt2 == 0.0 {
+			(sa1, sb1, c.jt2)
+		} else {
+			more = -c.mt2 * speed(sa1, sb1, c.t2)
+			(a, b) = push(c.kind, sa1, sb1, c.ra, c.rb, Vec3.scale(c.t2, more), lock)
+			(a, b, c.jt2 + more)
+		}
+	want = c.jn + c.mn * (c.vmin - speed(sa2, sb2, c.n)) - c.jn * c.soft / (1.0 + c.soft)
+	jn =
+		if c.kind == Narrow.pinned or c.kind == Narrow.lined {
+			want
+		} else if c.kind == Narrow.driven {
+			want.max(-c.most).min(c.most)
+		} else {
+			want.max(0.0)
+		}
+	(sa3, sb3) = push(c.kind, sa2, sb2, c.ra, c.rb, Vec3.scale(c.n, jn - c.jn), lock)
+	(sa3, sb3, { ..c, jn, jt1, jt2 })
+}
+
 ## Sequential impulses: the masses of each contact, the warm start, then `passes` passes over
 ## the contacts in `order` (island by island). Two islands share no body with mass, so the
 ## order of the islands does not change the bits of an island.
 solve_all : List(Solve.Solv), List(Narrow.Contact), List(U32), Bool -> (List(Solve.Solv), List(Narrow.Contact))
 solve_all = |solv, contacts, order, lock| {
 	var $contacts = contacts
+	var $joined = False
 	var $k = 0.U64
 	while $k < $contacts.len() {
 		c = $contacts.get($k) ?? Narrow.no_contact
+		$joined = $joined or c.kind != Narrow.touching
 		sa = solv.get(c.a.to_u64()) ?? Solve.no_solv
 		sb = solv.get(c.b.to_u64()) ?? Solve.no_solv
-		$contacts = $contacts.set($k, { ..c, mn: mass_along(sa, sb, c.ra, c.rb, c.n), mt1: mass_along(sa, sb, c.ra, c.rb, c.t1), mt2: mass_along(sa, sb, c.ra, c.rb, c.t2) }) ?? []
+		$contacts = $contacts.set($k, if (c.kind == Narrow.touching) { ..c, mn: mass_along(sa, sb, c.ra, c.rb, c.n), mt1: mass_along(sa, sb, c.ra, c.rb, c.t1), mt2: mass_along(sa, sb, c.ra, c.rb, c.t2) } else joint_masses(c, sa, sb)) ?? []
 		$k = $k + 1
 	}
 	# The warm start: the impulses of the step before (`warm`), once, in point order.
@@ -354,7 +427,7 @@ solve_all = |solv, contacts, order, lock| {
 			ia = c.a.to_u64()
 			ib = c.b.to_u64()
 			p = Vec3.add(Vec3.scale(c.n, c.jn), Vec3.add(Vec3.scale(c.t1, c.jt1), Vec3.scale(c.t2, c.jt2)))
-			(sa1, sb1) = apply($solv.get(ia) ?? Solve.no_solv, $solv.get(ib) ?? Solve.no_solv, c.ra, c.rb, p, lock)
+			(sa1, sb1) = push(c.kind, $solv.get(ia) ?? Solve.no_solv, $solv.get(ib) ?? Solve.no_solv, c.ra, c.rb, p, lock)
 			$solv = $solv.set(ia, sa1) ?? []
 			$solv = $solv.set(ib, sb1) ?? []
 		}
@@ -368,19 +441,48 @@ solve_all = |solv, contacts, order, lock| {
 			ib = c.b.to_u64()
 			sa0 = $solv.get(ia) ?? Solve.no_solv
 			sb0 = $solv.get(ib) ?? Solve.no_solv
-			vn = Vec3.dot(relative(sa0, sb0, c.ra, c.rb), c.n)
-			jn = (c.jn + c.mn * (c.vmin - vn)).max(0.0)
-			(sa1, sb1) = apply(sa0, sb0, c.ra, c.rb, Vec3.scale(c.n, jn - c.jn), lock)
-			limit = Solve.friction * jn
-			v1 = relative(sa1, sb1, c.ra, c.rb)
-			jt1 = (c.jt1 - c.mt1 * Vec3.dot(v1, c.t1)).max(-limit).min(limit)
-			(sa2, sb2) = apply(sa1, sb1, c.ra, c.rb, Vec3.scale(c.t1, jt1 - c.jt1), lock)
-			v2 = relative(sa2, sb2, c.ra, c.rb)
-			jt2 = (c.jt2 - c.mt2 * Vec3.dot(v2, c.t2)).max(-limit).min(limit)
-			(sa3, sb3) = apply(sa2, sb2, c.ra, c.rb, Vec3.scale(c.t2, jt2 - c.jt2), lock)
-			$solv = $solv.set(ia, sa3) ?? []
-			$solv = $solv.set(ib, sb3) ?? []
-			$contacts = $contacts.set(k, { ..c, jn, jt1, jt2 }) ?? []
+			if c.kind == Narrow.touching {
+				vn = Vec3.dot(relative(sa0, sb0, c.ra, c.rb), c.n)
+				jn = (c.jn + c.mn * (c.vmin - vn)).max(0.0)
+				(sa1, sb1) = apply(sa0, sb0, c.ra, c.rb, Vec3.scale(c.n, jn - c.jn), lock)
+				limit = Solve.friction * jn
+				v1 = relative(sa1, sb1, c.ra, c.rb)
+				jt1 = (c.jt1 - c.mt1 * Vec3.dot(v1, c.t1)).max(-limit).min(limit)
+				(sa2, sb2) = apply(sa1, sb1, c.ra, c.rb, Vec3.scale(c.t1, jt1 - c.jt1), lock)
+				v2 = relative(sa2, sb2, c.ra, c.rb)
+				jt2 = (c.jt2 - c.mt2 * Vec3.dot(v2, c.t2)).max(-limit).min(limit)
+				(sa3, sb3) = apply(sa2, sb2, c.ra, c.rb, Vec3.scale(c.t2, jt2 - c.jt2), lock)
+				$solv = $solv.set(ia, sa3) ?? []
+				$solv = $solv.set(ib, sb3) ?? []
+				$contacts = $contacts.set(k, { ..c, jn, jt1, jt2 }) ?? []
+			} else {
+				(sa1, sb1, c1) = joint_point(c, sa0, sb0, lock)
+				$solv = $solv.set(ia, sa1) ?? []
+				$solv = $solv.set(ib, sb1) ?? []
+				$contacts = $contacts.set(k, c1) ?? []
+			}
+		}
+		# An error of a chain moves one joint further with each point, so the joints get more
+		# turns than the contacts: back and forth along the order.
+		if $joined {
+			var $turn = 0.U64
+			while $turn < Solve.joint_turns {
+				var $j = 0.U64
+				while $j < order.len() {
+					k = (order.get(if ($turn % 2 == 0) order.len() - 1 - $j else $j) ?? 0).to_u64()
+					c = $contacts.get(k) ?? Narrow.no_contact
+					if c.kind != Narrow.touching {
+						ia = c.a.to_u64()
+						ib = c.b.to_u64()
+						(sa1, sb1, c1) = joint_point(c, $solv.get(ia) ?? Solve.no_solv, $solv.get(ib) ?? Solve.no_solv, lock)
+						$solv = $solv.set(ia, sa1) ?? []
+						$solv = $solv.set(ib, sb1) ?? []
+						$contacts = $contacts.set(k, c1) ?? []
+					}
+					$j = $j + 1
+				}
+				$turn = $turn + 1
+			}
 		}
 		$pass = $pass + 1
 	}

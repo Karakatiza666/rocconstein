@@ -18,11 +18,13 @@ import phys.Wire
 # | --- | --- | --- |
 # | 0 | land | balls rest on a loaded height grid |
 # | 1 | stream | as `land`, and each step loads a grid with its body and unloads the one before |
+# | 2 | joints | as `land`, and each ball is on a rope with the ball before it |
+# | 3 | walk | as `land`, and every eighth body is a character that walks |
 
-Model : { sim : Sim(Inline), patch : [NoPatch, Patch({ geometry : Phys.Geometry, body : Phys.Body })] }
+Model : { sim : Sim(Inline), chars : List(Phys.Body), patch : [NoPatch, Patch({ geometry : Phys.Geometry, body : Phys.Body })] }
 
 main : App(Model)
-main = App.{ cases: 2, init, turn }
+main = App.{ cases: 4, init, turn }
 
 frames : U64
 frames = 4
@@ -61,19 +63,28 @@ init : U64, U64 -> Model
 init = |case, n| {
 	count = n * 2 // 5
 	s = side_of(count)
-	config = { ..Phys.config(count.to_u32_wrap() + 8), geometry_cap: 4, history: 2 }
+	config = { ..Phys.config(count.to_u32_wrap() + 8), geometry_cap: 4, joints_cap: if (case == 2) count.to_u32_wrap() else 0, history: 2 }
 	sim0 = Sim.start(config, Inline.new([])) ?? crash "refused"
 	(sim1, land) = sim0.load(grid(s + 2))
 	(sim2, _) = sim1.add(ground(land ?? crash "geometry"))
 	var $sim = sim2
 	var $i = 0.U64
+	var $chars = []
+	var $before = Err(None)
 	while $i < count {
-		(next, _) = $sim.add(ball($i, s))
-		$sim = next
+		walker = case == 3 and $i % 8 == 0
+		(next, got) = $sim.add(if (walker) { ..ball($i, s), kind: Character } else ball($i, s))
+		body = got ?? crash "full"
+		$chars = if (walker) $chars.append(body) else $chars
+		$sim =
+			match $before {
+				Ok(b) if case == 2 => next.join({ a: body, b: To(b), on_a: Phys.identity, on_b: Phys.identity, kind: Rope({ min: 0, max: 1.6, spring: Hard }), collide: False, break_at: Never }).0
+				_ => next
+			}
+		$before = Ok(body)
 		$i = $i + 1
 	}
-	_ = case
-	{ sim: $sim, patch: NoPatch }
+	{ sim: $sim, chars: $chars, patch: NoPatch }
 }
 
 turn : Model, U64 -> Model
@@ -84,11 +95,12 @@ steps = |m, case, left| {
 	if left == 0 {
 		return m
 	}
-	{ sim, patch } = m
+	{ sim, chars, patch } = m
 	(s1, _) = sim.turn(Vsync).take({}).gate()
 	(s2, patch2) = if (case == 1) stream(s1, patch) else (s1, patch)
-	(s3, _) = s2.seal({})
-	steps({ sim: s3.take({}), patch: patch2 }, case, left - 1)
+	walked = chars.fold(s2, |w, b| w.drive(b, Move({ dx: 0.5, dy: 0, dz: 0, jump: False })))
+	(s3, _) = walked.seal({})
+	steps({ sim: s3.take({}), chars, patch: patch2 }, case, left - 1)
 }
 
 stream : Sim(Inline), [NoPatch, Patch({ geometry : Phys.Geometry, body : Phys.Body })] -> (Sim(Inline), [NoPatch, Patch({ geometry : Phys.Geometry, body : Phys.Body })])

@@ -1,3 +1,4 @@
+import math.Vec3
 import phys.Phys
 import Compare
 import Rig
@@ -41,7 +42,7 @@ expect same_in_worker(Walker)
 expect same_in_worker(Bullet)
 expect same_in_worker(Ground)
 expect same_in_worker(Rewind)
-expect Scenes.walks.all(|s| same_in_worker(s))
+expect Scenes.walks.concat([Land, Links]).all(|s| same_in_worker(s))
 expect Scenes.gaps.all(|s| same_in_worker(s))
 
 # The Worker with each step in parts (the fork path of a host with a pool,
@@ -54,7 +55,7 @@ same_in_parts = |scene| {
 }
 
 expect [Fall, Drives, Rest, Shove, Touch, Asks, Slots, Pile, Coast, Steer, Weight, Teleport, Solid, Walker, Bullet, Ground, Rewind].all(|s| same_in_parts(s))
-expect Scenes.walks.all(|s| same_in_parts(s))
+expect Scenes.walks.concat([Land, Links]).all(|s| same_in_parts(s))
 expect Scenes.gaps.all(|s| same_in_parts(s))
 
 # The GPU world on the same scenes, with no hold, no fault and no lost step.
@@ -331,6 +332,22 @@ expect {
 	r = inline(Notch)
 	before = Compare.pose(r.log, 115, 1).map_ok(|p| p.y) ?? 99.0
 	stood(r, 60) >= 60 and last(r, 1).y > before + 0.5
+}
+
+expect {
+	r = inline(Land)
+	at_70 = |slot| Compare.pose(r.log, 70, slot) ?? { ..Phys.identity, y: -99.0 }
+	over = r.log.map_with_index(|_, i| Compare.pose(r.log, i, 1).map_ok(|p| p.y) ?? 0.0).fold(0.0.F32, |m, y| m.max(y))
+	near(over, 1.3, 0.05) and at_70(2).y > 0.35 and near(at_70(3).y, 0.3, 0.02) and [1, 2, 3].all(|slot| last(r, slot).y < at_70(slot).y - 0.3)
+}
+
+# The rope of slot 5 breaks when it is tight, once. The other joints hold.
+expect {
+	r = inline(Links)
+	broke = r.log.fold([], |list, s| list.concat(s.events.keep_if(|e| e == Broke(Phys.Joint.make(4, 0)))))
+	apart = |a, b| Vec3.length(Vec3.sub({ x: a.x, y: a.y, z: a.z }, { x: b.x, y: b.y, z: b.z }))
+	hook = { ..Phys.identity, y: 5.0 }
+	broke.len() == 1 and near(apart(last(r, 1), hook), 1.0, 0.03) and near(apart(last(r, 1), last(r, 2)), 1.0, 0.03) and near(last(r, 3).y, 5.0, 0.02) and near(last(r, 4).y, 3.5, 0.02) and last(r, 5).y < 0.0
 }
 
 expect {

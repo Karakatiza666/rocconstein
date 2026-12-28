@@ -3,6 +3,7 @@ import math.Quat
 import phys.Phys
 import phys.Sim
 import phys.Snapshot
+import phys.Wire
 
 ## The scripted games of the suite. A script reads only the step number (and, for `Rewind`, the
 ## snapshot of an earlier step), so every backend and every latency gets the same batches.
@@ -11,7 +12,7 @@ Scenes :: [].{
 	## The 2D scenes of `flat` run on every backend; those of `solid` only on the CPU world
 	## (`Inline`, `Port`). `deep` are the 3D scenes with contacts that the GPU world runs too.
 	## `gaps` shows where the GPU world differs from the CPU world today.
-	Scene : [Fall, Drives, Rest, Shove, Touch, Asks, Slots, Pile, Coast, Steer, Solid, Walker, Bullet, Ground, Rewind, Weight, Teleport, Crowd, Heap3, Stack3, Slope3, Move3, Crate3, Queries3, Carry3, Descent, TooSteep, Stairs, ThinFloor, Roof, Notch]
+	Scene : [Fall, Drives, Rest, Shove, Touch, Asks, Slots, Pile, Coast, Steer, Solid, Walker, Bullet, Ground, Rewind, Weight, Teleport, Crowd, Heap3, Stack3, Slope3, Move3, Crate3, Queries3, Carry3, Descent, TooSteep, Stairs, ThinFloor, Roof, Notch, Land, Links]
 
 	## The 2D scenes of circles and boxes.
 	flat : List(Scenes.Scene)
@@ -19,7 +20,7 @@ Scenes :: [].{
 
 	## The scenes that need the CPU world: 3D, characters, bullets, meshes, snapshots.
 	solid : List(Scenes.Scene)
-	solid = [Solid, Walker, Bullet, Ground, Rewind].concat(Scenes.walks)
+	solid = [Solid, Walker, Bullet, Ground, Rewind, Land, Links].concat(Scenes.walks)
 
 	## The walking rules of a character (`Phys.Walk`).
 	walks : List(Scenes.Scene)
@@ -67,6 +68,8 @@ Scenes :: [].{
 			ThinFloor => "thin-floor"
 			Roof => "roof"
 			Notch => "notch"
+			Land => "land"
+			Links => "links"
 		}
 
 	## What the scene checks.
@@ -104,6 +107,8 @@ Scenes :: [].{
 			ThinFloor => "a character that falls at 200 m/s lands on a thin floor"
 			Roof => "a roof ends a jump"
 			Notch => "a character in a notch between two steep slopes stands and can jump out"
+			Land => "bodies rest on a loaded height grid, and fall when it is unloaded"
+			Links => "a ball joint, a hinge with a motor and a rope hold; a weak rope breaks"
 		}
 
 	steps : Scenes.Scene -> U64
@@ -133,6 +138,7 @@ Scenes :: [].{
 			TooSteep | Roof => 40
 			ThinFloor => 20
 			Notch => 130
+			Land | Links => 90
 		}
 
 	## The config of the scene at `Fixed(1)`.
@@ -147,6 +153,8 @@ Scenes :: [].{
 			Walker | Bullet | Ground | Descent | TooSteep | Stairs | ThinFloor | Roof | Notch => base
 			Heap3 | Stack3 | Slope3 | Move3 | Crate3 | Queries3 | Carry3 => { ..base, gravity: { x: 0.0, y: -10.0, z: 0.0 } }
 			Rewind => { ..base, hash_every: 1, history: 16, keep: 4 }
+			Land => { ..base, geometry_cap: 2 }
+			Links => { ..base, joints_cap: 8 }
 		}
 	}
 
@@ -198,6 +206,8 @@ Scenes :: [].{
 			ThinFloor => walks_on(s, [solid_box(3.0, 0.01, 3.0, at(0.0, 0.0, 0.0)), { ..hiker(0.0, 30.0), velocity: { ..still, vy: -200.0 } }], { dx: 0.0, dy: 0.0, jump_at: 0 })
 			Roof => walks_on(s, [solid_box(9.0, 1.0, 9.0, at(0.0, -1.0, 0.0)), hiker(0.0, 0.81), solid_box(9.0, 0.1, 9.0, at(0.0, 2.4, 0.0))], { dx: 0.0, dy: 8.0, jump_at: 5 })
 			Notch => walks_on(s, [ramp(60.0), hiker(-0.4, 3.0), ramp(-60.0)], { dx: 0.0, dy: 5.0, jump_at: 120 })
+			Land => land(s)
+			Links => links(s)
 		}
 }
 
@@ -459,6 +469,55 @@ stairs = |s|
 		walk = Move({ dx: 3.0, dy: 0.0, dz: 0.0, jump: Bool.False })
 		s.drive(nth(1), walk).drive(nth(2), walk)
 	}
+
+# A grid of 5 by 5 samples, 2 m apart, 0.5 m high at the middle. A capsule walks over it.
+land : Sim(b) -> Sim(b)
+land = |s| {
+	step = s.now()
+	if step == 1 {
+		heights = List.repeat(0, 25).map_with_index(|_, i| if (i == 12) 0.5.F32 else 0.0).fold([], |b, h| Wire.put_f32(b, h))
+		match s.load(Heights({ side: 5, step: 2.0, data: heights })) {
+			(s1, Ok(g)) => spawn(s1, [{ ..body(Static, Loaded(g), 0.0, 0.0, Bool.False), at: at(-4.0, 0.0, -4.0) }, hiker(-3.0, 0.81), { ..circle(0.0, 1.5, 0.4), at: at(1.0, 1.5, 2.5) }, { ..square(0.0, 1.5, 0.3), at: at(-3.0, 1.0, 3.0) }])
+			(s1, Err(_)) => s1
+		}
+	} else if step == 70 {
+		s.unload(Phys.Geometry.make(0, 0))
+	} else {
+		s.drive(nth(1), Move({ dx: 3.0, dy: 0.0, dz: 0.0, jump: Bool.False }))
+	}
+}
+
+# Slot 0: a hook. 1 and 2: a double pendulum. 3: an arm on a hinge with a motor, which turns the
+# other way from step 45 on. 4: a weight on a rope. 5: a weight on a rope that is too weak.
+links : Sim(b) -> Sim(b)
+links = |s| {
+	step = s.now()
+	if step == 1 {
+		s1 = spawn(
+			s,
+			[
+				solid_box(0.1, 0.1, 0.1, at(0.0, 5.0, 0.0)),
+				circle(1.0, 5.0, 0.2),
+				circle(2.0, 5.0, 0.2),
+				{ ..circle(0.0, 0.0, 0.2), shape: Box({ hx: 0.5, hy: 0.1, hz: 0.1 }), at: at(0.5, 5.0, 3.0) },
+				circle(4.0, 4.0, 0.2),
+				circle(6.0, 4.0, 0.2),
+			],
+		)
+		free = Ball({ swing: 3.2, twist: 3.2 })
+		[
+			{ a: nth(1), b: To(nth(0)), on_a: at(-1.0, 0.0, 0.0), on_b: at(0.0, 0.0, 0.0), kind: free, collide: Bool.False, break_at: Never },
+			{ a: nth(2), b: To(nth(1)), on_a: at(-1.0, 0.0, 0.0), on_b: at(0.0, 0.0, 0.0), kind: free, collide: Bool.False, break_at: Never },
+			{ a: nth(3), b: World, on_a: at(-0.5, 0.0, 0.0), on_b: at(0.0, 5.0, 3.0), kind: Hinge({ lo: -4.0, hi: 4.0, motor: Speed({ target: 1.0, max: 100.0 }) }), collide: Bool.True, break_at: Never },
+			{ a: nth(4), b: World, on_a: at(0.0, 0.0, 0.0), on_b: at(4.0, 5.0, 0.0), kind: Rope({ min: 0.0, max: 1.5, spring: Hard }), collide: Bool.True, break_at: Never },
+			{ a: nth(5), b: World, on_a: at(0.0, 0.0, 0.0), on_b: at(6.0, 5.0, 0.0), kind: Rope({ min: 0.0, max: 1.5, spring: Hard }), collide: Bool.True, break_at: Impulse(0.01) },
+		].fold(s1, |x, spec| x.join(spec).0)
+	} else if step == 45 {
+		s.steer(Phys.Joint.make(2, 0), Speed({ target: -1.0, max: 100.0 }))
+	} else {
+		s
+	}
+}
 
 bullet : Sim(b) -> Sim(b)
 bullet = |s| {

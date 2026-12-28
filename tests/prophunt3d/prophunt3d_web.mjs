@@ -10,8 +10,8 @@
 // nogpu run, which asks for no lock.
 // Checks of every run: steps ran, no result is lost, the hunter shot and looked, a turn posts
 // at most once for each step and world, the command list keeps its place, no page error, the
-// effects world steps with mirrors, and at most 5 allocations a turn (the model box and the
-// reports list of the check host, and 3 of `Kit`), also in a turn of more steps. A turn of the server run that
+// effects world steps with mirrors, and at most 2 allocations a turn (the model box and the
+// reports list of the check host), also in a turn of more steps. A turn of the server run that
 // brings a snapshot allocates once more. With WebGPU: the effects world runs on the GPU and the
 // curtains are drawn. lockstep: the state hashes of the two peers are equal in every step.
 // server: snapshots come, the client corrects, the server gets the shots. nogpu: no draw, the
@@ -263,8 +263,7 @@ await sleep(600);
 const after = await hud();
 const n = c.list.length;
 const drawing = c.list.filter((t) => t.draws > 0);
-// A turn of `Kit` allocates 3 times more than the model box and the reports list of the check host.
-const MOST = 5;
+const MOST = 2;
 const few = c.list.filter((t) => t.allocs >= 0 && t.allocs <= MOST).length;
 // The world posts once a step: a turn with more posts ran more than one step.
 const worlds = MODE === 'local' ? 1 : 2;
@@ -294,7 +293,7 @@ check(errors.length === 0, `no page error (${errors.slice(0, 3).join('; ')})`);
 check(delta('fxsteps') > 0 && after.mirrors > 0, `the effects world steps, with mirrors (${delta('fxsteps')} steps, ${after.mirrors} mirrors, ${delta('bursts')} bursts, ${delta('sparks')} sparks)`);
 if (RUN === 'nogpu') check(after.fxgpu === 0 && after.curtains === 0, `with no WebGPU the effects world runs on the CPU and there are no curtains (fxgpu ${after.fxgpu})`);
 else check(after.fxgpu === 1 && after.curtains === 1 && c.list.some((t) => t.dispatches > 0), `the effects world and the curtains run on the GPU (fxgpu ${after.fxgpu}, curtains ${after.curtains})`);
-const base = 'the model box and the reports list of the check host, and 3 of Kit';
+const base = 'the model box and the reports list of the check host';
 if (MODE === 'server') {
   // A snapshot turn allocates the snapshot bytes once.
   const over = c.list.filter((t) => t.allocs > MOST);

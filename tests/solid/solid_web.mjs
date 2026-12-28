@@ -6,7 +6,7 @@
 // corner); a yellow sphere of the stream, the cyan flag (seen from its back, lit), the red line
 // and the red sprite over the 3D pass; seven indexed draws in each drawing turn (one for each
 // built-in model, one for the stream, one for the flag) and two other draws (the line and the
-// sprite); at most 4 allocations a turn (the model box and the reports list of the check host, and
+// sprite); at most 2 allocations a turn (the model box and the reports list of the check host)
 // 2 of `Kit`) and the command list
 // keeps its place; after a resize of the canvas, the same depth test on the new target with its new
 // depth texture; no page error. Exit 1 on a failed check.
@@ -121,8 +121,7 @@ const drawing = c.list.filter((t) => t.draws > 0);
 console.log(`${n} turns: ${drawing.length} with draws; draws per turn ${JSON.stringify(counts(c.list.map((t) => t.draws)))}`);
 console.log(`allocations per turn ${JSON.stringify(counts(c.list.map((t) => t.allocs)).slice(0, 8))}; counters ${JSON.stringify(stats)}, list places ${c.places.length}`);
 check(drawing.length > 0 && drawing.every((t) => t.draws === 7 && t.plain === 2), `seven indexed draws and two other draws in each drawing turn (${JSON.stringify(counts(drawing.map((t) => `${t.draws}+${t.plain}`)))})`);
-// The allowance of 4 allocations (before: 2) waits for the user, as for the other games on `Kit`.
-check(c.list.every((t) => t.allocs >= 0 && t.allocs <= 4), `at most 4 allocations a turn: the model box and the reports list of the check host, and 2 of Kit (${JSON.stringify(counts(c.list.map((t) => t.allocs)).slice(0, 4))})`);
+check(c.list.every((t) => t.allocs >= 0 && t.allocs <= 2), `at most 2 allocations a turn: the model box and the reports list of the check host (${JSON.stringify(counts(c.list.map((t) => t.allocs)).slice(0, 4))})`);
 check(stats.moved === 0 && stats.shared === 0 && c.places.length === 1, `the command list keeps its pointer and capacity (moved ${stats.moved}, shared ${stats.shared}, places ${c.places.length})`);
 
 // The pixels: (0.5, 0.5) on the near green cube, (0.5, 0.6) and (0.575, 0.5) on the far magenta

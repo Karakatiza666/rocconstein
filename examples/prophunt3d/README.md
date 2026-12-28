@@ -90,7 +90,7 @@ lock) and `nogpu` (no WebGPU; the look by a drag with the secondary button).
 | Server | snapshots come, the client corrects, the server gets the shots |
 | Effects world | it steps with mirrors, on the GPU (on the CPU in `nogpu`) |
 | Draws (WebGPU) | at most 10 indexed draws in first person, 11 in third person; `stage` draws no mesh that is out of view |
-| Allocations | most turns allocate 5 or 6 times in `local`, some up to 13. The browser check asks for at most 5, so it fails |
+| Allocations | the check asks for at most 2 in each turn (the model box and the reports list of the check host). Most turns allocate 5 or 6 times in `local`, some up to 13, so it fails |
 | Warm-up | 240 steps, and with WebGPU until the effects world runs on the GPU and the curtains are loaded (its load task can end later; its first turn fills it, about 75 allocations once) |
 | Command list | it stays in its place (the example gives it 64 KB at the start of the worlds) |
 | Page errors | none |

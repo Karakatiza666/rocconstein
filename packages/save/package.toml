@@ -1,0 +1,4 @@
+description = "Save files of a game: named sections of MessagePack, with a reader that refuses a damaged file"
+tags = ["game", "save", "serialization", "msgpack"]
+license = "UPL-1.0"
+docs = "https://github.com/Karakatiza666/rocconstein/tree/main/packages/save"

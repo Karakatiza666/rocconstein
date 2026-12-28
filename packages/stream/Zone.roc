@@ -45,6 +45,10 @@ Zone :: {
 	## Engine.
 	Fresh : { key : U64, far : F32 }
 
+	## What a save keeps of a zone: its cells and their steps. The lengths and times of the config
+	## are not in it, so a game can change them and load an older save.
+	Saved : { tick : U64, last_due : U64, last_count : U64, cells : List(Zone.Slot) }
+
 	new : Zone.Config -> Zone
 	new = |{ edge, radius, keep, delay, per_step, window }| {
 		if !(edge > 0) or per_step == 0 {
@@ -54,6 +58,33 @@ Zone :: {
 		side = 2 * ((radius + keep) / edge).floor_to_u32_try().map_ok(|n| n.to_u64()).ok_or(0) + 4
 		room = 4 * side * side
 		{ edge, radius, keep, delay, per_step, window, tick: 0, cells: List.with_capacity(room), fresh: List.with_capacity(side * side), last_due: 0, last_count: 0 }
+	}
+
+	saved : Zone -> Zone.Saved
+	saved = |{ tick, last_due, last_count, cells, .. }| { tick, last_due, last_count, cells }
+
+	## `zone` with the cells of a save, in its own lists. `BadZone`: the cells are not in the order
+	## of their keys, or a step is out of range, as in a damaged file. Call `Cells.restart` with it.
+	restore : Zone, Zone.Saved -> Try(Zone, [BadZone])
+	restore = |{ edge, radius, keep, delay, per_step, window, cells, fresh, .. }, kept| {
+		if kept.tick > max_step or kept.last_due > max_step or !fits(kept.cells, kept, 0) {
+			return Err(BadZone)
+		}
+		Ok(
+			{
+				edge,
+				radius,
+				keep,
+				delay,
+				per_step,
+				window,
+				tick: kept.tick,
+				cells: kept.cells.fold(cells.clear(), |l, s| l.append(s)),
+				fresh: fresh.clear(),
+				last_due: kept.last_due,
+				last_count: kept.last_count,
+			},
+		)
 	}
 
 	## The phase of the zone. Put it first. `lens` and `get`: the zone in the world record.
@@ -131,6 +162,21 @@ Zone :: {
 		last_count: src.last_count,
 	}
 }
+
+# The highest step of a save, so that the steps after a load cannot overflow.
+max_step : U64
+max_step = 0x20_0000_0000_0000
+
+# The keys go up, no cell waits longer than the last one, and a live cell has had its step.
+fits : List(Zone.Slot), Zone.Saved, U64 -> Bool
+fits = |cells, kept, i|
+	match cells.get(i) {
+		Ok(s) => {
+			after = i == 0 or (cells.get(i - 1).map_ok(|before| before.key < s.key) ?? False)
+			after and s.due <= kept.last_due and (!s.live or s.due <= kept.tick) and fits(cells, kept, i + 1)
+		}
+		Err(_) => True
+	}
 
 ready_from : List(Zone.Slot), U64, U64, x, (x, Grid.Cell -> Bool) -> Bool
 ready_from = |cells, i, tick, x, here|
@@ -394,4 +440,43 @@ expect {
 	(other, _) = steps(Zone.new(conf), 1, 2, [{ x: 500, z: 0 }])
 	copy = other.copy_from(zone)
 	changes(copy, 5, 9, spots) == changes(zone, 5, 9, spots) and changes(copy, 5, 9, []) == changes(zone, 5, 9, [])
+}
+
+# A saved zone goes on as the zone that was saved, also from a zone with other cells.
+expect {
+	spots = [{ x: 9, z: 9 }]
+	(zone, _) = steps(Zone.new(conf), 1, 4, spots)
+	(other, _) = steps(Zone.new(conf), 1, 2, [{ x: 500, z: 0 }])
+	match other.restore(zone.saved()) {
+		Ok(back) => changes(back, 5, 9, spots) == changes(zone, 5, 9, spots) and changes(back, 5, 9, []) == changes(zone, 5, 9, [])
+		Err(_) => False
+	}
+}
+
+# `restore` refuses cells out of order or twice, a live cell before its step, a cell that waits
+# longer than the last one, and steps that are too high.
+expect {
+	zone = Zone.new(conf)
+	cell = |key, due, live| { key, due, live }
+	good = { tick: 5, last_due: 7, last_count: 1, cells: [cell(1, 5, True), cell(2, 7, False)] }
+	bad = [
+		{ ..good, cells: [cell(2, 5, True), cell(1, 7, False)] },
+		{ ..good, cells: [cell(1, 5, True), cell(1, 7, False)] },
+		{ ..good, cells: [cell(1, 6, True)] },
+		{ ..good, cells: [cell(1, 8, False)] },
+		{ ..good, tick: 0x20_0000_0000_0001 },
+		{ ..good, last_due: 0x20_0000_0000_0001 },
+	]
+	zone.restore(good).is_ok() and bad.all(|kept| zone.restore(kept).is_err())
+}
+
+# The cells that waited at the save keep their place in the queue after a load.
+expect {
+	near = [{ x: 9, z: 9 }]
+	both = [{ x: 9, z: 9 }, { x: 205, z: 5 }]
+	(zone, _) = steps(Zone.new({ ..conf, per_step: 1 }), 1, 2, near)
+	match Zone.new({ ..conf, per_step: 1 }).restore(zone.saved()) {
+		Ok(back) => changes(back, 3, 9, both) == changes(zone, 3, 9, both)
+		Err(_) => False
+	}
 }

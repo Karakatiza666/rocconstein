@@ -55,6 +55,7 @@ The same inputs in each step give the same world at each step, for every order a
 - A maker is a pure function of its job. It reads no clock and no other cell, and it uses `math` for functions such as `sin`.
 - `Missing` and `only` come from the pack index, which is equal on all peers. A network error is always `Retry`.
 - The zone is part of what `Rewind` keeps: the copy function of the game calls `zone.copy_from`.
+- A save keeps `zone.saved()`, and a load calls `zone.restore` with it on the zone of the game. `packages/save` shows both.
 - A new game or a loaded save calls `cells.restart(seed)` and keeps the cache and its lanes. `ask` with another seed does the same. With no worker services, nothing else tells the cache the seed, so call `restart`.
 
 ## The bytes of a cell

@@ -63,6 +63,8 @@ const NONE : u32 = 0xFFFFFFFFu;
 const RESULT_MAGIC : u32 = 0x324F4850u;
 const EVENT_WORDS : u32 = 12u;
 const FAR : f32 = 3.0e38;
+// The x of a slot with no body: the lowest number (`gone` in Kernels.roc).
+const GONE : f32 = -3.40282346638528859812e38;
 
 fn floor_cell(v : f32) -> i32 {
 	return i32(floor(clamp(v, -1.0e9, 1.0e9)));
@@ -175,7 +177,8 @@ fn contact_of(i : u32, bi : Body, si : Shape, j : u32, bj : Body, sj : Shape) ->
 	return vec3<f32>(ux * k, uy * k, best);
 }
 
-// Pass 1: forces, drives and the move of each body; the drives are cleared.
+// Pass 1: forces, drives and the move of each body; the drives are cleared. A slot with no body
+// gets the x that draws leave out.
 @compute @workgroup_size(64)
 fn integrate(@builtin(global_invocation_id) gid : vec3<u32>) {
 	let i = gid.x;
@@ -237,6 +240,13 @@ fn integrate(@builtin(global_invocation_id) gid : vec3<u32>) {
 		}
 		x = ox + vx * dt;
 		y = oy + vy * dt;
+	} else {
+		x = GONE;
+		y = 0.0;
+		vx = 0.0;
+		vy = 0.0;
+		ox = GONE;
+		oy = 0.0;
 	}
 	next[i] = Body(x, y, vx, vy, ox, oy);
 	drive[i] = Drive(0u, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);

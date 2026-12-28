@@ -102,6 +102,8 @@ const NONE : u32 = 0xFFFFFFFFu;
 const RESULT_MAGIC : u32 = 0x324F4850u;
 const EVENT_WORDS : u32 = 12u;
 const FAR : f32 = 3.0e38;
+// The x of a slot with no body: the lowest number (`gone` in Kernels.roc).
+const GONE : f32 = -3.40282346638528859812e38;
 const POINTS : u32 = 8u;
 const ENTRY : u32 = 10u;
 const SHORT : f32 = 0.001;
@@ -643,7 +645,8 @@ fn depth_of(ba : Body, sa : Shape, bb : Body, sb : Shape) -> f32 {
 // ------------------------------------------------------------------ passes
 
 // Pass 1: drives and Place; the pose at the start of the step; the drives are cleared, but a
-// kinematic body keeps its pose at the end of the step (its place) in its drive for `finish`.
+// kinematic body keeps its pose at the end of the step (its place) in its drive for `finish`. A
+// slot with no body gets the x that draws leave out.
 @compute @workgroup_size(64)
 fn drive(@builtin(global_invocation_id) gid : vec3<u32>) {
 	let i = gid.x;
@@ -660,8 +663,6 @@ fn drive(@builtin(global_invocation_id) gid : vec3<u32>) {
 	let pq = vec4<f32>(d.qx, d.qy, d.qz, d.qw);
 	let zero = vec3<f32>(0.0, 0.0, 0.0);
 	var out = b;
-	out.d = zero;
-	out.t = zero;
 	if (s.kind == 1u) {
 		var x = b.x;
 		var q = b.q;
@@ -703,6 +704,8 @@ fn drive(@builtin(global_invocation_id) gid : vec3<u32>) {
 		}
 		let v = vec3<f32>(v2.x - params.gx * dt, v2.y - params.gy * dt, v2.z - params.gz * dt);
 		out = Body(x, q, v, w0, zero, zero);
+	} else {
+		out = Body(vec3<f32>(GONE, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0), zero, zero, zero, zero);
 	}
 	next[i] = rec_of(out);
 	var kept = Drive(0u, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);

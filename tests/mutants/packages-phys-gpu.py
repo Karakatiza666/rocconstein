@@ -148,6 +148,7 @@ MUTANTS = [
     ("3d send: angular damping is the linear one", "GpuBack.roc", "ang_keep: 1.0 / (1.0 + o.angular_damping *", "ang_keep: 1.0 / (1.0 + o.linear_damping *"),
     ("3d plan: any restitution", "GpuBack.roc", "(dims3 and !(o.restitution >= 0.0 and o.restitution <= 1.0),", "(Bool.False,"),
     ("3d plan: any damping", "GpuBack.roc", "(dims3 and !(o.linear_damping >= 0.0 and o.angular_damping >= 0.0),", "(Bool.False,"),
-    ("a removed body stays in the draws", "GpuBack.roc", "$pen = put_gone(st, $pen, r.slot, pl.dims3)", "$pen = $pen"),
-    ("the layout leaves out nothing", "GpuBack.roc", "only = Below({ offset: 0, limit: gone.to_bits() })", "only = Below({ offset: 0, limit: 0xFFFF_FFFF })"),
+    ("2D: a slot with no body stays in the draws", "Kernels.roc", "{ x: Kernels.gone, y: 0.0,", "{ x: b.x, y: 0.0,"),
+    ("3D: a slot with no body stays in the draws", "Kernels3.roc", "x: v3(Kernels.gone, 0.0, 0.0)", "x: b.x"),
+    ("the layout leaves out nothing", "GpuBack.roc", "only = Below({ offset: 0, limit: Kernels.gone.to_bits() })", "only = Below({ offset: 0, limit: 0xFFFF_FFFF })"),
 ]

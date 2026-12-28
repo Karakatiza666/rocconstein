@@ -2,6 +2,7 @@ import rbgpu.Rg
 import rbgpu.Words
 import rbphys.Layout
 import rbphys.Wire
+import Kernels
 import "phys3.wgsl" as source : Str
 
 ## The kernels of the step of a 3D world (`phys3.wgsl`) and their Roc twins for the CPU executor.
@@ -878,7 +879,7 @@ drive_twin = |_, w| {
 				v = v3(v2.x - p.gx * dt, v2.y - p.gy * dt, v2.z - p.gz * dt)
 				{ x, q, v, w: w0, d: zero, t: zero }
 			} else {
-				{ ..b, d: zero, t: zero }
+				{ x: v3(Kernels.gone, 0.0, 0.0), q: { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }, v: zero, w: zero, d: zero, t: zero }
 			}
 		$next = put_body($next, $i, moved)
 		# A kinematic body keeps its pose at the end of the step for `finish`.

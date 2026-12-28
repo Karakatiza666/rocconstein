@@ -18,6 +18,11 @@ import "phys.wgsl" as source : Str
 ## | ask | id, kind (1 ray, 2 overlap), dx, dy, len or radius, from x, y, z, mask, 0 |
 Kernels :: [].{
 
+	## The x of a slot with no body: the lowest number. Its bits, 0xFF7F_FFFF, are more than
+	## those of any other finite number. The first pass of a step writes it.
+	gone : F32
+	gone = F32.lowest
+
 	body_words : U32
 	body_words = 6
 
@@ -347,7 +352,7 @@ integrate_twin = |_, w| {
 					}
 				{ x: ox + vx * dt, y: oy + vy * dt, vx, vy, ox, oy }
 			} else {
-				{ ..b, ox: b.x, oy: b.y }
+				{ x: Kernels.gone, y: 0.0, vx: 0.0, vy: 0.0, ox: Kernels.gone, oy: 0.0 }
 			}
 		$next = put_body($next, $i, moved)
 		var $k = 0.U64

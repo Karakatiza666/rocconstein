@@ -29,8 +29,8 @@ Use `NoPoses` for a world whose game rules read no pose. Then `Sim.pose` gives `
 | Part | Source |
 | --- | --- |
 | Buffer | `GpuBack.bodies`, or `Auto.bodies` through `Sim.backend_of`. It changes with each step, so ask for each draw |
-| Layout | `GpuBack.body_layout`, the layout for `Streams.stream` of `draw`. It leaves out removed bodies |
-| Records | record i is slot i. A slot that never had a body is drawn at the origin, so the count of a draw is the number of slots used so far |
+| Layout | `GpuBack.body_layout`, the layout for `Streams.stream` of `draw`. It leaves out every slot with no body, so a draw can have the count `capacity` |
+| Records | record i is slot i |
 | Before the first sealed step | every record is zero. Do not draw |
 
 A draw from the buffer shows the newest step. It does not interpolate. `examples/prophunt3d` draws its debris this way.

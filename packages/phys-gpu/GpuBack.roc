@@ -378,10 +378,10 @@ GpuBack(b, p) :: {
 	stream_body = 0
 
 	## The layout of `stream_body` for `Streams.stream` of `draw`. A 2D world has no rotation.
-	## Record i is slot i. The layout leaves out removed bodies.
+	## Record i is slot i. The layout leaves out the slots with no body.
 	body_layout : GpuBack.Plan -> { stride : U32, position : [Xyz(U32), Xy(U32), Xz(U32)], rotation : [NoRotation, Quat(U32)], only : [All, Below({ offset : U32, limit : U32 })] }
 	body_layout = |pl| {
-		only = Below({ offset: 0, limit: gone.to_bits() })
+		only = Below({ offset: 0, limit: Kernels.gone.to_bits() })
 		if pl.dims3 {
 			{ stride: 4 * Kernels3.body_words, position: Xyz(0), rotation: Quat(12), only }
 		} else {
@@ -479,7 +479,6 @@ GpuBack(b, p) :: {
 							if is_live($shapes, r.slot, r.gen, sw) {
 								$shapes = set_shape($shapes, r.slot, List.repeat(0, sw.to_u64()))
 								$pen = put_shape(st, $pen, $shapes, r.slot, sw)
-								$pen = put_gone(st, $pen, r.slot, pl.dims3)
 								$pen = st.put($pen, stream_contact, r.slot).u32(0).u32(0)
 								if $large.contains(r.slot) {
 									$large = $large.keep_if(|x| x != r.slot)
@@ -884,22 +883,6 @@ put_shape = |st, pen, shapes, slot, sw| {
 put_look : Rg.Store(b), e, U32, Phys.Pose -> e where [e.write_header : e, b, U64, U32 -> e, e.f32 : e, F32 -> e]
 put_look = |st, pen, slot, pose| st.put(pen, stream_look, slot).f32(pose.z).f32(pose.qx).f32(pose.qy).f32(pose.qz).f32(pose.qw)
 
-# The x of a removed body: the lowest number. Its bits, 0xFF7F_FFFF, are more than those of any
-# other finite number.
-gone : F32
-gone = F32.lowest
-
-# Move the body of a slot to `gone`, at rest.
-put_gone : Rg.Store(b), e, U32, Bool -> e where [e.write_header : e, b, U64, U32 -> e, e.f32 : e, F32 -> e]
-put_gone = |st, pen, slot, dims3| {
-	p1 = st.put(pen, GpuBack.stream_body, slot).f32(gone).f32(0).f32(0)
-	if dims3 {
-		p1.f32(0).f32(0).f32(0).f32(1).f32(0).f32(0).f32(0).f32(0).f32(0).f32(0).f32(0).f32(0).f32(0).f32(0).f32(0).f32(0)
-	} else {
-		p1.f32(0).f32(gone).f32(0)
-	}
-}
-
 put_ask : List(U32), U32, Phys.Ask, Bool -> List(U32)
 put_ask = |asks, id, ask, dims3| {
 	(kind, dx, dy, dz, w) = match ask.what {
@@ -1188,8 +1171,9 @@ expect {
 	s.pose(a).is_err() and s.pose(b).is_ok() and s.fold_bodies(0, |n, _, _| n + 1) == 1
 }
 
-# A removed body has no kind and is not in the layout for a draw, also after more steps. The
-# body that takes its slot is drawn.
+# The layout for a draw has the bodies only: a slot that never held a body is not in it, and a
+# removed body has no kind and is not in it, also after more steps. The body that takes the slot
+# is drawn.
 expect {
 	drawn_slots = |r| {
 		back = r.sim.backend_of()
@@ -1202,7 +1186,7 @@ expect {
 			Below(b) => (b.offset, b.limit)
 			All => (0, 0)
 		}
-		[0.U32, 1].keep_if(|slot| Words.get(bytes, (slot * layout.stride + at).to_u64()) < limit)
+		[0.U32, 1, 2].keep_if(|slot| Words.get(bytes, (slot * layout.stride + at).to_u64()) < limit)
 	}
 	# The kind of the body in slot 0, which is 0 for none.
 	first_kind = |r|
@@ -1211,15 +1195,16 @@ expect {
 			Err(_) => 99
 		}
 	works = |c, o| {
-		(r0, a) = add(begin(c, o), ball(-2.0, 2.0, 0.5))
+		empty = tick(begin(c, o), |s| s)
+		(r0, a) = add(empty, ball(-2.0, 2.0, 0.5))
 		(r1, _) = add(r0, ball(5.0, 2.0, 0.5))
 		r2 = tick(r1, |s| s)
 		r3 = ticks(tick(r2, |s| s.remove(a)), 3)
 		(r4, _) = add(r3, ball(-3.0, 2.0, 0.5))
 		(r5, _) = add(tick(r4, |s| s), ball(-3.0, 4.0, 0.5))
-		drawn_slots(r2) == [0, 1] and drawn_slots(r3) == [1] and first_kind(r2) == 3 and first_kind(r3) == 0 and drawn_slots(tick(r5, |s| s)) == [0, 1]
+		drawn_slots(empty) == [] and drawn_slots(r2) == [0, 1] and drawn_slots(r3) == [1] and first_kind(r2) == 3 and first_kind(r3) == 0 and drawn_slots(tick(r5, |s| s)) == [0, 1, 2]
 	}
-	works(flat(2), opts) and works({ ..flat(2), dims: D3 }, { ..opts, cell: 2.0 })
+	works(flat(3), opts) and works({ ..flat(3), dims: D3 }, { ..opts, cell: 2.0 })
 }
 
 # End when the partner stops to touch; Begin again when it comes back.
@@ -1394,7 +1379,7 @@ expect Kernels.all.map(|k| k.gpu.entry) == ["integrate", "cell_keys", "solve", "
 # `Layout`, and only a GPU runs the WGSL.
 expect Kernels.all.concat(Kernels3.all).all(
 	|k|
-		k.gpu.source.contains("const RESULT_MAGIC : u32 = 0x324F4850u;") and k.gpu.source.contains("const EVENT_WORDS : u32 = ${Layout.event_words.to_str()}u;"),
+		k.gpu.source.contains("const RESULT_MAGIC : u32 = 0x324F4850u;") and k.gpu.source.contains("const EVENT_WORDS : u32 = ${Layout.event_words.to_str()}u;") and k.gpu.source.contains("const GONE : f32 = -3.40282346638528859812e38;"),
 )
 expect Wire.result_magic == 0x324F4850
 

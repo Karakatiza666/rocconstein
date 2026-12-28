@@ -12,7 +12,8 @@ import Actions
 Menu :: [].{
 
 	## `Next` and `Previous` go through the buttons in order. `Up` to `Right` take the nearest one
-	## that way. `Press` presses the one with the focus.
+	## that way. `Press` presses the one with the focus. When none has it, as in a menu that just
+	## opened, `Press` gives it to the first one.
 	Move : [Next, Previous, Up, Down, Left, Right, Press]
 
 	## Append the records of the actions that were pressed. `out` is the devices stream of the

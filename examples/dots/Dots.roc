@@ -122,10 +122,11 @@ Dots :: [].{
 		w = {
 			ships: if (part == Play) Store.with_capacity(1).spawn(Ship.new).0 else Store.with_capacity(1),
 			shots: Store.with_capacity(64),
-			rocks: Store.with_capacity(256),
+			# Rocks and stars that leave the field come in again at the other side.
+			rocks: Store.with_capacity(256).jumps(200),
 			sparks: Store.with_capacity(1024),
 			pops: Store.with_capacity(64),
-			stars: Dots.sky(Store.with_capacity(1000), 0, 1000, dice),
+			stars: Dots.sky(Store.with_capacity(1000).jumps(200), 0, 1000, dice),
 			near: Near.new({ cell: 64, room: 256 }),
 			part,
 			score: 0,

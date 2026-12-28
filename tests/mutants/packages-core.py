@@ -50,6 +50,11 @@ MUTANTS = [
     ("pop clears a list of two", "Store.roc", "pop = |l| if (l.len() <= 1) l.clear() else l.drop_last(1)", "pop = |l| if (l.len() <= 2) l.clear() else l.drop_last(1)"),
     ("a hatch of another length keeps the ids", "Store.roc", "\t\tif after.len() == n {", "\t\tif True {"),
     ("rebuild keeps the old generations", "Store.roc", "$gens = $gens.append((old_gens.get($k) ?? 0) + 1)", "$gens = $gens.append(old_gens.get($k) ?? 0)"),
+    ("a jump along x is drawn on its way", "Store.roc", "if (above(before.x, now.x, s.far) or ", "if ("),
+    ("a jump along y is drawn on its way", "Store.roc", " or above(before.y, now.y, s.far)) now", ") now"),
+    ("a jump along z is drawn on its way", "Store.roc", " or above(before.z, now.z, s.far)", ""),
+    ("the limit itself is a jump", "Store.roc", "(b - a).abs() > far", "(b - a).abs() >= far"),
+    ("another length forgets the limit", "Store.roc", "rebuild(after, gens, far)", "rebuild(after, gens, no_limit)"),
     # Store.roc: ids, saves, copies
     ("none has a key", "Store.roc", "none = { slot: 0xFFFF_FFFF, gen: 0xFFFF_FFFF }", "none = { slot: 0xFFFF_FFFF, gen: 0 }"),
     ("the ids of a fold are slots by dense index", "Store.roc", "\tslot = slot_of.get(i) ?? 0\n\t{ slot, gen:", "\tslot = i.to_u32_wrap()\n\t{ slot, gen:"),

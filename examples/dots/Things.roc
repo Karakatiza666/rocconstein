@@ -117,7 +117,7 @@ Things :: [].{
 			}
 	}
 
-	Rock := { x : F32, y : F32, dx : F32, dy : F32, angle : F32, spin : F32, size : Size, health : U32, jumped : Bool }.{
+	Rock := { x : F32, y : F32, dx : F32, dy : F32, angle : F32, spin : F32, size : Size, health : U32 }.{
 		## The rock `i` of `n` in a wave.
 		fall : U64, U64, U32 -> Rock
 		fall = |i, n, dice| {
@@ -129,7 +129,6 @@ Things :: [].{
 			spin: spread(dice // 5) * 1.5,
 			size: Large,
 			health: Size.Large.health(),
-			jumped: False,
 		}
 
 		## One of the two pieces of a larger rock.
@@ -137,7 +136,7 @@ Things :: [].{
 		piece = |{ x, y, dice, size }, i| {
 			side = if (i == 0) -1 else 1
 			a = Things.next(dice + i.to_u32_wrap())
-			{ x: x + side * size.radius(), y, dx: side * (30 + 60 * part(a)), dy: 40 + 90 * part(a // 3), angle: part(a // 5) * 6, spin: side * 2, size, health: size.health(), jumped: False }
+			{ x: x + side * size.radius(), y, dx: side * (30 + 60 * part(a)), dy: 40 + 90 * part(a // 3), angle: part(a // 5) * 6, spin: side * 2, size, health: size.health() }
 		}
 
 		pose : Rock -> Store.Pose
@@ -146,20 +145,18 @@ Things :: [].{
 		alive : Rock -> Bool
 		alive = |r| r.health > 0
 
-		# A rock that came in again at another side is drawn at its place now. Between the last
-		# two steps it would cross the field.
 		draw : Rock, Pen, Store.Pose -> Pen
 		draw = |r, pen, at| {
 			side = r.size.side()
-			pen.sprite({ image: r.size.image(), w: side, h: side, tint: 0xFFFF_FFFF }, if (r.jumped) r.pose() else at)
+			pen.sprite({ image: r.size.image(), w: side, h: side, tint: 0xFFFF_FFFF }, at)
 		}
 
 		step : Rock, Game.Ctx(i) -> Rock
 		step = |r, c| {
 			edge = r.size.side() / 2
-			(x, crossed) = around(r.x + r.dx * c.dt, edge, Things.field.width)
-			(y, fell) = around(r.y + r.dy * c.dt, edge + 160, Things.field.height - 160 + edge)
-			{ ..r, x, y, angle: r.angle + r.spin * c.dt, jumped: crossed or fell }
+			x = around(r.x + r.dx * c.dt, edge, Things.field.width)
+			y = around(r.y + r.dy * c.dt, edge + 160, Things.field.height - 160 + edge)
+			{ ..r, x, y, angle: r.angle + r.spin * c.dt }
 		}
 
 		hit : Rock, U32 -> Rock
@@ -214,9 +211,9 @@ Things :: [].{
 		step = |p, c| { ..p, x: p.x + p.dx * c.dt, y: p.y - 60 * c.dt, left: p.left - c.dt }
 	}
 
-	Star := { x : F32, y : F32, depth : F32, jumped : Bool }.{
+	Star := { x : F32, y : F32, depth : F32 }.{
 		new : U32, U32 -> Star
-		new = |a, b| { x: part(a) * Things.field.width, y: part(b) * Things.field.height, depth: 0.15 + 0.85 * part(a // 3) * part(b // 3), jumped: False }
+		new = |a, b| { x: part(a) * Things.field.width, y: part(b) * Things.field.height, depth: 0.15 + 0.85 * part(a // 3) * part(b // 3) }
 
 		pose : Star -> Store.Pose
 		pose = |s| { x: s.x, y: s.y, angle: 0 }
@@ -228,26 +225,23 @@ Things :: [].{
 		draw = |s, pen, at| {
 			side = 1 + 1.6 * s.depth
 			tint = (60 + 180 * s.depth).to_u32_wrap().shl_wrap(24) + 0x00FF_DDCC
-			pen.sprite({ image: Book.white, w: side, h: side, tint }, if (s.jumped) s.pose() else at)
+			pen.sprite({ image: Book.white, w: side, h: side, tint }, at)
 		}
 
 		step : Star, Game.Ctx(i) -> Star
-		step = |s, c| {
-			(y, jumped) = around(s.y + 70 * s.depth * c.dt, 2, Things.field.height)
-			{ ..s, y, jumped }
-		}
+		step = |s, c| { ..s, y: around(s.y + 70 * s.depth * c.dt, 2, Things.field.height) }
 	}
 }
 
-# A place that comes in at the other side when it is `edge` outside, and whether it did.
-around : F32, F32, F32 -> (F32, Bool)
+# A place that comes in at the other side when it is `edge` outside.
+around : F32, F32, F32 -> F32
 around = |at, edge, length|
 	if at > length + edge {
-		(at - length - 2 * edge, True)
+		at - length - 2 * edge
 	} else if at < -edge {
-		(at + length + 2 * edge, True)
+		at + length + 2 * edge
 	} else {
-		(at, False)
+		at
 	}
 
 # 0 to 1.

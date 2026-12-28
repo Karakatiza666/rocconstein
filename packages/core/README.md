@@ -39,6 +39,7 @@ Two rules keep a step free of allocations:
 | Cues | `room` of the spec, for the cues of a frame and of the `window` steps before it. A cue without room is dropped (`Cues.dropped`) |
 | Rollback | at most `cues.window` steps for the cues, and the rows of `Rewind` for the world |
 | Store size | `with_capacity` gives the room at the start. A store that grows past it allocates |
+| Movement in one step | none. `store.jumps(200)`: an entity that moves more than 200 along an axis in one step, such as one that comes in again at the other edge, is drawn at its new place and not on the way |
 | `Near` | a search over more cells than there are entities looks at all entities |
 | `Late` answers | `k` (or `max`) is 1 or more, and `k + 2 + max_steps` is at most 127 |
 | Lost answers | a stall of more than `stall_frames` vsync turns gives `Lost` |

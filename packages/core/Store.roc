@@ -19,6 +19,7 @@ Store(e) :: {
 	dense_of : List(U32),
 	gens : List(U32),
 	free : List(U32),
+	far : F32,
 }.{
 
 	## The place and the turn of an entity in the plane, for drawing.
@@ -71,6 +72,7 @@ Store(e) :: {
 		dense_of: List.with_capacity(n),
 		gens: List.with_capacity(n),
 		free: List.with_capacity(n),
+		far: no_limit,
 	}
 
 	## An empty store with room for `n` entities in 3D. Its list of 2D start poses is empty
@@ -84,7 +86,19 @@ Store(e) :: {
 		dense_of: List.with_capacity(n),
 		gens: List.with_capacity(n),
 		free: List.with_capacity(n),
+		far: no_limit,
 	}
+
+	## An entity that moves more than `far` along an axis in one step has jumped: it is drawn at
+	## its new place, and not on the way there. For a game whose entities come in again at the
+	## other side of the field, or teleport. Give a length above the fastest step and below the
+	## shortest jump. Without this no move is a jump.
+	##
+	## ```roc
+	## rocks: Store.with_capacity(256).jumps(200)
+	## ```
+	jumps : Store(e), F32 -> Store(e)
+	jumps = |{ items, prev, prev3, slot_of, dense_of, gens, free, far: _ }, far| { items, prev, prev3, slot_of, dense_of, gens, free, far }
 
 	## The number of entities, alive or not yet swept.
 	len : Store(e) -> U64
@@ -93,7 +107,7 @@ Store(e) :: {
 	## Apply `f` with `c` to each entity, in dense order, in place.
 	each : Store(e), c, (e, c -> e) -> Store(e)
 	each = |s, c, f| {
-		{ items, prev, prev3, slot_of, dense_of, gens, free } = s
+		{ items, prev, prev3, slot_of, dense_of, gens, free, far } = s
 		g = |x| f(x, c)
 		n = items.len()
 		var $items = items
@@ -102,7 +116,7 @@ Store(e) :: {
 			$items = $items.update($i, g) ?? []
 			$i = $i + 1
 		}
-		{ items: $items, prev, prev3, slot_of, dense_of, gens, free }
+		{ items: $items, prev, prev3, slot_of, dense_of, gens, free, far }
 	}
 
 	## Apply `f` to each entity in dense order, in place, with its id and a value that goes on
@@ -113,7 +127,7 @@ Store(e) :: {
 	## Engine: `each_out` with the context `c` and a value `r` that is only read.
 	each_with : Store(e), c, Store.Both(r, a), (Store.Id, e, c, r, a -> (e, a)) -> (Store(e), a)
 	each_with = |s, c, { r, q, pad: _ }, f| {
-		{ items, prev, prev3, slot_of, dense_of, gens, free } = s
+		{ items, prev, prev3, slot_of, dense_of, gens, free, far } = s
 		n = items.len()
 		var $items = items
 		var $acc = q
@@ -129,7 +143,7 @@ Store(e) :: {
 			}
 			$i = $i + 1
 		}
-		({ items: $items, prev, prev3, slot_of, dense_of, gens, free }, $acc)
+		({ items: $items, prev, prev3, slot_of, dense_of, gens, free, far }, $acc)
 	}
 
 	## Fold over the entities in dense order, each with its id. A `for` loop as the body copies
@@ -180,21 +194,21 @@ Store(e) :: {
 	## Change one entity in place. A stale id does nothing.
 	update : Store(e), Store.Id, (e -> e) -> Store(e)
 	update = |s, id, f| {
-		{ items, prev, prev3, slot_of, dense_of, gens, free } = s
+		{ items, prev, prev3, slot_of, dense_of, gens, free, far } = s
 		slot = id.slot.to_u64()
 		ok = slot < gens.len() and (gens.get(slot) ?? 0) == id.gen
 		i = (dense_of.get(slot) ?? 0).to_u64()
 		if ok and i < items.len() {
-			{ items: items.update(i, f) ?? [], prev, prev3, slot_of, dense_of, gens, free }
+			{ items: items.update(i, f) ?? [], prev, prev3, slot_of, dense_of, gens, free, far }
 		} else {
-			{ items, prev, prev3, slot_of, dense_of, gens, free }
+			{ items, prev, prev3, slot_of, dense_of, gens, free, far }
 		}
 	}
 
 	## Engine: remove the last dead entity at a dense index below `n`, and give it.
 	take_dead : Store(e), U64 -> (Store(e), Store.Found(e)) where [e.alive : e -> Bool]
 	take_dead = |s, n| {
-		{ items, prev, prev3, slot_of, dense_of, gens, free } = s
+		{ items, prev, prev3, slot_of, dense_of, gens, free, far } = s
 		var $i = n.min(items.len())
 		var $found = Done
 		while $i > 0 {
@@ -208,7 +222,7 @@ Store(e) :: {
 			}
 		}
 		all : Store(e)
-		all = { items, prev, prev3, slot_of, dense_of, gens, free }
+		all = { items, prev, prev3, slot_of, dense_of, gens, free, far }
 		match $found {
 			Dead(i, _, _) => (remove(all, i), $found)
 			_ => (all, Done)
@@ -218,7 +232,7 @@ Store(e) :: {
 	## The content of `src` in the lists of `s`, for the `copy` function of `Rewind`.
 	copy_from : Store(e), Store(e) -> Store(e)
 	copy_from = |s, src| {
-		{ items, prev, prev3, slot_of, dense_of, gens, free } = s
+		{ items, prev, prev3, slot_of, dense_of, gens, free, far } = s
 		{
 			items: refill(items, src.items),
 			prev: refill(prev, src.prev),
@@ -227,6 +241,7 @@ Store(e) :: {
 			dense_of: refill(dense_of, src.dense_of),
 			gens: refill(gens, src.gens),
 			free: refill(free, src.free),
+			far,
 		}
 	}
 
@@ -235,7 +250,8 @@ Store(e) :: {
 	saved = |s| { items: s.items, slots: s.slot_of, gens: s.gens, free: s.free }
 
 	## The store of a save, in lists with room for `n` entities. The start poses are the poses
-	## now. `BadStore`: the tables do not fit each other, as in a damaged file.
+	## now, and the limit of `jumps` is not kept. `BadStore`: the tables do not fit each other, as
+	## in a damaged file.
 	of_saved : Store.Saved(e), U64 -> Try(Store(e), [BadStore]) where [e.pose : e -> Store.Pose]
 	of_saved = |kept, n| {
 		s = load_tables(Store.with_capacity(n), kept)?
@@ -252,7 +268,7 @@ Store(e) :: {
 	## Engine: keep the pose of each entity as the pose at the start of the step.
 	snapshot : Store(e) -> Store(e) where [e.pose : e -> Store.Pose]
 	snapshot = |s| {
-		{ items, prev, prev3, slot_of, dense_of, gens, free } = s
+		{ items, prev, prev3, slot_of, dense_of, gens, free, far } = s
 		n = items.len()
 		var $prev = prev
 		var $i = 0.U64
@@ -264,13 +280,13 @@ Store(e) :: {
 			$prev = $prev.set($i, pose) ?? []
 			$i = $i + 1
 		}
-		{ items, prev: $prev, prev3, slot_of, dense_of, gens, free }
+		{ items, prev: $prev, prev3, slot_of, dense_of, gens, free, far }
 	}
 
 	## Engine: keep the 3D pose of each entity as the pose at the start of the step.
 	snapshot3 : Store(e) -> Store(e) where [e.pose3 : e -> Store.Pose3]
 	snapshot3 = |s| {
-		{ items, prev, prev3, slot_of, dense_of, gens, free } = s
+		{ items, prev, prev3, slot_of, dense_of, gens, free, far } = s
 		n = items.len()
 		var $prev3 = prev3
 		var $i = 0.U64
@@ -282,7 +298,7 @@ Store(e) :: {
 			$prev3 = $prev3.set($i, pose) ?? []
 			$i = $i + 1
 		}
-		{ items, prev, prev3: $prev3, slot_of, dense_of, gens, free }
+		{ items, prev, prev3: $prev3, slot_of, dense_of, gens, free, far }
 	}
 
 	## Engine: remove each entity whose `alive` is False. The last entity takes its place in the
@@ -307,7 +323,7 @@ Store(e) :: {
 	## Append an entity, and give its id. A slot that the sweep freed is used again.
 	spawn : Store(e), e -> (Store(e), Store.Id) where [e.pose : e -> Store.Pose]
 	spawn = |s, item| {
-		{ items, prev, prev3, slot_of, dense_of, gens, free } = s
+		{ items, prev, prev3, slot_of, dense_of, gens, free, far } = s
 		dense = items.len().to_u32_wrap()
 		pose = item.pose()
 		match free.last() {
@@ -322,6 +338,7 @@ Store(e) :: {
 						dense_of: dense_of.set(slot.to_u64(), dense) ?? [],
 						gens,
 						free: pop(free),
+						far,
 					},
 					{ slot, gen },
 				)
@@ -337,6 +354,7 @@ Store(e) :: {
 						dense_of: dense_of.append(dense),
 						gens: gens.append(0),
 						free,
+						far,
 					},
 					{ slot, gen: 0 },
 				)
@@ -347,7 +365,7 @@ Store(e) :: {
 	## `spawn` for an entity in 3D. A slot that the sweep freed is used again.
 	spawn3 : Store(e), e -> (Store(e), Store.Id) where [e.pose3 : e -> Store.Pose3]
 	spawn3 = |s, item| {
-		{ items, prev, prev3, slot_of, dense_of, gens, free } = s
+		{ items, prev, prev3, slot_of, dense_of, gens, free, far } = s
 		dense = items.len().to_u32_wrap()
 		pose = item.pose3()
 		match free.last() {
@@ -362,6 +380,7 @@ Store(e) :: {
 						dense_of: dense_of.set(slot.to_u64(), dense) ?? [],
 						gens,
 						free: pop(free),
+						far,
 					},
 					id,
 				)
@@ -377,6 +396,7 @@ Store(e) :: {
 						dense_of: dense_of.append(dense),
 						gens: gens.append(0),
 						free,
+						far,
 					},
 					{ slot, gen: 0 },
 				)
@@ -399,7 +419,8 @@ Store(e) :: {
 	}
 
 	## Fold over the entities in dense order, each with its id and its pose between the pose at the
-	## start of the step and the pose now: `alpha` 0 is the start, 1 is now.
+	## start of the step and the pose now: `alpha` 0 is the start, 1 is now. An entity that jumped
+	## (`jumps`) has the pose now.
 	fold_drawn : Store(e), F32, a, (a, Store.Id, e, Store.Pose -> a) -> a where [e.pose : e -> Store.Pose]
 	fold_drawn = |s, alpha, init, f| {
 		n = s.items.len()
@@ -410,7 +431,8 @@ Store(e) :: {
 				Ok(item) => {
 					now = item.pose()
 					before = s.prev.get($i) ?? now
-					$acc = f($acc, id_of(s.slot_of, s.gens, $i), item, { x: mix(before.x, now.x, alpha), y: mix(before.y, now.y, alpha), angle: mix(before.angle, now.angle, alpha) })
+					at = if (above(before.x, now.x, s.far) or above(before.y, now.y, s.far)) now else { x: mix(before.x, now.x, alpha), y: mix(before.y, now.y, alpha), angle: mix(before.angle, now.angle, alpha) }
+					$acc = f($acc, id_of(s.slot_of, s.gens, $i), item, at)
 				}
 				Err(_) => {}
 			}
@@ -421,7 +443,8 @@ Store(e) :: {
 
 	## Fold over the entities in dense order, each with its id and its 3D pose between the pose at the
 	## start of the step and the pose now: a straight line between the positions, and the
-	## normalized mix of the quaternions on the short way (nlerp).
+	## normalized mix of the quaternions on the short way (nlerp). An entity that jumped (`jumps`)
+	## has the pose now.
 	fold_drawn3 : Store(e), F32, a, (a, Store.Id, e, Store.Pose3 -> a) -> a where [e.pose3 : e -> Store.Pose3]
 	fold_drawn3 = |s, alpha, init, f| {
 		n = s.items.len()
@@ -432,7 +455,8 @@ Store(e) :: {
 				Ok(item) => {
 					now = item.pose3()
 					before = s.prev3.get($i) ?? now
-					$acc = f($acc, id_of(s.slot_of, s.gens, $i), item, between3(before, now, alpha))
+					jumped = above(before.x, now.x, s.far) or above(before.y, now.y, s.far) or above(before.z, now.z, s.far)
+					$acc = f($acc, id_of(s.slot_of, s.gens, $i), item, if (jumped) now else between3(before, now, alpha))
 				}
 				Err(_) => {}
 			}
@@ -446,13 +470,13 @@ Store(e) :: {
 	## and the start poses are the poses now. Inside `f`, a copy of the list costs a copy.
 	dangerous_with_items : Store(e), (List(e) -> List(e)) -> Store(e) where [e.pose : e -> Store.Pose]
 	dangerous_with_items = |s, f| {
-		{ items, prev, prev3, slot_of, dense_of, gens, free } = s
+		{ items, prev, prev3, slot_of, dense_of, gens, free, far } = s
 		n = items.len()
 		after = f(items)
 		if after.len() == n {
-			{ items: after, prev, prev3, slot_of, dense_of, gens, free }
+			{ items: after, prev, prev3, slot_of, dense_of, gens, free, far }
 		} else {
-			rebuild(after, gens)
+			rebuild(after, gens, far)
 		}
 	}
 }
@@ -490,6 +514,14 @@ load_tables = |s, { items, slots, gens, free }| {
 	Ok({ ..s, items: refill(s.items, items), slot_of: refill(s.slot_of, slots), dense_of: $dense_of, gens: refill(s.gens, gens), free: refill(s.free, free) })
 }
 
+# More than any move.
+no_limit : F32
+no_limit = 3.4e38
+
+# Whether the move from `a` to `b` is longer than `far`.
+above : F32, F32, F32 -> Bool
+above = |a, b, far| (b - a).abs() > far
+
 origin : Store.Pose
 origin = { x: 0, y: 0, angle: 0 }
 
@@ -525,7 +557,7 @@ pop = |l| if (l.len() <= 1) l.clear() else l.drop_last(1)
 # Remove the entity at dense index `i`: the last one moves into its place.
 remove : Store(e), U64 -> Store(e)
 remove = |s, i| {
-	{ items, prev, prev3, slot_of, dense_of, gens, free } = s
+	{ items, prev, prev3, slot_of, dense_of, gens, free, far } = s
 	last = items.len() - 1
 	slot = slot_of.get(i) ?? 0
 	moved = slot_of.get(last) ?? 0
@@ -537,12 +569,13 @@ remove = |s, i| {
 		dense_of: dense_of.set(moved.to_u64(), i.to_u32_wrap()) ?? [],
 		gens: gens.update(slot.to_u64(), |g| g + 1) ?? [],
 		free: free.append(slot),
+		far,
 	}
 }
 
 # A store of `items` whose old ids are all gone.
-rebuild : List(e), List(U32) -> Store(e) where [e.pose : e -> Store.Pose]
-rebuild = |items, old_gens| {
+rebuild : List(e), List(U32), F32 -> Store(e) where [e.pose : e -> Store.Pose]
+rebuild = |items, old_gens, far| {
 	n = items.len()
 	var $prev = List.with_capacity(n)
 	var $slot_of = List.with_capacity(n)
@@ -570,7 +603,7 @@ rebuild = |items, old_gens| {
 		}
 		$k = $k + 1
 	}
-	{ items, prev: $prev, prev3: [], slot_of: $slot_of, dense_of: $dense_of, gens: $gens, free: $free }
+	{ items, prev: $prev, prev3: [], slot_of: $slot_of, dense_of: $dense_of, gens: $gens, free: $free, far }
 }
 
 # ------------------------------------------------------------ tests
@@ -675,6 +708,40 @@ expect {
 	half == [(2, 4), (3, 6)]
 }
 
+# An entity whose axes move apart from each other.
+Mote := { x : F32, y : F32, z : F32 }.{
+	pose : Mote -> Store.Pose
+	pose = |m| { x: m.x, y: m.y, angle: m.z }
+
+	pose3 : Mote -> Store.Pose3
+	pose3 = |m| { ..origin3, x: m.x, y: m.y, z: m.z }
+
+	alive : Mote -> Bool
+	alive = |m| m.x >= 0
+
+	go : Mote, (F32, F32, F32) -> Mote
+	go = |m, (x, y, z)| { x: m.x + x, y: m.y + y, z: m.z + z }
+}
+
+# The first entity as it is drawn at the start of a step in which it moves by `by`.
+drawn_first : Store(Mote), (F32, F32, F32) -> List(F32)
+drawn_first = |s, by| s.snapshot().each(by, Mote.go).fold_drawn(0, [], |l, _, _, p| l.append(p.x).append(p.y).append(p.angle)).take_first(3)
+
+# A move above the limit of `jumps` is drawn at its end, along x or y. The limit itself is no
+# jump, and a turn is none. A removal, a spawn, a hatch of another length and a copy keep the limit.
+expect {
+	motes = |n| List.repeat(0.U8, n).fold(Store.with_capacity(4), |s, _| s.spawn(Mote.({ x: 0, y: 0, z: 0 })).0)
+	last_dead = |s| s.dangerous_with_items(|l| l.set(1, Mote.({ x: -1, y: 0, z: 0 })) ?? []).sweep()
+	s = motes(2).jumps(100)
+	new = Mote.({ x: 0, y: 0, z: 0 })
+	others = [last_dead(s), s.spawn(new).0, last_dead(s).spawn(new).0, s.dangerous_with_items(|l| l.drop_last(1)), motes(1).jumps(100).copy_from(s)]
+	drawn_first(s, (101, 0, 7)) == [101, 0, 7]
+		and drawn_first(s, (0, -101, 7)) == [0, -101, 7]
+		and drawn_first(s, (100, -100, 101)) == [0, 0, 0]
+		and others.all(|o| drawn_first(o, (101, 0, 0)) == [101, 0, 0])
+		and drawn_first(motes(2), (101, 0, 0)) == [0, 0, 0]
+}
+
 # Before any snapshot the start pose is the pose at the spawn.
 expect {
 	(s, _) = dots(2)
@@ -736,6 +803,13 @@ expect {
 	moved = boxes([0, 2]).snapshot3().each({}, |b, _| { ..b, x: b.x + 4 })
 	half = moved.fold_drawn3(0.5, [], |l, _, _b, p| l.append((p.x, p.y, p.z)))
 	half == [(2, 1, -2), (4, 1, -4)]
+}
+
+# In 3D a move above the limit of `jumps` is drawn at its end, along each axis.
+expect {
+	one = Store.with_capacity3(1).spawn3(Mote.({ x: 0, y: 0, z: 0 })).0.jumps(3)
+	drawn = |by| one.snapshot3().each(by, Mote.go).fold_drawn3(0, [], |l, _, _, p| l.append((p.x, p.y, p.z)))
+	drawn((4, 0, 0)) == [(4, 0, 0)] and drawn((0, -4, 0)) == [(0, -4, 0)] and drawn((0, 0, 4)) == [(0, 0, 4)] and drawn((3, 3, -3)) == [(0, 0, 0)]
 }
 
 # Before any snapshot the start pose is the pose at the spawn; after it, the pose then.

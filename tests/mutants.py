@@ -36,6 +36,15 @@ def run(root, roc, package, mutant):
             return label, "NOT APPLIED", f"old text found {text.count(old)} times in {file}"
         with open(path, "w") as f:
             f.write(text.replace(old, new, 1))
+        # A module that `Gen` wrote has a test that fails after any edit of its sources. Without
+        # that test, a mutant of a source is killed only by a test of what the source does. A
+        # mutant of a generated file keeps it.
+        if file.endswith(".roc") and not file.endswith("Gpu.roc"):
+            for generated in glob.glob(os.path.join(work, "packages", "*", "*Gpu.roc")):
+                with open(generated) as f:
+                    lines = f.readlines()
+                with open(generated, "w") as f:
+                    f.writelines(l for l in lines if not l.startswith("expect Gen.check("))
         # -j1: nightly-2026-12-16 can segfault when its own threads lower with --specialize=yes.
         # --no-cache: a cached run can crash or give the result of the text before the edit.
         cmd = [roc, "test", "--no-cache", "-j1", "--specialize=yes", os.path.join(package, "main.roc")]

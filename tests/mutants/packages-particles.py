@@ -1,8 +1,6 @@
 # Mutants of the package packages/particles: each edit must make an expect of it fail (or crash it).
 # Run by tests/mutants.py, which reads PACKAGE and MUTANTS. An entry is (name, file, old, new);
 # old must occur exactly once in the file.
-# An edit of Steps.roc also fails the check for old output in StepsGpu.roc. To see that a test of
-# the behaviour finds it, run these without the last line of StepsGpu.roc.
 PACKAGE = "packages/particles"
 
 MUTANTS = [

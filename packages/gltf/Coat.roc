@@ -7,7 +7,8 @@ Coat :: [].{
 
 	## `emitted` is linear light. `base` is an sRGB colour with r in the low byte. The maps are
 	## numbers of images in the file. `rough_map` has roughness in g and metal in b, and
-	## `shade_map` has occlusion in r. `uv_set` and `uv` say which texture coordinates the maps
+	## `shade_map` has occlusion in r. `glow_map` is an sRGB picture that `emitted` is multiplied
+	## with. `uv_set` and `uv` say which texture coordinates the maps
 	## use: u = a * u + b * v + c, v = d * u + e * v + f.
 	Material : {
 		emitted : { r : F64, g : F64, b : F64 },
@@ -20,6 +21,7 @@ Coat :: [].{
 		normal_map : Try(U64, [None]),
 		rough_map : Try(U64, [None]),
 		shade_map : Try(U64, [None]),
+		glow_map : Try(U64, [None]),
 		uv_set : U64,
 		uv : { a : F64, b : F64, c : F64, d : F64, e : F64, f : F64 },
 	}
@@ -37,12 +39,13 @@ Coat :: [].{
 		normal_map: Err(None),
 		rough_map: Err(None),
 		shade_map: Err(None),
+		glow_map: Err(None),
 		uv_set: 0,
 		uv: { a: 1, b: 0, c: 0, d: 0, e: 1, f: 0 },
 	}
 
 	has_maps : Coat.Material -> Bool
-	has_maps = |m| m.base_map.is_ok() or m.normal_map.is_ok() or m.rough_map.is_ok() or m.shade_map.is_ok()
+	has_maps = |m| m.base_map.is_ok() or m.normal_map.is_ok() or m.rough_map.is_ok() or m.shade_map.is_ok() or m.glow_map.is_ok()
 
 	## Material `i`, and what of it a pack cannot show.
 	read : Glb.Doc, U64 -> Try((Coat.Material, List(Str)), [Refused(Str)])
@@ -54,18 +57,18 @@ Coat :: [].{
 		light = tree.get("emissiveFactor").items().map(|t| t.number() ?? 0)
 		more = tree.get("extensions")
 		strength = more.get("KHR_materials_emissive_strength").get("emissiveStrength").number() ?? 1
-		glows = tree.get("emissiveTexture").is_null()
 		part = |list, k, other| {
 			n = list.get(k) ?? other
 			if (n >= 0 and n < 1000000) n else other
 		}
-		bright = |k| if (glows) part(light, k, 0) * part([strength], 0, 1) else 0
-		infos = [pbr.get("baseColorTexture"), tree.get("normalTexture"), pbr.get("metallicRoughnessTexture"), tree.get("occlusionTexture")]
+		bright = |k| part(light, k, 0) * part([strength], 0, 1)
+		glow = if (bright(0) + bright(1) + bright(2) > 0) tree.get("emissiveTexture") else Null
+		infos = [pbr.get("baseColorTexture"), tree.get("normalTexture"), pbr.get("metallicRoughnessTexture"), tree.get("occlusionTexture"), glow]
 		image = |k| match infos.get(k) ?? Null {
 			Null => Ok(Err(None))
 			info => image_of(doc, info, name).map_ok(|n| Ok(n))
 		}
-		(base_map, normal_map, rough_map, shade_map) = (image(0)?, image(1)?, image(2)?, image(3)?)
+		(base_map, normal_map, rough_map, shade_map, glow_map) = (image(0)?, image(1)?, image(2)?, image(3)?, image(4)?)
 		used = infos.keep_if(|t| !t.is_null())
 		lead = used.first() ?? Null
 		kind = match tree.get("alphaMode").text() ?? "OPAQUE" {
@@ -74,7 +77,6 @@ Coat :: [].{
 			_ => Solid
 		}
 		notes = [
-			if (glows) "" else "the material `${name}` has a texture for emitted light, which a pack cannot have. It does not glow",
 			if (used.all(|t| set_of(t) == set_of(lead) and move_of(t) == move_of(lead))) "" else "the textures of the material `${name}` use different texture coordinates. All of them get those of the first one",
 			if (more.get("KHR_materials_unlit").is_null()) "" else "the material `${name}` is unlit in its file and lit in the game",
 		].keep_if(|t| t != "")
@@ -89,6 +91,7 @@ Coat :: [].{
 			normal_map,
 			rough_map,
 			shade_map,
+			glow_map,
 			uv_set: set_of(lead),
 			uv: move_of(lead),
 		}

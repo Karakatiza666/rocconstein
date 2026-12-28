@@ -23,6 +23,10 @@ struct Material {
 const HAS_BASE = 0x10000u;
 const HAS_NORMAL = 0x20000u;
 const HAS_ORM = 0x40000u;
+// Red of the map of roughness is occlusion.
+const HAS_OCCLUSION = 0x80000u;
+// The base colour of the next layer is multiplied with the emitted light.
+const HAS_GLOW = 0x100000u;
 
 @group(1) @binding(0) var<storage, read> materials : array<Material>;
 @group(1) @binding(1) var sheet_sampler : sampler;
@@ -227,7 +231,7 @@ fn light_of(in : Out, coat : Coat, front : bool) -> vec3<f32> {
   var metal = m.metal;
   if ((m.maps & HAS_ORM) != 0u) {
     let orm = textureSampleGrad(orm_map, sheet_sampler, coat.uv, m.maps & 0xffffu, coat.uv_dx, coat.uv_dy).rgb;
-    occlusion = orm.r;
+    occlusion = select(1.0, orm.r, (m.maps & HAS_OCCLUSION) != 0u);
     rough *= orm.g;
     metal *= orm.b;
   }
@@ -248,7 +252,11 @@ fn light_of(in : Out, coat : Coat, front : bool) -> vec3<f32> {
       n = normalize(along_u * (k * xy.x) - along_v * (k * xy.y) + n * z);
     }
   }
-  return light_surface(Surface(in.at, n, coat.base.rgb, metal, rough, occlusion)) + m.emissive;
+  var glow = m.emissive;
+  if ((m.maps & HAS_GLOW) != 0u) {
+    glow *= textureSampleGrad(base_map, sheet_sampler, coat.uv, (m.maps & 0xffffu) + 1u, coat.uv_dx, coat.uv_dy).rgb;
+  }
+  return light_surface(Surface(in.at, n, coat.base.rgb, metal, rough, occlusion)) + glow;
 }
 
 @fragment

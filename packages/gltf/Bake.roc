@@ -2,6 +2,7 @@ import anim.PoseGpu
 import assets.Library
 import assets.Pack
 import Atlas
+import Coat
 import Files
 import Flate
 import Glb
@@ -347,7 +348,9 @@ add_model = |{ vertices, skinned, indices, materials, joints, keys }, m, maps, m
 put_material : List(U8), Gltf.Material, U32 -> List(U8)
 put_material = |out, { coat, cutoff, rect }, maps| {
 	numbers = |list| list.map(|n| n.to_f32_wrap().to_bits())
-	numbers([coat.emitted.r, coat.emitted.g, coat.emitted.b])
+	# `Sheets` can leave a map of emitted light out. Without it the whole surface would glow.
+	glow = if (coat.glow_map.is_err() or maps.bitwise_and(Sheets.has_glow) != 0) 1 else 0
+	numbers([coat.emitted.r * glow, coat.emitted.g * glow, coat.emitted.b * glow])
 		.concat([coat.base])
 		.concat(numbers([coat.rough, coat.metal, cutoff]))
 		.concat([maps])
@@ -707,6 +710,25 @@ expect {
 	upto(3).map(|k| number(pool_of(bright, Materials), k)) == [4, 2, 0]
 		and [8, 9, 10, 11].map(|k| number(pool_of(p, Materials), k)) == [0.5, 0.25, 2, 3]
 		and p.warnings.len() == 1
+}
+
+# A material with a map of emitted light keeps its colour of light, and its map has the bit. With
+# no colour, which is 0 in glTF, the map is not in the pack.
+expect {
+	word = |p, k| U32.from_le_bytes(pool_of(p, Materials), 4 * k) ?? 0
+	map = "\"emissiveTexture\":{\"index\":0}"
+	with_light = bake_one(changed("\"name\":\"Skin\"", "\"emissiveFactor\":[1,1,1],${map}"), {})?
+	without = bake_one(changed("\"name\":\"Skin\"", map), {})?
+	word(with_light, 0) == F32.to_bits(1) and word(with_light, 7).bitwise_and(Sheets.has_glow) != 0
+		and word(without, 0) == 0 and word(without, 7).bitwise_and(Sheets.has_glow) == 0
+		and with_light.warnings == without.warnings
+}
+
+# A material whose map of emitted light was left out does not glow.
+expect {
+	coat = { ..Coat.plain, emitted: { r: 1, g: 1, b: 1 }, glow_map: Ok(0) }
+	light = |maps| put_material([], { coat, cutoff: 0, rect: { u0: 0, v0: 0, u1: 1, v1: 1 } }, maps).take_first(12)
+	light(0x10000) == List.repeat(0, 12) and light(0x110000) == [0, 0, 128, 63, 0, 0, 128, 63, 0, 0, 128, 63]
 }
 
 # A picture with a wrong checksum does not get into a pack, also if the bake does not change it.

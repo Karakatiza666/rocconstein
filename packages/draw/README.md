@@ -85,12 +85,12 @@ A material has 48 bytes.
 
 | Byte | Format | Content |
 | --- | --- | --- |
-| 0 | 3 x f32 | emitted light, linear |
+| 0 | 3 x f32 | emitted light, linear. Its map is multiplied with it |
 | 12 | 4 x unorm8 | base colour, sRGB |
 | 16 | f32 | roughness |
 | 20 | f32 | metal |
 | 24 | f32 | a cutout pixel with less alpha is not drawn |
-| 28 | u32 | layer of the sheet, plus 0x10000 with a base map, 0x20000 with a normal map, 0x40000 with a map of occlusion, roughness and metal |
+| 28 | u32 | layer of the sheet, plus 0x10000 with a base map, 0x20000 with a normal map, 0x40000 with a map of occlusion, roughness and metal, 0x80000 if red of that map is occlusion, 0x100000 if the base colour of the next layer is a map of emitted light |
 | 32 | 4 x f32 | rectangle in the layer: corner u, v and size u, v |
 
 An instance record has 48 bytes. `Models.record` writes it.

@@ -123,7 +123,7 @@ Gltf :: [].{
 
 # The images that a material uses.
 images_of : Gltf.Material -> List(U64)
-images_of = |{ coat, .. }| [coat.base_map, coat.normal_map, coat.rough_map, coat.shade_map].keep_oks(|m| m)
+images_of = |{ coat, .. }| [coat.base_map, coat.normal_map, coat.rough_map, coat.shade_map, coat.glow_map].keep_oks(|m| m)
 
 Context : { doc : Glb.Doc, scene : Scene, options : Gltf.Options, is_kit : Bool }
 

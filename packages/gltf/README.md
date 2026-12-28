@@ -38,7 +38,7 @@ Export one `.glb` file (glTF 2.0) without compression and with the pictures insi
 | Socket | A node with the name `socket_hand` or with the custom property `socket`, below a joint |
 | Mask | A node with the custom property `mask`: its joint and all joints below it |
 | Skeleton | At most 256 joints. A node that is animated and has a mesh is a joint too, so a door or a wheel needs no skin |
-| Material | Base colour, normal map, roughness and metal, occlusion, emitted light as a colour |
+| Material | Base colour, normal map, roughness and metal, occlusion, emitted light with its texture |
 | Transparent material | A model with only such materials is glass. In a model with other materials, they get holes instead |
 
 `Gltf.Options` sets the same things for a file that you cannot change, and more:
@@ -56,12 +56,13 @@ Export one `.glb` file (glTF 2.0) without compression and with the pictures insi
 
 A file that needs one of these is refused, and the message says what to do: compressed meshes, sparse accessors, data in other files, `.gltf` files, a scale that differs along the axes of a joint, Opus sounds, interlaced PNG files that the bake must change.
 
-These parts are left out with a warning: blend shapes, textures for emitted light, more than 4 joints for a vertex, a second set of texture coordinates in one material, points and lines.
+These parts are left out with a warning: blend shapes, more than 4 joints for a vertex, a second set of texture coordinates in one material, points and lines.
 
 - A clip plays only on models with the same joints in the same order. Keep the clips of a character in the file of its mesh.
 - Each model has one level of detail.
 - Textures are stored as PNG or JPEG, as the file has them. The textures of a model with one role get the size of the largest one, and only PNG files can be changed for that.
-- Occlusion belongs into the red channel of the roughness map. The bake puts it there if both are PNG files. A roughness map in JPEG is used with its red channel as occlusion.
+- Occlusion belongs into the red channel of the roughness map. The bake puts it there if both are PNG files. If one of them is a JPEG, the occlusion is left out with a warning.
+- A texture for emitted light takes one more layer of the base colour sheet. It gets the size of the base colours. A JPEG of another size is left out with a warning.
 
 | Limit of one file | Value |
 | --- | --- |

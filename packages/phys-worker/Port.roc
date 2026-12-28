@@ -491,3 +491,96 @@ expect {
 	lost = stuck.sim.turn(Vsync).take(Fake.Mail.new(stuck.flight.map(|m| { ..m, status: 11 })))
 	stuck.sim.awaiting() and !stuck.sim.can_run() and !lost.awaiting() and lost.freeze() == Err(NotReady) and lost.release().gate().1 != Hold
 }
+
+# A busy host: answers that come late, several at once, in another order and twice.
+
+## The next number of a fixed sequence, 1 to 2^31 - 2.
+random_after : U64 -> U64
+random_after = |x| x * 48271 % 2147483647
+
+## `random % n`, from the high bits.
+below : U64, U64 -> U64
+below = |random, n| random // 64 % n
+
+## A game with no end: a ball that is kicked each 50 steps and one that is replaced each 90.
+play_on : Sim(b) -> Sim(b)
+play_on = |s| {
+	step = s.now()
+	if step == 1 {
+		s.add(slab).0.add(ball).0.add({ ..ball, at: { ..Phys.identity, x: 0.3, y: 3.5 } }).0
+	} else if step % 90 == 0 {
+		old = s.fold_bodies(Phys.Body.make(0, 0), |last, body, _| if (body.slot() > 1) body else last)
+		s.remove(old).add({ ..ball, at: { ..Phys.identity, x: -0.2, y: 3.0 } }).0
+	} else if step % 50 == 0 {
+		s.drive(Phys.Body.make(1, 0), Kick({ ix: 0.0, iy: 2.0, iz: 0.0 }))
+	} else {
+		s
+	}
+}
+
+Busy : { sim : Sim(Port), state : Service, flight : List(Fake.Sent), want : Sim(Inline), random : U64, steps : U64, wrong : U64, joined : U64, swapped : U64, again : U64 }
+
+## `count` turns, vsync and arrival, each with at most one step. The delay of an answer is 0 to 5
+## turns. `want` is an `Inline` world that runs the same steps: `wrong` counts the steps whose
+## view is another one.
+busy : Phys.Config, U64, U64 -> Busy
+busy = |c, seed, count| {
+	r = opened(c, 5)
+	var $b = { sim: r.sim, state: r.state, flight: [], want: Sim.start(c, Inline.new([floor])) ?? crash "refused", random: seed, steps: 0, wrong: 0, joined: 0, swapped: 0, again: 0 }
+	var $t = 1
+	while $t <= count {
+		$b = busy_turn($b, $t)
+		$t = $t + 1
+	}
+	$b
+}
+
+busy_turn : Busy, U64 -> Busy
+busy_turn = |b, t| {
+	r1 = random_after(b.random)
+	r2 = random_after(r1)
+	r3 = random_after(r2)
+	due = b.flight.keep_if(|m| m.due <= t)
+	later = b.flight.keep_if(|m| m.due > t)
+	many = due.len() > 1
+	swap = many and below(r1, 2) == 0
+	mail = Fake.Mail.new(if (swap) due.rev() else due)
+	kind = if (below(r2, 3) == 0) Arrival(1) else Vsync
+	twice = !due.is_empty() and below(r3, 4) == 0
+	taken = b.sim.turn(kind).take(mail)
+	sim = if (twice) taken.take(mail) else taken
+	counted = {
+		..b,
+		flight: later,
+		random: r3,
+		joined: b.joined + (if (many) 1 else 0),
+		swapped: b.swapped + (if (swap) 1 else 0),
+		again: b.again + (if (twice) 1 else 0),
+	}
+	(s1, _) = sim.gate()
+	if !sim.can_run() {
+		{ ..counted, sim: s1 }
+	} else {
+		(w1, _) = b.want.turn(Vsync).take({}).gate()
+		wrong = if (view_words(s1) == view_words(w1)) 0 else 1
+		(s2, pen) = play_on(s1).seal(Fake.Pen.new({}))
+		(w2, _) = play_on(w1).seal({})
+		(state, sent) = serve(b.state, pen)
+		flight = later.concat(sent.map(|m| { ..m, due: t + 1 + below(r1, 6) }))
+		{ ..counted, sim: s2, want: w2.take({}), state, flight, steps: b.steps + 1, wrong: b.wrong + wrong }
+	}
+}
+
+patient : Phys.Config
+patient = { ..conf, stall_frames: 100 }
+
+# 10,000 turns on a busy host: each step that runs reads the bits of `Inline`.
+expect {
+	b = busy({ ..patient, latency: Fixed(2) }, 7, 10000)
+	b.wrong == 0 and b.steps > 3000 and b.joined > 200 and b.swapped > 100 and b.again > 500
+}
+
+expect {
+	b = busy(patient, 11, 10000)
+	b.wrong == 0 and b.steps > 2000 and b.again > 500
+}

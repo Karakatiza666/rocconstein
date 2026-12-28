@@ -365,3 +365,82 @@ expect {
 	)
 	Game.held(late(run.user.note)) and !Game.held(late(Replay.new(8)))
 }
+
+# A game on a busy host: turns at uneven times, some before the last one, and mail that comes late.
+
+restless_config : Phys.Config
+restless_config = { ..fixed, hash_every: 1, stall_frames: 100 }
+
+restless_world : Phys.Config -> W
+restless_world = |config| {
+	ground = { ..Phys.solid(Box({ hx: 20, hy: 1, hz: 20 }), { ..Phys.identity, y: -1 }), kind: Static }
+	{ ..fresh(config), sim: two_balls(config).add(ground).0 }
+}
+
+# Each 80 steps the rules kick a ball up and to the middle of the ground, so that contacts begin
+# again.
+restless : Game.Spec(W, F32, {}, [Nothing], Y)
+restless = {
+	..plain_spec,
+	phases: [
+		Loop.contacts("contacts", sim_of, touch("sim")),
+		Game.run("rules", |g, _| g.over(sim_of, |s| if (s.now() % 80 == 0) hop(s) else s)),
+		Loop.seal("seal", sim_of),
+	],
+}
+
+hop : Sim(Slow) -> Sim(Slow)
+hop = |s| {
+	ball0 = Phys.Body.make(0, 0)
+	x = (s.pose(ball0) ?? Phys.identity).x
+	s.drive(ball0, Kick({ ix: 0 - x * 0.3, iy: 2, iz: 0 }))
+}
+
+random_after : U64 -> U64
+random_after = |x| x * 48271 % 2147483647
+
+below : U64, U64 -> U64
+below = |random, n| random // 64 % n
+
+Busy : { got : Game.State(W, F32, {}, [Nothing]), want : Game.State(W, F32, {}, [Nothing]), random : U64, now_ms : U64, wrong : U64, held : U64, back : U64 }
+
+# One turn, 0 to 24 ms after the last one or up to 5 ms before it. `want` runs the same steps with
+# results that are never late.
+busy_turn : Busy -> Busy
+busy_turn = |b| {
+	r1 = random_after(b.random)
+	r2 = random_after(r1)
+	r3 = random_after(r2)
+	back = below(r1, 8) == 0
+	now_ms = if (back) b.now_ms - below(r2, 6) else b.now_ms + below(r2, 25)
+	mail = if (below(r1.bitwise_xor(r3), 3) == 0) Open else Shut
+	kind = if (back or below(r3, 2) == 0) Vsync else Arrival(1)
+	got = turns(restless, b.got, [(now_ms, kind, mail)])
+	want = stepped(b.want, Game.tick(got))
+	view = got.user.sim.view_step()
+	same = Game.tick(got) == 0 or got.user.sim.hash(view) == want.user.sim.hash(view)
+	{ got, want, random: r3, now_ms, wrong: b.wrong + (if (same) 0 else 1), held: b.held + (if (Game.held(got)) 1 else 0), back: b.back + (if (back) 1 else 0) }
+}
+
+stepped : Game.State(W, F32, {}, [Nothing]), U64 -> Game.State(W, F32, {}, [Nothing])
+stepped = |state, tick| {
+	var $s = state
+	while Game.tick($s) < tick {
+		$s = Game.one(restless, $s, 0, Loop.lend([], Open, Vsync, {}, [])).0
+	}
+	$s
+}
+
+# 10,000 turns: the same hashes and the same contacts as with results that are never late.
+expect {
+	config = { ..restless_config, latency: Fixed(2) }
+	start = Game.start(restless, restless_world(config))
+	var $b = { got: start, want: start, random: 7, now_ms: 1000, wrong: 0, held: 0, back: 0 }
+	var $t = 0
+	while $t < 10000 {
+		$b = busy_turn($b)
+		$t = $t + 1
+	}
+	$b.wrong == 0 and Game.tick($b.got) > 4000 and $b.held > 1000 and $b.back > 1000
+		and sim_log($b.got).len() > 100 and sim_log($b.got) == sim_log($b.want)
+}

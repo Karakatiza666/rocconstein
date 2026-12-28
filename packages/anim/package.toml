@@ -1,0 +1,4 @@
+description = "Animation of game entities: clips, fades, markers, an overlay and a pose kernel"
+tags = ["game", "animation", "skeleton", "gpu"]
+license = "UPL-1.0"
+docs = "https://github.com/Karakatiza666/rocconstein/tree/main/packages/anim"

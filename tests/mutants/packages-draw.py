@@ -5,7 +5,7 @@ PACKAGE = "packages/draw"
 
 MUTANTS = [
     # Pen.roc: sprites
-    ("a sprite ignores its angle", "Pen.roc", "{ x: at.x, y: at.y, z: 0 }, at.angle, flag_world)\n\n\t## A sprite that", "{ x: at.x, y: at.y, z: 0 }, 0, flag_world)\n\n\t## A sprite that"),
+    ("a sprite ignores its angle", "Pen.roc", "sprite = |pen, s, at| quad(pen, s, { x: at.x, y: at.y, z: 0 }, at.angle,", "sprite = |pen, s, at| quad(pen, s, { x: at.x, y: at.y, z: 0 }, 0,"),
     ("glow covers", "Pen.roc", "flag_world + flag_add)", "flag_world)"),
     ("a disc is a box", "Pen.roc", "flag_world + flag_round)", "flag_world)"),
     ("a sprite in 3D is flat", "Pen.roc", "{ x: at.x, y: at.y, z: at.z }, 0, flag_world)", "{ x: at.x, y: at.y, z: 0 }, 0, flag_world)"),
@@ -95,6 +95,7 @@ MUTANTS = [
     ("a capsule has its extent twice", "Models.roc", "	if number == capsule_row {\n		{ x: look.sx", "	if number == 77 {\n		{ x: look.sx"),
     ("the material is lost", "Models.roc", "row.material0.bitwise_and(0xFFFF) + (if", "0 + (if"),
     ("the store is drawn at its last step", "Models.roc", "store.fold_drawn3(alpha, { records", "store.fold_drawn3(1, { records"),
+    ("the library stays after a skip", "Models.roc", "skip = |m| { ..m, table: NoLibrary }", "skip = |m| m"),
     ("the library stays after a draw", "Models.roc", "			_ => ({ table: NoLibrary, view", "			_ => ({ table, view"),
     ("the shadow pipelines change places", "Models.roc", "[pair(0, 3), pair(1, 4), pair(2, 3)]", "[pair(0, 4), pair(1, 3), pair(2, 3)]"),
     ("skinned pipelines have the wrong stride", "Models.roc", ".concat(shapes_of(stage, 28))", ".concat(shapes_of(stage, 20))"),

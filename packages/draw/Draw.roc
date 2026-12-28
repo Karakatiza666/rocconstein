@@ -4,7 +4,10 @@ import gpu.Gfx
 import rb.Store
 import stage.Stage
 import text.Book
-import "sprite.wgsl" as sprite_source : Str
+import "sprite.wgsl" as sprite_file : Str
+
+sprite_source : Str
+sprite_source = Gfx.wgsl(sprite_file)
 
 ## Sprites and text of a frame, from stores and from functions, in any phase of the `Stage` but
 ## `Casters`.

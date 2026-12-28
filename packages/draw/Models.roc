@@ -12,7 +12,10 @@ import math.Math
 import math.Vec3
 import rb.Store
 import stage.Stage
-import "model.wgsl" as model_source : Str
+import "model.wgsl" as model_file : Str
+
+model_source : Str
+model_source = Gfx.wgsl(model_file)
 
 ## All model instances of a frame, from any number of stores: one draw for each level of detail
 ## of each model, in the main picture and in each shadow cascade.
@@ -413,6 +416,11 @@ Models :: {
 			_ => ({ table: NoLibrary, view, records, main, cast, glass, counts, order, poses }, stage)
 		}
 	}
+
+	## End a frame that does not `draw`. Without it the models keep the library of the frame, and
+	## the next change of the library copies its lists.
+	skip : Models -> Models
+	skip = |m| { ..m, table: NoLibrary }
 
 	## The instances of the frame that are in the picture or cast a shadow. An attached one
 	## counts twice.
@@ -1190,6 +1198,16 @@ expect {
 	(m1, _) = fill_one(Models.new(1)).draw(s1, test_handles)
 	(_, s2) = fill_one(m1).draw(s1, test_handles)
 	draws_of(s2.finish().commands(), 1) == [[36, 1, 0, 0, 0]]
+}
+
+# A frame that ends with `skip` takes and draws nothing more, and the next one draws again.
+expect {
+	s1 = test_stage(test_config)
+	box = |m| m.one(Look.box(1, 1, 1, 0), still(0, 0, 0))
+	skipped = box(Models.new(1).begin(test_library({}), s1.eye_of())).skip()
+	(m2, s2) = box(skipped).draw(s1, test_handles)
+	(_, s3) = box(m2.begin(test_library({}), s1.eye_of())).draw(s1, test_handles)
+	box(skipped).count() == 1 and s2.finish().stats().items == 0 and draws_of(s3.finish().commands(), 1) == [[36, 1, 0, 0, 0]]
 }
 
 # A frame buffer that is too small for the records draws nothing.

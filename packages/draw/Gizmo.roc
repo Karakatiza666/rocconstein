@@ -4,7 +4,10 @@ import math.Quat
 import math.Vec3
 import rb.Store
 import stage.Stage
-import "gizmo.wgsl" as gizmo_source : Str
+import "gizmo.wgsl" as gizmo_file : Str
+
+gizmo_source : Str
+gizmo_source = Gfx.wgsl(gizmo_file)
 
 ## Lines for debugging: boxes, balls, capsules, axes and arrows, in the world. Models hide them.
 ## It works in all three pictures. In a flat view z has no effect.

@@ -8,14 +8,38 @@ import gpu.Gfx
 import math.Camera
 import math.Math
 import math.Vec3
-import "bloom.wgsl" as bloom_source : Str
-import "display.wgsl" as display_source : Str
-import "layout.wgsl" as layout_source : Str
-import "light.wgsl" as light_source : Str
-import "show_direct.wgsl" as show_direct : Str
-import "show_flat.wgsl" as show_flat : Str
-import "show_hdr.wgsl" as show_hdr : Str
-import "view.wgsl" as view_source : Str
+import "bloom.wgsl" as bloom_file : Str
+import "display.wgsl" as display_file : Str
+import "layout.wgsl" as layout_file : Str
+import "light.wgsl" as light_file : Str
+import "show_direct.wgsl" as show_direct_file : Str
+import "show_flat.wgsl" as show_flat_file : Str
+import "show_hdr.wgsl" as show_hdr_file : Str
+import "view.wgsl" as view_file : Str
+
+bloom_source : Str
+bloom_source = Gfx.wgsl(bloom_file)
+
+display_source : Str
+display_source = Gfx.wgsl(display_file)
+
+layout_source : Str
+layout_source = Gfx.wgsl(layout_file)
+
+light_source : Str
+light_source = Gfx.wgsl(light_file)
+
+show_direct : Str
+show_direct = Gfx.wgsl(show_direct_file)
+
+show_flat : Str
+show_flat = Gfx.wgsl(show_flat_file)
+
+show_hdr : Str
+show_hdr = Gfx.wgsl(show_hdr_file)
+
+view_source : Str
+view_source = Gfx.wgsl(view_file)
 
 ## The frame of a game: one command list with all passes, and one buffer with all data that the
 ## CPU makes for the picture.

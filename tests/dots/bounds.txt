@@ -1,0 +1,4 @@
+# The most Roc allocations, requested bytes and largest request of one step of examples/dots, as
+# tests/copies/run.sh counts them. The three are the lists of `Game.Spec` (stores, phases, huds),
+# which the compiler makes again in each turn when the spec is a field of another record.
+dots 3 344 168

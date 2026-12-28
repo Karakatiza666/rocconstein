@@ -125,7 +125,7 @@ Dots :: [].{
 			rocks: Store.with_capacity(256),
 			sparks: Store.with_capacity(1024),
 			pops: Store.with_capacity(64),
-			stars: sky(Store.with_capacity(1000), 0, dice),
+			stars: Dots.sky(Store.with_capacity(1000), 0, 1000, dice),
 			near: Near.new({ cell: 64, room: 256 }),
 			part,
 			score: 0,
@@ -134,6 +134,14 @@ Dots :: [].{
 			dice,
 		}
 		if (part == Title) { ..w, rocks: rain(w.rocks, 0, 7, dice) } else w
+	}
+
+	## `n` more stars.
+	sky : Store(Star), U64, U64, U32 -> Store(Star)
+	sky = |all, i, n, dice| {
+		a = Things.next(dice)
+		b = Things.next(a)
+		if (i < n) Dots.sky(all.spawn(Star.new(a, b)).0, i + 1, n, b) else all
 	}
 
 	## Whether the menu is on the page.
@@ -326,13 +334,6 @@ rain : Store(Rock), U64, U64, U32 -> Store(Rock)
 rain = |all, i, n, dice| {
 	a = Things.next(dice)
 	if (i < n) rain(all.spawn(Rock.fall(i, n, a)).0, i + 1, n, a) else all
-}
-
-sky : Store(Star), U64, U32 -> Store(Star)
-sky = |all, i, dice| {
-	a = Things.next(dice)
-	b = Things.next(a)
-	if (i < 1000) sky(all.spawn(Star.new(a, b)).0, i + 1, b) else all
 }
 
 # ------------------------------------------------------------ picture

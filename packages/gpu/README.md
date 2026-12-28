@@ -34,6 +34,8 @@ Only step 3 needs the reify compiler. The output has a hash of its sources and o
 - A kernel has 64 invocations in a workgroup and stops at the end of its result.
 - A read past the end of an input gives 0 on the CPU, and any item of the buffer on a GPU. Do not use such a read.
 - Integer `+`, `-` and `*` stop the program on overflow on the CPU and wrap on the GPU. Use `plus_wrap` and the like where a value can wrap.
+- Avoid an `if` in a small function that a kernel calls many times. The pose kernel of `packages/anim` had 48 such calls in one loop turn, and SwiftShader, the software GPU of the web tests, did not compile it in 100 seconds. Without the branch it took under 1 second.
+- After a loop that changes a record `var`, do not pass the whole record to a function. The translator refuses it. Pass a new record made from its fields, as at the end of `Pose.pose` in `packages/anim`.
 - Kernels with atomics, workgroup memory or several outputs stay in WGSL.
 
 ## Limits

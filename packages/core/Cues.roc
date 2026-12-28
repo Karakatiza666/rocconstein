@@ -36,22 +36,27 @@ Cues(c) :: {
 	new : { room : U64, window : U64 } -> Cues(c)
 	new = |{ room, window }| { items: List.with_capacity(room), tick: 0, next: 1, window, room, doubts: 0, seek: 0, lost: 0 }
 
-	## The news of the frame, in the order in which the steps made them.
+	## The news of the frame, in the order in which the steps made them. Many consumers can fold.
+	## The body is a `while` loop, because a `for` loop over `q.items` keeps the list in use after
+	## the loop with nightly-2026-12-16, and then `sent` copies it (tests/copies, case `calm`).
 	fold : Cues(c), a, (a, Cues.News(c) -> a) -> a
 	fold = |q, init, f| {
-		var $a = init
-		for c in q.items {
-			match c.state {
-				New => {
-					$a = f($a, Start({ id: c.id, tick: c.tick, what: c.what }))
+		n = q.items.len()
+		var $acc = init
+		var $i = 0.U64
+		while $i < n {
+			match q.items.get($i) {
+				Ok({ id, tick, key: _, state: New, what }) => {
+					$acc = f($acc, Start({ id, tick, what }))
 				}
-				Doubt => if c.tick <= q.tick {
-					$a = f($a, Stop(c.id))
+				Ok({ id, tick, key: _, state: Doubt, what: _ }) => if tick <= q.tick {
+					$acc = f($acc, Stop(id))
 				}
-				Sent => {}
+				_ => {}
 			}
+			$i = $i + 1
 		}
-		$a
+		$acc
 	}
 
 	## How many cues found no room since the start.
@@ -89,28 +94,29 @@ Cues(c) :: {
 	sent = |q| {
 		{ items, tick, next, window, room, doubts: _, seek: _, lost } = q
 		if window == 0 {
-			return { items: items.clear(), tick, next, window, room, doubts: 0, seek: 0, lost }
-		}
-		n = items.len()
-		var $items = items
-		var $kept = 0.U64
-		var $doubts = 0.U64
-		var $i = 0.U64
-		while $i < n {
-			match $items.get($i) {
-				Ok(c) => {
-					stopped = c.state == Doubt and c.tick <= tick
-					if c.tick + window > tick and !stopped {
-						$items = $items.set($kept, { ..c, state: if (c.state == New) Sent else c.state }) ?? []
-						$doubts = $doubts + (if (c.state == Doubt) 1 else 0)
-						$kept = $kept + 1
+			{ items: items.clear(), tick, next, window, room, doubts: 0, seek: 0, lost }
+		} else {
+			n = items.len()
+			var $items = items
+			var $kept = 0.U64
+			var $doubts = 0.U64
+			var $i = 0.U64
+			while $i < n {
+				match $items.get($i) {
+					Ok(c) => {
+						stopped = c.state == Doubt and c.tick <= tick
+						if c.tick + window > tick and !stopped {
+							$items = $items.set($kept, { ..c, state: if (c.state == New) Sent else c.state }) ?? []
+							$doubts = $doubts + (if (c.state == Doubt) 1 else 0)
+							$kept = $kept + 1
+						}
 					}
+					Err(_) => {}
 				}
-				Err(_) => {}
+				$i = $i + 1
 			}
-			$i = $i + 1
+			{ items: truncate($items, $kept), tick, next, window, room, doubts: $doubts, seek: 0, lost }
 		}
-		{ items: truncate($items, $kept), tick, next, window, room, doubts: $doubts, seek: 0, lost }
 	}
 
 	## Engine: the steps after `tick` did not happen. What went out for them is in doubt until the

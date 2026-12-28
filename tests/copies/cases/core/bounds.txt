@@ -1,0 +1,24 @@
+# The most Roc allocations, requested bytes and largest request of one turn after the warm-up,
+# less the new box of the model, on every target (tests/copies/run.sh). One row per case of
+# app.roc, in its order: <name> <allocs> <bytes> <largest>. Both entity counts must give the
+# same three numbers (a copy grows with the entity count). Raise a bound only with the
+# approval of the maintainer.
+step1 0 0 0
+step4 0 0 0
+step5 0 0 0
+step8 0 0 0
+phases 0 0 0
+keep 0 0 0
+back4 0 0 0
+back8 0 0 0
+handlers 0 0 0
+calm 0 0 0
+captured 0 0 0
+# The lists of the stores and of the phases of the spec.
+built 2 728 544
+solid 0 0 0
+near 0 0 0
+storm 0 0 0
+# One copy of the items of the store: 16 bytes for each of 10,000 entities.
+worldfold 1 170000 170000 known: a fold with the world as the start value
+worldfold2 1 170000 170000 known: a fold with the world as the start value

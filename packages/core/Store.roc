@@ -48,8 +48,8 @@ Store(e) :: {
 	}
 
 	## Engine: a value that is read (`r`) and a value that goes on (`q`), for `each_with`.
-	## `pad` is an empty list. Without it, nightly-2026-12-16 copies `q` when `r` holds only
-	## numbers (tests/copies, case `calm`).
+	## `pad` is an empty list. A design probe with nightly-2026-12-16 copied `q` without it when
+	## `r` held only numbers. The cases of tests/copies pass without it too.
 	Both(r, a) : { r : r, q : a, pad : List(U8) }
 
 	## Engine: what a look into a store through a lens gives (`Game.store`).
@@ -142,14 +142,17 @@ Store(e) :: {
 	## The first entity in dense order for which `f` is true.
 	find : Store(e), (e -> Bool) -> Try(Store.Id, [None])
 	find = |s, f| {
+		n = s.items.len()
 		var $i = 0.U64
-		for item in s.items {
-			if f(item) {
-				return Ok(id_of(s.slot_of, s.gens, $i))
+		var $found = Err(None)
+		while $i < n {
+			if s.items.get($i).map_ok(f) == Ok(True) {
+				$found = Ok(id_of(s.slot_of, s.gens, $i))
+				break
 			}
 			$i = $i + 1
 		}
-		Err(None)
+		$found
 	}
 
 	## The first `n` entities for which `f` is true, as the rows of a template. The key of a row
@@ -157,15 +160,16 @@ Store(e) :: {
 	## each step.
 	rows : Store(e), U64, (e -> Bool) -> List({ key : Str, item : e })
 	rows = |s, n, f| {
-		var $rows = List.with_capacity(n.min(s.items.len()))
+		have = s.items.len()
+		var $rows = List.with_capacity(n.min(have))
 		var $i = 0.U64
-		for item in s.items {
-			if $rows.len() == n {
-				break
-			}
-			if f(item) {
-				{ slot, gen } = id_of(s.slot_of, s.gens, $i)
-				$rows = $rows.append({ key: "${slot.to_str()}.${gen.to_str()}", item })
+		while $i < have and $rows.len() < n {
+			match s.items.get($i) {
+				Ok(item) => if f(item) {
+					{ slot, gen } = id_of(s.slot_of, s.gens, $i)
+					$rows = $rows.append({ key: "${slot.to_str()}.${gen.to_str()}", item })
+				}
+				Err(_) => {}
 			}
 			$i = $i + 1
 		}
@@ -461,13 +465,7 @@ id_of = |slot_of, gens, i| {
 
 # The items of `from` in the memory of `to`.
 refill : List(a), List(a) -> List(a)
-refill = |to, from| {
-	var $l = to.clear()
-	for x in from {
-		$l = $l.append(x)
-	}
-	$l
-}
+refill = |to, from| from.fold(to.clear(), |l, x| l.append(x))
 
 no_dense : U32
 no_dense = 0xFFFF_FFFF

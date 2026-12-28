@@ -43,11 +43,5 @@ Events(ev) :: { list : List(ev) }.{
 
 	## Engine: the events of `src` in the list of `q`.
 	copy_from : Events(ev), Events(ev) -> Events(ev)
-	copy_from = |{ list }, src| {
-		var $l = list.clear()
-		for ev in src.list {
-			$l = $l.append(ev)
-		}
-		{ list: $l }
-	}
+	copy_from = |{ list }, src| { list: src.list.fold(list.clear(), |l, ev| l.append(ev)) }
 }

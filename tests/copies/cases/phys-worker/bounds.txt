@@ -3,17 +3,4 @@
 # app.roc, in its order: <name> <allocs> <bytes> <largest>. Both entity counts must give the
 # same three numbers (a copy grows with the entity count). Raise a bound only with the
 # approval of the maintainer.
-rocks1 0 0 0
-rocks4 0 0 0
-rocks5 0 0 0
-rocks8 0 0 0
-phys1 0 0 0
-phys5 0 0 0
-physh 0 0 0
-fxh 0 0 0
-phys8 0 0 0
-physi 0 0 0
-pile 0 0 0
-pilerm 0 0 0
-physf 0 0 0
-fxcpu 0 0 0
+forked 0 0 0

@@ -37,7 +37,8 @@ def run(root, roc, package, mutant):
         with open(path, "w") as f:
             f.write(text.replace(old, new, 1))
         # -j1: nightly-2026-12-16 can segfault when its own threads lower with --specialize=yes.
-        cmd = [roc, "test", "-j1", "--specialize=yes", os.path.join(package, "main.roc")]
+        # --no-cache: a cached run can crash or give the result of the text before the edit.
+        cmd = [roc, "test", "--no-cache", "-j1", "--specialize=yes", os.path.join(package, "main.roc")]
         for attempt in (1, 2):
             try:
                 test = subprocess.run(cmd, cwd=work, capture_output=True, text=True, timeout=300)

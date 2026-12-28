@@ -3,7 +3,8 @@
 // tests/gpu/run.sh: node run.mjs <roc-boink checkout> <dump of roc test>
 //
 // On SwiftShader, every word of the buffers of a case is that of the CPU after each frame:
-// SwiftShader rounds each operation as the CPU does.
+// SwiftShader rounds each operation as the CPU does. The frames run once more with 4 and with 5 of
+// them in one command list, as in a turn with several steps, and give the same words.
 // GPU=hw runs on the Vulkan device of the machine. WGSL lets a GPU round in other ways, and a long
 // run makes such a difference large, so the bits of a run are not compared there. Each dispatch
 // is checked alone, from the state of the reference before it (steps.mjs).
@@ -12,6 +13,9 @@
 //
 // CONTROL='from=>to' changes that text in every kernel (with GPU=hw not in the reference): the
 // cases that use it must then fail.
+// CONTROL=early runs all writes of a list before its first dispatch, as `queue.writeBuffer` does
+// before a submit: the cases that write other data in each frame must then fail with several
+// frames in a list.
 import http from 'node:http';
 import { createReadStream } from 'node:fs';
 import path from 'node:path';
@@ -94,11 +98,12 @@ async function replay(c) {
     for (const b of writes) { all.set(b, at); at += b.length; }
     const upload = d.createBuffer({ size: all.length, usage: U.COPY_SRC | U.COPY_DST });
     d.queue.writeBuffer(upload, 0, all);
+    if (c.early) cmds.filter(([op]) => op === 'write').forEach(([, id, offset], k) => d.queue.writeBuffer(bufs.get(id), offset, writes[k]));
     at = 0;
     const enc = d.createCommandEncoder();
     for (let i = 0; i < cmds.length; i++) {
       const [op, ...a] = cmds[i];
-      if (op === 'write') { const n = a[2].length / 2; enc.copyBufferToBuffer(upload, at, bufs.get(a[0]), a[1], n); at += n; }
+      if (op === 'write') { if (c.early) continue; const n = a[2].length / 2; enc.copyBufferToBuffer(upload, at, bufs.get(a[0]), a[1], n); at += n; }
       else if (op === 'clear') enc.clearBuffer(bufs.get(a[0]), a[1], a[2] || undefined);
       else if (op === 'copy') enc.copyBufferToBuffer(bufs.get(a[0]), a[1], bufs.get(a[2]), a[3], a[4]);
       else if (op === 'dispatch' || op === 'dispatch_indirect') {
@@ -172,6 +177,13 @@ async function replay(c) {
   return { frames, errors, dispatches, draw, info: `${adapter.info.vendor} ${adapter.info.architecture}` };
 }
 
+// The frames of a case, `n` in one list, with the buffers after the last of them.
+function together(frames, n) {
+  const lists = [];
+  for (let i = 0; i < frames.length; i += n) lists.push(frames.slice(i, i + n));
+  return lists;
+}
+
 // The words of a run that are not those of the CPU, and the largest relative difference.
 function compare(c, got) {
   let equal = 0, differ = 0, maxRel = 0, first = '';
@@ -203,14 +215,15 @@ const hardware = onHardware ? ['--use-angle=vulkan', '--enable-features=Vulkan']
 const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu', ...hardware], env: browserEnv(), headless: true });
 const page = await browser.newPage();
 await page.goto(`http://127.0.0.1:${server.address().port}/`);
-const [from, to] = (process.env.CONTROL ?? '').split('=>');
+const early = process.env.CONTROL === 'early';
+const [from, to] = (early ? '' : process.env.CONTROL ?? '').split('=>');
 let cases = 0, bad = 0, changed = 0;
 for await (const line of createInterface({ input: createReadStream(dump), crlfDelay: Infinity })) {
   if (!line.includes('CASE {')) continue;
   const c = parse(line);
   if (process.env.ONLY && !new RegExp(process.env.ONLY).test(c.name)) continue;
   cases++;
-  if (process.env.CONTROL) for (const k of c.kernels) {
+  if (to !== undefined) for (const k of c.kernels) {
     if (k.source.includes(from)) changed++;
     k.reference = k.source;
     k.source = k.source.replaceAll(from, to);
@@ -233,6 +246,13 @@ for await (const line of createInterface({ input: createReadStream(dump), crlfDe
     const r = compare(c, got);
     said.push(`${c.frames.length} frames (${got.info}): words equal ${r.equal}, not equal ${r.differ}, largest relative difference ${r.maxRel.toExponential(2)}`);
     if (!onHardware && r.differ) problems.push(r.first);
+    if (!onHardware && frames.length > 1) for (const n of [4, 5]) {
+      const many = await page.evaluate(replay, { buffers, kernels, frames: together(frames, n).map((l) => l.flat()), early });
+      problems.push(...many.errors.slice(0, 3));
+      const m = compare({ frames: together(c.frames, n).map((l) => l.at(-1)) }, many);
+      said.push(`${n} frames in a list: not equal ${m.differ}`);
+      if (m.differ) problems.push(`${n} frames in a list, ${m.first.replace('frame', 'list')}`);
+    }
     const rules = broken(c, got.frames);
     if (rules.count) said.push(`${rules.count} rules hold`);
     problems.push(...rules.problems.slice(0, 5));
@@ -249,6 +269,6 @@ for await (const line of createInterface({ input: createReadStream(dump), crlfDe
 }
 await browser.close();
 server.close();
-if (process.env.CONTROL) console.log(`CONTROL changed ${changed} kernel sources`);
+if (to !== undefined) console.log(`CONTROL changed ${changed} kernel sources`);
 console.log(`gpu twin: ${cases - bad} of ${cases} cases pass`);
 process.exit(bad || !cases ? 1 : 0);

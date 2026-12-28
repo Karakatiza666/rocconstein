@@ -15,6 +15,7 @@ import "light.wgsl" as light_file : Str
 import "show_direct.wgsl" as show_direct_file : Str
 import "show_flat.wgsl" as show_flat_file : Str
 import "show_hdr.wgsl" as show_hdr_file : Str
+import "tone.wgsl" as tone_file : Str
 import "view.wgsl" as view_file : Str
 
 bloom_source : Str
@@ -40,6 +41,13 @@ show_hdr = Gfx.wgsl(show_hdr_file)
 
 view_source : Str
 view_source = Gfx.wgsl(view_file)
+
+tone_neutral : Str
+tone_neutral = Gfx.wgsl(tone_file)
+
+# No curve: `to_srgb` clamps.
+tone_clamp : Str
+tone_clamp = "fn tone(c : vec3<f32>) -> vec3<f32> { return c; }\n"
 
 ## The frame of a game: one command list with all passes, and one buffer with all data that the
 ## CPU makes for the picture.
@@ -89,6 +97,12 @@ Stage :: {
 
 		## The size of the frame buffer. A room that does not fit is dropped.
 		frame_bytes : U64,
+
+		## How light above what a screen shows, and dark light, becomes a pixel. `PbrNeutral` is
+		## the tone mapping of Khronos: it rolls off bright light and takes the reflection of
+		## 0.04 away from dark colours, which makes them darker and more saturated. `Clamp` has
+		## no curve: each channel is cut off at 1.
+		tone : [PbrNeutral, Clamp],
 
 		## The colour behind everything, encoded as sRGB. `Hdr` maps its tone like that of all light.
 		clear : { r : F32, g : F32, b : F32, a : F32 },
@@ -190,6 +204,7 @@ Stage :: {
 		target: Surface,
 		samples: 1,
 		shadows: NoShadows,
+		tone: PbrNeutral,
 		frame_bytes: 4194304,
 		clear: { r: 0, g: 0, b: 0, a: 1 },
 		caps: { bc: Bool.False, astc: Bool.False, rg11b10: Bool.False, timestamps: Bool.False, texture_2d: 8192, layers: 256 },
@@ -244,7 +259,7 @@ Stage :: {
 			bias: { constant: 0, slope: 0 },
 			group0: if (is_flat) view_slots else lit_slots,
 			records: record_slots,
-			prelude: prelude_of(if (is_flat) show_flat else if (is_hdr) show_hdr else show_direct),
+			prelude: prelude_of(c, if (is_flat) show_flat else if (is_hdr) show_hdr else show_direct),
 		}
 		# The depth of the main pass is 1 at the near plane and 0 at infinity.
 		tested = |writes| if (is_flat) NoDepth else Depth({ compare: GreaterEqual, write: writes })
@@ -253,7 +268,7 @@ Stage :: {
 			Opaque => { ..main, depth: tested(Bool.True) }
 			Sky | Blend(_) | Debug => { ..main, depth: tested(Bool.False) }
 			Over | Screen => {
-				late = { ..main, prelude: prelude_of(show_flat) }
+				late = { ..main, prelude: prelude_of(c, show_flat) }
 				if is_hdr {
 					{ ..late, color_targets: [{ format: target_format(c), blend }], samples: 1, group0: view_slots }
 				} else if is_flat {
@@ -639,8 +654,11 @@ bloom_shape = |display, c, fragment, blend| { ..display, source: bloom_source, f
 bloom_group : U64 -> Gfx.Group
 bloom_group = |texture| { shape: 3, group: 1, entries: [Tex(texture), Samp(1)] }
 
-prelude_of : Str -> Str
-prelude_of = |show| view_source |> Str.concat(light_source) |> Str.concat(show)
+prelude_of : Stage.Config, Str -> Str
+prelude_of = |c, show| {
+	curve = if (c.tone == Clamp) tone_clamp else tone_neutral
+	view_source |> Str.concat(curve) |> Str.concat(light_source) |> Str.concat(show)
+}
 
 # The format of a pipeline target that is the target of the stage, and that of the main pass.
 target_format : Stage.Config -> Gfx.Colour
@@ -1528,6 +1546,13 @@ expect {
 expect {
 	ends = |c, phase, text| Stage.fit_of(c, phase, Replace).prelude.ends_with(text)
 	ends(Stage.solid, Opaque, show_hdr) and ends(Stage.solid, Over, show_flat) and ends(Stage.light_solid, Blend(1), show_direct) and ends(Stage.light_solid, Screen, show_flat) and ends(Stage.flat, Opaque, show_flat)
+}
+
+# The curve of the config is the one `tone` of the prelude.
+expect {
+	holds = |c, curve| Stage.fit_of(c, Opaque, Replace).prelude.contains(curve)
+	clamp = { ..Stage.light_solid, tone: Clamp }
+	holds(Stage.light_solid, tone_neutral) and !holds(Stage.light_solid, tone_clamp) and holds(clamp, tone_clamp) and !holds(clamp, tone_neutral)
 }
 
 # `fit` lowers what the device or the picture cannot do.

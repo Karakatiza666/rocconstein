@@ -163,7 +163,7 @@ camera = Camera.look_at({ x: 0, y: 1, z: 10 }, { x: 0, y: 1, z: 0 })
 
 # One pass into the canvas with 4 samples. No shadows.
 picture : Stage.Config
-picture = { ..Stage.light_solid, shadows: NoShadows, clear: { r: 0.55, g: 0.7, b: 0.9, a: 1 } }
+picture = { ..Stage.light_solid, tone: Clamp, shadows: NoShadows, clear: { r: 0.55, g: 0.7, b: 0.9, a: 1 } }
 
 spec : Kit.Spec(W, Act, {}, [Nothing])
 spec = { canvas: "board", picture, keys: Bindings.new([], []), game, start: world, show, models: Kit.draw_models }
@@ -206,8 +206,8 @@ bytes_of = |xs|
 show : W, Show -> Show
 show = |w, s|
 	s.eye(Deep(camera))
-		.light(Sun({ toward: { x: 0.3, y: 1, z: 0.5 }, colour: { x: 0.85, y: 0.85, z: 0.85 }, casts: False }))
-		.light(Ambient({ up: { x: 0.11, y: 0.11, z: 0.11 }, down: { x: 0.11, y: 0.11, z: 0.11 } }))
+		.light(Sun({ toward: { x: 0.3, y: 1, z: 0.5 }, colour: { x: 0.77, y: 0.77, z: 0.77 }, casts: False }))
+		.light(Ambient({ up: { x: 0.05, y: 0.05, z: 0.05 }, down: { x: 0.05, y: 0.05, z: 0.05 } }))
 		.models(w.probe)
 		.models(w.props)
 		.models(w.ring)

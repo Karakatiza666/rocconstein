@@ -542,7 +542,7 @@ unique : List(Str) -> List(Str)
 unique = |list|
 	list.fold(
 		{ seen: Dict.empty(), out: [] },
-		|{ seen, out }, t| if (seen.contains(t)) { seen, out } else { seen: seen.insert(t, {}), out: out.append(t) },
+		|{ seen, out }, t| if (seen.contains(t)) { seen, out } else { seen: seen.insert(t, 0.U64), out: out.append(t) },
 	).out
 
 # Split texts so that the pictures of a part take about half of a page.
@@ -782,10 +782,23 @@ glyph_cell = |sheet, g, px, spread, kind|
 # The cell of a unit of text and its way in em. A cell of 0 has no ink.
 Glyph : { cell : U32, advance : F32 }
 
-FontGlyphs : { glyphs : Dict(Str, Glyph), kerns : Dict(Str, F32) }
+# `index` has the place of a unit of text in `glyphs`, and `pairs` that of two neighbours in
+# `kerns`. All dictionaries of this file have one type, because the program gets the whole code of
+# `Dict` once for each type.
+FontGlyphs : { index : Dict(Str, U64), glyphs : List(Glyph), pairs : Dict(Str, U64), kerns : List(F32) }
 
 no_glyphs : FontGlyphs
-no_glyphs = { glyphs: Dict.empty(), kerns: Dict.empty() }
+no_glyphs = { index: Dict.empty(), glyphs: [], pairs: Dict.empty(), kerns: [] }
+
+glyph_of : FontGlyphs, Str -> Glyph
+glyph_of = |font, unit| font.glyphs.get(font.index.get(unit) ?? font.glyphs.len()) ?? { cell: 0, advance: 0 }
+
+kern_of : FontGlyphs, Str, Str -> F32
+kern_of = |font, left, right| font.kerns.get(font.pairs.get(pair(left, right)) ?? font.kerns.len()) ?? 0
+
+# Number the keys from `first`.
+numbered : Dict(Str, U64), List(Str), U64 -> Dict(Str, U64)
+numbered = |dict, keys, first| keys.fold_with_index(dict, |d, key, i| d.insert(key, first + i))
 
 Drawn : { cells : List(U8), next : U64, fonts : List(FontGlyphs), icons : List({ cell : List(U8), advance : F32 }) }
 
@@ -805,16 +818,28 @@ glyphs_of = |spec, tasks, sheets, places, first| {
 			}
 			Font(f) => {
 				both = task.glyphs.map2(sheet.glyphs, |text, g| (text, g))
-				inked = both.keep_if(|(text, g)| g.w > 0 and !blank.contains(text))
+				inked = both.keep_if(|(text, g)| has_ink(text, g))
 				old = $out.fonts.get(f) ?? no_glyphs
 				start = $out.next
-				advances = both.fold(old.glyphs, |d, (text, g)| d.insert(text, { cell: 0, advance: g.advance / em }))
-				glyphs = inked.fold_with_index(advances, |d, (text, g), i| d.insert(text, { cell: (start + i).to_u32_wrap(), advance: g.advance / em }))
-				kerns = sheet.kerns.fold(old.kerns, |d, k| d.insert(pair(k.left, k.right), k.advance / em))
+				made = both.fold(
+					{ glyphs: old.glyphs, next: start.to_u32_wrap() },
+					|{ glyphs, next }, (text, g)|
+						if has_ink(text, g) {
+							{ glyphs: glyphs.append({ cell: next, advance: g.advance / em }), next: next + 1 }
+						} else {
+							{ glyphs: glyphs.append({ cell: 0, advance: g.advance / em }), next }
+						},
+				)
+				font = {
+					index: numbered(old.index, task.glyphs, old.glyphs.len()),
+					glyphs: made.glyphs,
+					pairs: numbered(old.pairs, sheet.kerns.map(|k| pair(k.left, k.right)), old.kerns.len()),
+					kerns: old.kerns.concat(sheet.kerns.map(|k| k.advance / em)),
+				}
 				$out = {
 					cells: inked.fold($out.cells, |b, (_, g)| b.concat(one(g))),
 					next: start + inked.len(),
-					fonts: $out.fonts.set(f, { glyphs, kerns }) ?? [],
+					fonts: $out.fonts.set(f, font) ?? [],
 					icons: $out.icons,
 				}
 			}
@@ -822,6 +847,9 @@ glyphs_of = |spec, tasks, sheets, places, first| {
 	}
 	Ok($out)
 }
+
+has_ink : Str, Sheet.Glyph -> Bool
+has_ink = |text, g| g.w > 0 and !blank.contains(text)
 
 blank : List(Str)
 blank = [" ", "\u(A0)", "\u(3000)"]
@@ -884,7 +912,7 @@ steps = |em| ((em * 256).round_to_i32_try() ?? 0).to_u32_wrap()
 
 table_of : FontGlyphs -> { ascii : List(U32), digit : U32 }
 table_of = |font| {
-	of = |code| font.glyphs.get(Script.str_of([code])) ?? { cell: 0, advance: 0 }
+	of = |code| glyph_of(font, Script.str_of([code]))
 	ascii = List.repeat(32.U32, 95).map_with_index(
 		|p, i| {
 			g = of(p + i.to_u32_wrap())
@@ -924,11 +952,11 @@ lay_out = |spec, text_of, fonts, widths| {
 				Text(t) => {
 					units = if (leftward) whole_units(t).rev() else if (whole) whole_units(t) else Script.units(t).map(|u| u.text)
 					for unit in units {
-						g = glyphs.glyphs.get(unit) ?? { cell: 0, advance: 0 }
+						g = glyph_of(glyphs, unit)
 						if g.cell == 0 and g.advance == 0 {
 							return Err(NoGlyph("${item.key}: ${unit}"))
 						}
-						kern = glyphs.kerns.get(pair($line.last, unit)) ?? 0
+						kern = kern_of(glyphs, $line.last, unit)
 						$line = advance($line, g.cell, g.advance, kern, unit)
 					}
 				}
@@ -938,8 +966,9 @@ lay_out = |spec, text_of, fonts, widths| {
 			return Err(BadText("${item.key}: longer than 127 em"))
 		}
 		count = $line.runs.len() - first
-		before = if (parts.contains(Number)) $line.before else count
-		$spans = $spans.concat([first.to_u32_wrap(), count.to_u32_wrap(), before.to_u32_wrap(), steps($line.at), steps($line.x), font.to_u32_wrap()])
+		# The number of a text without `{n}` comes after the text.
+		(before, number_at) = if (parts.contains(Number)) ($line.before, $line.at) else (count, $line.x)
+		$spans = $spans.concat([first.to_u32_wrap(), count.to_u32_wrap(), before.to_u32_wrap(), steps(number_at), steps($line.x), font.to_u32_wrap()])
 		$runs = $line.runs
 	}
 	Ok({ spans: $spans, runs: $runs })
@@ -1116,7 +1145,7 @@ expect {
 expect {
 	b = build_with(test_spec, test_text, pictures_of_test)?
 	run = b.book.run(Book.word(test_spec, "go"))
-	run.first == 4 and run.count == 3 and run.before == 3 and run.font == 1 and places_of(b.book, Book.word(test_spec, "go")) == [0, 128, 256] and run.width == 384
+	run.first == 4 and run.count == 3 and run.before == 3 and run.at == 384 and run.font == 1 and places_of(b.book, Book.word(test_spec, "go")) == [0, 128, 256] and run.width == 384
 }
 
 # The ids of a spec are good for each language.

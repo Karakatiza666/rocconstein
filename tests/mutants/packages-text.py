@@ -51,8 +51,12 @@ MUTANTS = [
     ("kerning over a number", "Book.roc", "at: $line.x, last: \"\" }", "at: $line.x }"),
     ("no kerning", "Book.roc", "x = line.x + kern\n", "x = line.x\n"),
     ("a missing glyph is left out", "Book.roc", "if g.cell == 0 and g.advance == 0 {", "if Bool.False {"),
+    ("a kern of the wrong pair", "Book.roc", "font.pairs.get(pair(left, right)) ?? font.kerns.len()", "font.pairs.get(pair(right, left)) ?? font.kerns.len()"),
+    ("the glyphs of the second sheet lie on the first", "Book.roc", "numbered(old.index, task.glyphs, old.glyphs.len())", "numbered(old.index, task.glyphs, 0)"),
+    ("a glyph with no ink takes a cell", "Book.roc", "glyphs.append({ cell: 0, advance: g.advance / em }), next }", "glyphs.append({ cell: 0, advance: g.advance / em }), next: next + 1 }"),
+    ("a number lies on the text without {n}", "Book.roc", "else (count, $line.x)", "else (count, 0)"),
     ("a text of any length", "Book.roc", "if $line.x > 127 {", "if Bool.False {"),
-    ("a text without a number is split at 0", "Book.roc", "if (parts.contains(Number)) $line.before else count", "$line.before"),
+    ("a text without a number is split at 0", "Book.roc", "($line.before, $line.at) else (count, $line.x)", "($line.before, $line.at) else (0, $line.x)"),
     # Book.roc: labels
     ("a label larger than its slot", "Book.roc", "if sheet.width > place.width or sheet.height > place.height {", "if sheet.width > place.width {"),
     ("a label of one texel", "Book.roc", "if (smaller < 8) 0 else smaller", "smaller"),

@@ -123,8 +123,10 @@ run_to : Run, U64, (U64 -> U64) -> Run
 run_to = |r, end, input| {
 	var $game = r.game
 	var $ring = r.ring
-	while Game.tick($game) < end {
-		(g, _) = Game.one(spec, $game, input(Game.tick($game) + 1), {})
+	var $tick = Game.tick($game)
+	while $tick < end {
+		$tick = $tick + 1
+		(g, _) = Game.one(spec, $game, input($tick), {})
 		$game = g
 		$ring = $ring.keep($game, copy_w)
 	}

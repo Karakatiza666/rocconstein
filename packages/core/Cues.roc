@@ -218,6 +218,13 @@ expect {
 	told(again) == [] and told(again.sent().begin(5)) == []
 }
 
+# The window of 4 covers a rollback of 4 steps right after the frame of the last of them.
+expect {
+	each_step = |q| [1, 2, 3, 4].fold(q, |acc, tick| at_step(acc, tick, [A(tick)]).sent())
+	again = [1, 2, 3, 4].fold(each_step(fresh({})).rewind(0), |acc, tick| at_step(acc, tick, [A(tick)]))
+	told(again) == []
+}
+
 # Two equal cues in the first run and three in the second: one starts. One in the second: one stops.
 expect {
 	q = at_step(fresh({}), 1, [A(1), A(1)]).sent()

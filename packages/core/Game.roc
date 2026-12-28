@@ -622,7 +622,7 @@ Ball := { x : F32, v : F32, life : U8 }.{
 	age : Ball, Game.Ctx(Bool), U64, Out(Ev, Note) -> (Ball, Out(Ev, Note))
 	age = |b, _, waves, out| {
 		life = b.life - 1
-		({ ..b, life }, if (life == 0) out.emit(Last(waves)).cue(Bye(b.x)) else out)
+		({ ..b, life }, if (life == 0) out.emit(Last(waves * 100 + out.me().parts().slot.to_u64())).cue(Bye(b.x)) else out)
 	}
 }
 
@@ -778,10 +778,10 @@ expect {
 	g5 = play(g4, 1050, False)
 	name = |ev| match ev {
 		Last(n) => n
-		Swept(n) => 100 + n
+		Swept(n) => n
 		Echo(_) => 0
 	}
-	g4.user.heard.map(name) == [1, 1] and g4.events.len() == 2 and g5.user.heard.map(name) == [1, 1, 100 + 0x1_0000_0001, 101] and g5.events.len() == 0
+	g4.user.heard.map(name) == [100, 101] and g4.events.len() == 2 and g5.user.heard.map(name) == [100, 101, 0x1_0000_0001, 1] and g5.events.len() == 0
 }
 
 # The cues of a turn have their steps, and `sent` ends them.
@@ -854,6 +854,7 @@ expect {
 # ------------------------------------------------------------ modes
 
 # Seven turns of one phase make the same step as one turn, with the press of the first of them.
+# A press in the pause between them does not count.
 expect {
 	start0 = turns([1000])
 	whole = play(start0, 1010, True)
@@ -861,8 +862,10 @@ expect {
 	half = one_phase(one_phase(one_phase(start0, True), False), False)
 	paused = play(half, 1500, True)
 	done = [1, 2, 3, 4].fold(paused, |g, _| one_phase(g, False))
+	quiet = play(Game.set_mode(play(new_game({}), 1000, False), Phases(2)), 1000, False)
+	unpressed = play(Game.set_mode(play(quiet, 1500, True), Phases(9)), 1500, False)
 	Game.phase(half) == 3 and Game.phase(paused) == 3 and Game.tick(paused) == 0 and Game.phase(done) == 0 and Game.tick(done) == 1
-		and done.user.steps == [1] and done.user.presses == 1 and xs(done) == xs(whole) and Game.changed(half) == 0
+		and unpressed.user.presses == 0 and done.user.steps == [1] and done.user.presses == 1 and xs(done) == xs(whole) and Game.changed(half) == 0
 }
 
 # `Phases` with more entries than the step has stops at its end. A step that `Phases` began ends

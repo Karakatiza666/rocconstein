@@ -34,7 +34,7 @@ MUTANTS = [
     ("each skips the last entity", "Store.roc", "\t\twhile $i < n {\n\t\t\t$items = $items.update($i, g) ?? []", "\t\twhile $i + 1 < n {\n\t\t\t$items = $items.update($i, g) ?? []"),
     ("snapshot keeps the old pose", "Store.roc", "$prev = $prev.set($i, pose) ?? []", "$prev = $prev"),
     ("sweep keeps the dead", "Store.roc", "Ok(item) => !item.alive()", "Ok(item) => !item.alive() and False"),
-    ("sweep skips index 0", "Store.roc", "\twhile $i > 0 {\n\t\t\t$i = $i - 1", "\twhile $i > 1 {\n\t\t\t$i = $i - 1"),
+    ("sweep skips index 0", "Store.roc", "\t\twhile $i > 0 {\n\t\t\t$i = $i - 1\n\t\t\tdead", "\t\twhile $i > 1 {\n\t\t\t$i = $i - 1\n\t\t\tdead"),
     ("remove takes the last, not the dead", "Store.roc", "items: pop(items.swap(i, last) ?? []),", "items: pop(items),"),
     ("remove leaves the start pose of the dead", "Store.roc", "prev: pop(prev.swap(i, last) ?? []),", "prev: pop(prev),"),
     ("the moved entity keeps its old dense index", "Store.roc", "dense_of: dense_of.set(moved.to_u64(), i.to_u32_wrap()) ?? [],", "dense_of,"),
@@ -56,10 +56,12 @@ MUTANTS = [
     ("a copy keeps its old free slots", "Store.roc", "free: refill(free, src.free),", "free,"),
     ("a copy keeps its old start poses", "Store.roc", "prev: refill(prev, src.prev),", "prev,"),
     ("a copy keeps its old 3D start poses", "Store.roc", "prev3: refill(prev3, src.prev3),", "prev3,"),
-    ("refill appends to the old content", "Store.roc", "from.fold(to.clear(), |l, x| l.append(x))", "from.fold(to, |l, x| l.append(x))"),
+    # The same edit in `refill` would double the lists of `Rewind` in each step.
+    ("a copy keeps its old id table", "Store.roc", "dense_of: refill(dense_of, src.dense_of),", "dense_of,"),
     ("a save with a slot twice is taken", "Store.roc", "if $dense_of.get(slot.to_u64()) != Ok(no_dense) {", "if slot.to_u64() >= gens.len() {"),
     ("a save with a wrong number of slots is taken", "Store.roc", "if slots.len() != items.len() or slots.len() + free.len() != gens.len() {", "if False {"),
     ("a loaded store has no start poses", "Store.roc", "prev: s.items.fold(s.prev, |l, item| l.append(item.pose()))", "prev: s.prev"),
+    ("a loaded 3D store has no start poses", "Store.roc", "prev3: s.items.fold(s.prev3, |l, item| l.append(item.pose3()))", "prev3: s.prev3"),
     # Game.roc: the clock
     ("the clock ignores max_steps", "Game.roc", "((acc // spec.step_ns).min(spec.max_steps), acc % spec.step_ns, 0)", "(acc // spec.step_ns, acc % spec.step_ns, 0)"),
     ("the clock keeps no rest", "Game.roc", "((acc // spec.step_ns).min(spec.max_steps), acc % spec.step_ns, 0)", "((acc // spec.step_ns).min(spec.max_steps), 0, 0)"),
@@ -160,6 +162,6 @@ MUTANTS = [
     ("the 3D position is not mixed", "Store.roc", "{ x: mix(a.x, b.x, t), y: mix(a.y, b.y, t), z: mix(a.z, b.z, t), qx: qx / len", "{ x: b.x, y: mix(a.y, b.y, t), z: mix(a.z, b.z, t), qx: qx / len"),
     ("spawn3 gives a reused slot generation 0", "Store.roc", "id = { slot, gen: gens.get(slot.to_u64()) ?? 0 }", "id = { slot, gen: 0 }"),
     # Game.roc: 3D stores
-    ("store3 keeps no start poses", "Game.roc", "snap: |w| (lens.over)(w, |s| s.snapshot3()),", "snap: |w| w,"),
-    ("store3 does not sweep", "Game.roc", "\t\tsnap: |w| (lens.over)(w, |s| s.snapshot3()),\n\t\tsweep: |w| (lens.over)(w, |s| s.sweep()),", "\t\tsnap: |w| (lens.over)(w, |s| s.snapshot3()),\n\t\tsweep: |w| w,"),
+    ("store3 keeps no start poses", "Game.roc", "(s.snapshot3(), Done)", "(s, Done)"),
+    ("store3 does not sweep", "Game.roc", "part3_of(name, lens, |g| sweep_all(g, lens))", "part3_of(name, lens, |g| g)"),
 ]

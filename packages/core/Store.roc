@@ -304,7 +304,7 @@ Store(e) :: {
 		$s
 	}
 
-	## Engine: append an entity. A slot that the sweep freed is used again.
+	## Append an entity, and give its id. A slot that the sweep freed is used again.
 	spawn : Store(e), e -> (Store(e), Store.Id) where [e.pose : e -> Store.Pose]
 	spawn = |s, item| {
 		{ items, prev, prev3, slot_of, dense_of, gens, free } = s
@@ -344,7 +344,7 @@ Store(e) :: {
 		}
 	}
 
-	## Engine: append an entity in 3D. A slot that the sweep freed is used again.
+	## `spawn` for an entity in 3D. A slot that the sweep freed is used again.
 	spawn3 : Store(e), e -> (Store(e), Store.Id) where [e.pose3 : e -> Store.Pose3]
 	spawn3 = |s, item| {
 		{ items, prev, prev3, slot_of, dense_of, gens, free } = s
@@ -398,7 +398,7 @@ Store(e) :: {
 		}
 	}
 
-	## Engine: fold over the entities in dense order, with each pose between the pose at the
+	## Fold over the entities in dense order, each with its id and its pose between the pose at the
 	## start of the step and the pose now: `alpha` 0 is the start, 1 is now.
 	fold_drawn : Store(e), F32, a, (a, Store.Id, e, Store.Pose -> a) -> a where [e.pose : e -> Store.Pose]
 	fold_drawn = |s, alpha, init, f| {
@@ -419,7 +419,7 @@ Store(e) :: {
 		$acc
 	}
 
-	## Engine: fold over the entities in dense order, with each 3D pose between the pose at the
+	## Fold over the entities in dense order, each with its id and its 3D pose between the pose at the
 	## start of the step and the pose now: a straight line between the positions, and the
 	## normalized mix of the quaternions on the short way (nlerp).
 	fold_drawn3 : Store(e), F32, a, (a, Store.Id, e, Store.Pose3 -> a) -> a where [e.pose3 : e -> Store.Pose3]
@@ -818,7 +818,8 @@ expect {
 		Dead(i, id, d) => (i, id, d.x)
 		_ => (99, Store.Id.none, 0)
 	}
-	name(first) == (2, nth(ids, 2), 2) and name(second) == (0, nth(ids, 0), 0) and name(third) == (99, Store.Id.none, 0) and xs(s3) == xs(marked.sweep())
+	(_, below) = marked.take_dead(2)
+	name(below) == (0, nth(ids, 0), 0) and name(first) == (2, nth(ids, 2), 2) and name(second) == (0, nth(ids, 0), 0) and name(third) == (99, Store.Id.none, 0) and xs(s3) == xs(marked.sweep())
 }
 
 # The rows of a view: at most `n`, only those that `f` takes, with a key that stays.
@@ -858,13 +859,14 @@ expect {
 	back = Store.of_saved(s.saved(), 8) ?? crash "refused"
 	(_, next) = back.spawn(dot(1, 1))
 	(_, want) = s.spawn(dot(1, 1))
-	xs(back) == [4, 7, 6] and back.fold_drawn(0, [], |l, _, _, p| l.append(p.x)) == [4, 7, 6] and next == want
+	moved = back.each({}, |d, _| { ..d, x: d.x + 1 })
+	xs(back) == [4, 7, 6] and moved.fold_drawn(0, [], |l, _, _, p| l.append(p.x)) == [4, 7, 6] and next == want
 		and ids.map(|id| back.get(id).map_ok(|d| d.x)) == [Ok(4), Err(Gone), Ok(6), Ok(7)]
 }
 
 expect {
 	back = Store.of_saved3(boxes([1, 2]).saved(), 1) ?? crash "refused"
-	xs3(back, 0) == [1, 2] and back.prev.len() == 0
+	xs3(back.each({}, |b, _| { ..b, x: b.x + 1 }), 0) == [1, 2] and back.prev.len() == 0
 }
 
 # Tables that do not fit each other: too few slots, a slot twice, a slot that is also free, a

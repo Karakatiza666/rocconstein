@@ -101,8 +101,11 @@ MUTANTS = [
     ("a grid row in the wrong order", "Query.roc", "k = if (l.z >= 0.0) all.k0 + $n else all.k1 - $n", "k = all.k0"),
     ("an overlap leaves out the second triangle", "Query.roc", "near_tri(near_tri($best, a.tri, c), b.tri, c)", "near_tri($best, a.tri, c)"),
     ("the ground of a grid is not solid", "Mesh.roc", "Grid(_) => True", "Grid(_) => False"),
-    ("a part has the triangles without the gap", "Narrow.roc", "Collide.nearby(tris.clear(), meshes, Collide.margin + ahead,", "Collide.nearby(tris.clear(), meshes, -0.3,"),
-    ("a part loses the solid bit", "Narrow.roc", "solid: head.bitwise_and(solid_bit) != 0", "solid: Bool.False"),
+    ("a part has the triangles without the gap", "Narrow.roc", "Collide.margin + ahead,\n\t\tshape(g)", "-0.3,\n\t\tshape(g)"),
+    ("a list that got no pair is lost", "Narrow.roc", "$out = Narrow.give($out, $n, Wire.patch($part, 8, $count))\n\t\tNarrow.cut(", "$out = if ($count > 0) Narrow.give($out, $n, Wire.patch($part, 8, $count)) else $out\n\t\tNarrow.cut("),
+    ("a pair has the triangles of the first pair", "Narrow.roc", "$from = $from + len", "$from = 0"),
+    ("walker: the second plane replaces the first", "Walker.roc", "1 => { ..planes, b: v, n: 2 }", "1 => { ..planes, a: v, n: 2 }"),
+    ("a part loses the solid bit", "Narrow.roc", "solid = Wire.word_at(part, $at).bitwise_and(solid_bit) != 0", "solid = Bool.False"),
     ("Past asks miss unloaded geometry", "CpuWorld.roc", "all = { ..b.meshes, past: True }", "all = b.meshes"),
     # Hit events
     ("a hit has the first point, not the strongest", "CpuWorld.roc", "normal: $top.n })", "normal: zero })"),

@@ -3433,8 +3433,18 @@ expect {
 	b = landed_on(hill_grid, land, split_all, 90)
 	c = landed_on(hill_tris, land, split_all, 90)
 	d = landed_on(hill_tris, land, CpuWorld.serial, 90)
+	# All the pairs in one part, which keeps the triangles of many pairs in one list.
+	one_part = landed_on(hill_grid, land, { ..split_all, narrow_chunk: 100000 }, 90)
 	on_hills = indices(12).all(|n| body_of(a, n + 1).p.y > 0.2 and body_of(a, n + 1).p.y < 2.0)
-	on_hills and bodies_of(a) == bodies_of(b) and bodies_of(c) == bodies_of(d)
+	on_hills and bodies_of(a) == bodies_of(b) and bodies_of(c) == bodies_of(d) and bodies_of(a) == bodies_of(one_part)
+}
+
+# With one pair a part, the list for a next part gets no pair. It is not lost: each list of the
+# pools is a part or a spare list after the cut.
+expect {
+	w = landed_on(hill_grid, land, CpuWorld.serial, 60)
+	(cut, left) = Narrow.parts([[1], [2]], [[3]], w.pairs, w.hot, w.cold, w.meshes, 1.0 / 60.0, 1, 64)
+	cut.len() > 3 and left.len() == 1
 }
 
 ball_on_flat : Phys.Collider -> CpuWorld

@@ -252,7 +252,7 @@ carry = |world, p, along, got| {
 	var $p = p
 	var $got = got
 	var $left = along
-	var $planes = []
+	var $planes = no_planes
 	var $pass = 0.U64
 	while $pass < 3 {
 		from = $p
@@ -266,7 +266,7 @@ carry = |world, p, along, got| {
 			}
 			HitAt(x) => {
 				$left = slide(Vec3.sub($left, Vec3.sub($p, from)), x.normal, $planes)
-				$planes = $planes.append(x.normal)
+				$planes = with_plane($planes, x.normal)
 			}
 		}
 	}
@@ -493,7 +493,7 @@ fall = |world, p, rise, got| {
 	var $roof = False
 	# The normals into the steep contacts of this move, and the share of the fall that the first
 	# one leaves.
-	var $planes = []
+	var $planes = no_planes
 	var $share = 1.0
 	var $pass = 0.U64
 	while $pass < 4 {
@@ -514,17 +514,17 @@ fall = |world, p, rise, got| {
 					$roof = True
 					$pass = 4
 				} else {
-					if $planes.is_empty() {
+					if $planes.n == 0 {
 						$share = 1.0 - x.normal.y * x.normal.y
 					}
 					left = Vec3.sub($along, Vec3.sub($p, from))
 					$along = slide(left, x.normal, $planes)
-					$planes = $planes.append(x.normal)
+					$planes = with_plane($planes, x.normal)
 				}
 		}
 	}
 	kept = (p.y - $p.y) / (-rise).max(0.000001)
-	if rise < 0.0 and !$ground and !$planes.is_empty() and kept < 0.5 * $share {
+	if rise < 0.0 and !$ground and $planes.n > 0 and kept < 0.5 * $share {
 		# Held up on all sides, as in a notch between two steep slopes.
 		return { p, ground: True, roof: False, got: $got }
 	}
@@ -538,22 +538,38 @@ fall = |world, p, rise, got| {
 
 ## The part of a move that contact `n` leaves, along the plane of n. When that leads into a plane
 ## from before: the part along both.
-slide : V, V, List(V) -> V
+slide : V, V, Planes -> V
 slide = |left, n, planes| {
 	along = Vec3.sub(left, Vec3.scale(n, Vec3.dot(left, n)))
-	match planes.find_first(|o| Vec3.dot(along, o) > 0.0001 * Vec3.length(along)) {
-		Err(_) => along
-		Ok(o) => {
-			edge = Vec3.cross(n, o)
-			size = Vec3.length(edge)
-			if size < 0.001 {
-				return Vec3.zero
-			}
-			line = Vec3.scale(edge, 1.0 / size)
-			Vec3.scale(line, Vec3.dot(left, line))
-		}
+	leads = |o| Vec3.dot(along, o) > 0.0001 * Vec3.length(along)
+	# A plane that is not set is zero, and no move leads into it.
+	if !leads(planes.a) and !leads(planes.b) and !leads(planes.c) {
+		return along
 	}
+	edge = Vec3.cross(n, if (leads(planes.a)) planes.a else if (leads(planes.b)) planes.b else planes.c)
+	size = Vec3.length(edge)
+	if size < 0.001 {
+		return Vec3.zero
+	}
+	line = Vec3.scale(edge, 1.0 / size)
+	Vec3.scale(line, Vec3.dot(left, line))
 }
+
+## The planes that a move met, `n` of them, in order. No move reads a fourth one. They are not a
+## list, because a list would be an allocation in the step.
+Planes : { a : V, b : V, c : V, n : U32 }
+
+no_planes : Planes
+no_planes = { a: Vec3.zero, b: Vec3.zero, c: Vec3.zero, n: 0 }
+
+with_plane : Planes, V -> Planes
+with_plane = |planes, v|
+	match planes.n {
+		0 => { ..planes, a: v, n: 1 }
+		1 => { ..planes, b: v, n: 2 }
+		2 => { ..planes, c: v, n: 3 }
+		_ => planes
+	}
 
 is_live : List(U8), U64 -> Bool
 is_live = |flags, i| Bodies.is_on(flags.get(i) ?? 0, Bodies.live)
@@ -724,4 +740,10 @@ expect {
 	twice = run([floor], at_floor, 40, |n| { ..still, dy: 5.0, jump: n >= 5 and n < 12 })
 	once = run([floor], at_floor, 40, |n| { ..still, dy: 5.0, jump: n == 5 })
 	jump_at(left_at + 6).highest > 1.5 and jump_at(left_at + 7).highest < 1.0 and twice.highest == once.highest
+}
+
+# A third plane at a move that leads into the first one: what is left goes along both.
+expect {
+	planes = with_plane(with_plane(no_planes, { x: 1.0, y: 0.0, z: 0.0 }), { x: 0.0, y: 1.0, z: 0.0 })
+	slide({ x: 1.0, y: -1.0, z: 1.0 }, { x: 0.0, y: 0.0, z: 1.0 }, planes) == { x: 0.0, y: -1.0, z: 0.0 }
 }

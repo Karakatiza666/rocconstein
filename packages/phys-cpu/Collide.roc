@@ -106,12 +106,12 @@ Collide :: [].{
 			Hull(_) => (p, p)
 		}
 
-	## The triangles of geometry at (pm, qm) that `pair` tests against a shape with any gap up to
-	## `gap`, appended in index order.
-	nearby : List(Mesh.Numbered), Mesh.Table, F32, Phys.Shape, Vec3.Vec3, Quat.Quat, Phys.Shape, Vec3.Vec3, Quat.Quat -> List(Mesh.Numbered)
-	nearby = |out, meshes, gap, mesh, pm, qm, shape, ps, qs| {
+	## `f` over the triangles of geometry at (pm, qm) that `pair` tests against a shape with any
+	## gap up to `gap`, in index order.
+	nearby : a, Mesh.Table, F32, Phys.Shape, Vec3.Vec3, Quat.Quat, Phys.Shape, Vec3.Vec3, Quat.Quat, (a, Mesh.Numbered -> a) -> a
+	nearby = |init, meshes, gap, mesh, pm, qm, shape, ps, qs, f| {
 		{ lo, hi, .. } = in_mesh(meshes, gap, pm, qm, shape, ps, qs)
-		Mesh.fold_near(Mesh.get(meshes, mesh), lo, hi, out, |acc, x| acc.append(x))
+		Mesh.fold_near(Mesh.get(meshes, mesh), lo, hi, init, f)
 	}
 }
 

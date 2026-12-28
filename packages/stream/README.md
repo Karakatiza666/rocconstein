@@ -33,7 +33,7 @@ lane = Lane.new(scratch, make_tile)
 
 With no worker services, `lanes` is `[]`. The app calls `cells.next()`, runs a `Lane` or fetches a file, and gives the bytes to `cells.deliver(stamp, bytes)`.
 
-When the host reports that a service was lost, call `cells.ports(lanes)` with the ports that are left.
+When the host reports that a service was lost, call `cells.lost(port)`. The other lanes make its cells. `cells.ports(lanes)` sets all ports.
 
 ## The contract
 

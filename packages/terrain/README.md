@@ -24,10 +24,12 @@ terrain1 = Terrain.new(conf).install(made, parts)
 # Each turn with a picture, after `begin`.
 (terrain2, stage2) = terrain1.draw(stage1, cells1)
 
-# The simulation, when a cell of level 0 enters.
-data = cells.data(cell, scratch)
-sim1 = sim.load(geometry, terrain.collider(data))   # the body stands at (cell.x * edge, 0, cell.z * edge)
+# The simulation: the world record has a `Ground`, and a phase behind that of the zone gives each
+# live cell its body. The config of the `Sim` has `geometry_cap` for them.
+Ground.phase("ground", ground_lens, sim_lens, |w| w.zone, |x| x.cache.cells)
 ```
+
+A game on `Kit` of roc-boink does all this with the field `stream` of its spec and `Show.terrain`. `examples/trek` is such a game.
 
 With no worker services, `cells.next()` names a cell and its slot. Run the lane, give the answer to `cells.deliver`, and call `terrain.upload_answer(stage, slot, answer)`.
 
@@ -46,6 +48,19 @@ With no worker services, `cells.next()` names a cell and its slot. Run the lane,
 | Draws | one for all tiles in the picture, and one in each shadow cascade, which also has the tiles out of the picture that are near enough to cast into it |
 
 A file of an authored cell has the layout of an answer of the lane (`stream/Lane.roc`), with these two sections.
+
+## Haze
+
+`haze: { near, far, colour }` in the config lets the ground take a colour with the distance, from `near` on and whole at `far`. Give it the colour of `Stage.Config.clear` and a `far` below the last radius of the cells: then the player sees no edge of the world. Other models take no haze, so keep them nearer than `near`.
+
+## The ground of the simulation
+
+`Ground` has one static body for each live cell of the zone. A cell that enters has its body in the same step, and a cell that leaves loses it.
+
+- What lies on a cell falls when the cell leaves. The game removes such entities (`Zone.live_at`).
+- `geometry_cap` is at least the cells that the zone can hold at one time, and those of the last `history` steps. A game with too little stops with a message.
+- A save does not hold it. `Ground.new({})` with a new `Sim` makes the bodies of all live cells in the next step.
+- Rays on the main thread (`Sim.ray_at`, `game.Chase`) do not see it, as no loaded geometry. For a camera, use `Terrain.height_at` or the height function of the game.
 
 ## Borders between levels
 

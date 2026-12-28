@@ -278,6 +278,19 @@ Cells :: {
 	ports = |{ conf, book, store, job, near, pins, clock }, lanes|
 		{ conf: { ..conf, lanes }, book: drop_lanes(book, lanes, clock.now_ns, 0), store, job, near, pins, clock }
 
+	## The ports of the lanes.
+	lane_ports : Cells -> List(U32)
+	lane_ports = |cells| cells.conf.lanes
+
+	## `ports` without one port: the host reports that its service was lost.
+	lost : Cells, U32 -> Cells
+	lost = |cells, port|
+		if cells.listens(port) {
+			cells.ports(cells.conf.lanes.drop_if(|lane| lane == port))
+		} else {
+			cells
+		}
+
 	## True when the cache has the bytes of a cell, or knows that it has none. This is the `here`
 	## of `Zone.phase`.
 	here : Cells, Grid.Cell -> Bool

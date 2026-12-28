@@ -3,8 +3,9 @@
 // samples that the coarser tile has there, so the two borders are the same line.
 
 struct Ground {
-  // x: the distance between the samples of level 0.
-  spacing : vec4<f32>,
+  // x, y, z are the bits of an f32. x: the distance between the samples of level 0. y, z: where
+  // the haze starts and where it covers all, 0 for no haze. w: its colour (sRGB, r in the low byte).
+  facts : vec4<u32>,
   // x: a colour (sRGB, r in the low byte). y: the roughness, as the bits of an f32.
   materials : array<vec4<u32>, 64>,
 };
@@ -89,7 +90,7 @@ fn corner_at(base : u32, i : u32, k : u32, coarse : bool) -> Corner {
   // pixels that rounding can leave open where vertices lie on the longer edges of the other
   // level. Other skirts stay flat and draw nothing. Tiles of one level share their vertices, and
   // a skirt seen almost edge on would show there as dots.
-  let spacing = ground.spacing.x;
+  let spacing = bitcast<f32>(ground.facts.x);
   var drop = 0.0;
   if (((word >> 12u) & 1u) == 1u) {
     // Skirt vertices are in the order north, east, south, west, 33 for each.
@@ -106,5 +107,11 @@ fn corner_at(base : u32, i : u32, k : u32, coarse : bool) -> Corner {
 @fragment fn terrain_fragment(in : Out) -> @location(0) vec4<f32> {
   let normal = normalize(vec3<f32>(-in.slope.x, 1.0, -in.slope.y));
   let surface = Surface(in.at, normal, in.base, 0.0, in.rough, 1.0);
-  return show_light(light_surface(surface), 1.0);
+  var light = light_surface(surface);
+  let haze = bitcast<vec2<f32>>(ground.facts.yz);
+  if (haze.y > 0.0) {
+    let part = smoothstep(haze.x, haze.y, distance(in.at, view.eye.xyz));
+    light = mix(light, linear_of(ground.facts.w).rgb, part);
+  }
+  return show_light(light, 1.0);
 }

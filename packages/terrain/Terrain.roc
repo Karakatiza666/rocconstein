@@ -30,8 +30,13 @@ Terrain :: {
 }.{
 
 	## `edge`: of a cell of level 0. `slots`: the tiles that the vertex buffer holds, 19,536
-	## bytes each. `materials`: 1 to 64 entries, which the maker names by number.
-	Config : { edge : F32, slots : U32, materials : List(Terrain.Material) }
+	## bytes each. `materials`: 1 to 64 entries, which the maker names by number. `haze`: the
+	## ground takes `colour` (sRGB, r in the low byte) with the distance from the eye, from `near`
+	## on and whole at `far`. With the colour of `Stage.Config.clear`, and with `far` below the last
+	## radius of the cells, the world has no edge that a player sees.
+	Config : { edge : F32, slots : U32, materials : List(Terrain.Material), haze ?: Terrain.Haze }
+
+	Haze : { near : F32, far : F32, colour : U32 }
 
 	## `colour` is sRGB with r in the low byte. `rough` is 0 for a mirror and 1 for matte.
 	Material : { colour : U32, rough : F32 }
@@ -357,7 +362,8 @@ index_bytes = |list| list.fold(List.with_capacity(list.len() * 2), |b, n| b.appe
 
 material_bytes : Terrain.Config -> List(U8)
 material_bytes = |conf| {
-	head = two_words(two_words(List.with_capacity(material_block), (conf.edge / 32).to_bits(), 0), 0, 0)
+	haze = conf.?haze ?? { near: 0, far: 0, colour: 0 }
+	head = two_words(two_words(List.with_capacity(material_block), (conf.edge / 32).to_bits(), haze.near.to_bits()), haze.far.to_bits(), haze.colour)
 	head_and_materials = conf.materials.fold(head, |b, m| two_words(two_words(b, m.colour, m.rough.to_bits()), 0, 0))
 	zeros_to(head_and_materials, material_block)
 }
@@ -374,7 +380,7 @@ shape_of = |fit, fragment| {
 	buffers: [],
 	groups: [
 		fit.group0,
-		[{ binding: 0, stages: VertexStage, kind: Uniform({ size: material_block.to_u32_wrap(), dynamic: Bool.False }) }],
+		[{ binding: 0, stages: BothStages, kind: Uniform({ size: material_block.to_u32_wrap(), dynamic: Bool.False }) }],
 		fit.records,
 		[{ binding: 0, stages: VertexStage, kind: Storage({ stride: 16 }) }],
 	],

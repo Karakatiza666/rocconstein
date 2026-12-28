@@ -4,6 +4,7 @@ import Signals
 import assets.Look
 import draw.Models
 import game.Body
+import game.Joint
 import math.Math
 import math.Quat
 import math.Vec3
@@ -20,7 +21,10 @@ Pieces :: [].{
 	Blow : [NoBlow, Blow({ at : Signals.Vec, way : Signals.Vec })]
 
 	## A crate, or a lamp. Its rope goes to `hook` until it breaks.
-	Loose := { body : Body, spec : Phys.Spec, look : Look, joint : [Free, Hangs({ joint : Phys.Joint, hook : Vec3.Vec3 })] }.{
+	Loose := { body : Body, spec : Phys.Spec, look : Look, joint : [Free, Hangs({ joint : Joint, hook : Vec3.Vec3 })] }.{
+		encoder_for : _
+		parser_for : _
+
 		body : Loose -> Body
 		body = |l| l.body
 
@@ -51,13 +55,21 @@ Pieces :: [].{
 			}
 
 		hang : Loose, Phys.Joint, Phys.Pose -> Loose
-		hang = |l, joint, { x, y, z, .. }| { ..l, joint: Hangs({ joint, hook: { x, y, z } }) }
+		hang = |l, joint, { x, y, z, .. }| { ..l, joint: Hangs({ joint: Joint.of(joint), hook: { x, y, z } }) }
+
+		## A new rope to the same hook, such as after a load.
+		rehang : Loose, Phys.Joint -> Loose
+		rehang = |l, joint|
+			match l.joint {
+				Hangs({ hook, .. }) => { ..l, joint: Hangs({ joint: Joint.of(joint), hook }) }
+				Free => l
+			}
 
 		## The rope `broken` broke. Its lamp falls.
 		fall : Loose, Phys.Joint -> Loose
 		fall = |l, broken|
 			match l.joint {
-				Hangs({ joint, .. }) if joint == broken => { ..l, joint: Free }
+				Hangs({ joint, .. }) if joint.handle() == broken => { ..l, joint: Free }
 				_ => l
 			}
 
@@ -116,6 +128,9 @@ Pieces :: [].{
 
 	## The raft goes from one end to the other and back.
 	Raft := { body : Body, spec : Phys.Spec, to : F32, time : F32 }.{
+		encoder_for : _
+		parser_for : _
+
 		body : Raft -> Body
 		body = |r| r.body
 
@@ -143,6 +158,9 @@ Pieces :: [].{
 	}
 
 	Coin := { at : Phys.Pose, turn : F32, taken : Bool }.{
+		encoder_for : _
+		parser_for : _
+
 		pose3 : Coin -> Store.Pose3
 		pose3 = |c| {
 			q = Quat.from_yaw(c.turn)

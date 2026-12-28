@@ -14,6 +14,9 @@ import rb.Store
 
 ## The knight. Its body is a capsule, and its model stands on the lower end of the capsule.
 Player := { body : Body, stride : Stride, anim : Anim, home : Phys.Pose, air : U32 }.{
+	encoder_for : _
+	parser_for : _
+
 	new : Phys.Pose -> Player
 	new = |at| { body: Body.new(at), stride: Stride.new(0), anim: Anim.start(Knight.idle), home: at, air: 0 }
 

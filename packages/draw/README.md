@@ -154,6 +154,10 @@ s3 = Streams.stream(s2, streams, handles, library, {
 })
 ```
 
+- `position` is `Xyz` for three floats, `Xy` for two in the plane z = 0, or `Xz` for two on the ground y = 0.
+- `origin` moves all records, for a simulation in the coordinates of its own box. Without `origin`, the records have positions in the world.
+- `only` leaves out records, such as those of removed bodies.
+
 For `listed` the kernel also writes a list of slots (usage `Vertex`) and the arguments of the draw (usage `Indirect`). The 5 words of the arguments are: number of indices, number of instances, first index, base vertex, 0. `Streams.mesh_of` gives the numbers of the mesh for each level of detail. With `casts` the shadows get the same list, so a list that was culled for the picture lacks the shadows of things outside of it.
 
 The vertex stage reads the buffers as storage buffers: one for `stream` and `listed`, two for `mesh`. A device whose limit for that stage is 0 cannot draw them, and cannot draw `Models` either.

@@ -44,6 +44,7 @@ const NO_MATERIAL = 0xffffu;
 // number of a matrix of `poses`.
 const CAPSULE = 1u;
 const FLAT = 2u;
+const GROUND = 4u;
 
 struct Vertex {
   // xyz: the position as a part of the extent of the model. w: the material slot / 32767.
@@ -62,6 +63,8 @@ struct Flow {
   // Four numbers of words, a byte each.
   @location(9) fields : u32,
   @location(10) other : u32,
+  // Where the point (0, 0, 0) of a stream is in the world.
+  @location(11) origin : vec3<f32>,
 };
 
 struct Out {
@@ -155,8 +158,11 @@ fn vertex_flow(mesh : Vertex, flow : Flow, @builtin(instance_index) i : u32) -> 
   let field = unpack4xU8(flow.fields);
   let record = flow.first + i * field.x;
   let p = record + field.y;
+  let kind = flow.extra >> 16u;
   var at = vec3<f32>(float_at(p), float_at(p + 1u), 0.0);
-  if (((flow.extra >> 16u) & FLAT) == 0u) {
+  if ((kind & GROUND) != 0u) {
+    at = at.xzy;
+  } else if ((kind & FLAT) == 0u) {
     at.z = float_at(p + 2u);
   }
   var turn = vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -164,7 +170,7 @@ fn vertex_flow(mesh : Vertex, flow : Flow, @builtin(instance_index) i : u32) -> 
     let q = record + field.z;
     turn = vec4<f32>(float_at(q), float_at(q + 1u), float_at(q + 2u), float_at(q + 3u));
   }
-  var out = place(mesh, point_of(mesh), at, turn, flow.scale, flow.colour, flow.extra, ((flow.extra >> 16u) & CAPSULE) != 0u);
+  var out = place(mesh, point_of(mesh), at + flow.origin, turn, flow.scale, flow.colour, flow.extra, (kind & CAPSULE) != 0u);
   if (field.w != 255u && words[record + field.w] >= flow.other) {
     // All corners at one point: no triangle is drawn.
     out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);

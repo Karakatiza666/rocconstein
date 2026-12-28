@@ -2,6 +2,7 @@ import Models
 import assets.Library
 import assets.Look
 import gpu.Gfx
+import math.Vec3
 import stage.Stage
 
 ## Draws from buffers that a compute kernel writes. No position comes back to the CPU.
@@ -18,15 +19,29 @@ Streams :: [].{
 
 	Handles : { stream : Models.Pair, mesh : Models.Pair }
 
-	## Where a record of `stride` bytes has its position (three floats, or two with z = 0) and
-	## its rotation (a quaternion x, y, z, w), in bytes. All numbers are multiples of 4 and less
-	## than 1,020. `Below({ offset, limit })` draws only the records whose `U32` at `offset` is
-	## less than `limit`.
+	## Where a record of `stride` bytes has its position and its rotation (a quaternion x, y, z,
+	## w), in bytes. A position is three floats, or two in the plane z = 0 (`Xy`) or on the
+	## ground y = 0 (`Xz`). All numbers are multiples of 4 and less than 1,020.
+	## `Below({ offset, limit })` draws only the records whose `U32` at `offset` is less than
+	## `limit`.
 	Layout : {
 		stride : U32,
-		position : [Xyz(U32), Xy(U32)],
+		position : [Xyz(U32), Xy(U32), Xz(U32)],
 		rotation : [NoRotation, Quat(U32)],
 		only : [All, Below({ offset : U32, limit : U32 })],
+	}
+
+	## `count` records from byte `offset` of the buffer of `group` (`stream_group`). `look` gives
+	## the model, the colour and the sizes of all of them. `origin` is the place in the world of
+	## their point (0, 0, 0). Without `origin`, the records have positions in the world.
+	Records : {
+		group : U64,
+		offset : U64,
+		count : U32,
+		layout : Streams.Layout,
+		look : Look,
+		casts : Bool,
+		origin ?: Vec3.Vec3,
 	}
 
 	## The pipelines of `stream` and `mesh`. `listed` uses those of `Models`.
@@ -45,6 +60,7 @@ Streams :: [].{
 					{ location: 8, format: U32, offset: 20 },
 					{ location: 9, format: U32, offset: 24 },
 					{ location: 10, format: U32, offset: 28 },
+					{ location: 11, format: F32x3, offset: 32 },
 				],
 			}
 			words = [{ binding: 0, stages: VertexStage, kind: Storage({ stride: 4 }) }]
@@ -85,11 +101,9 @@ Streams :: [].{
 			{ ..Gfx.no_kit, shapes: [shape], groups: [{ shape: 0, group: 2, entries: [OldBuf(buffer)] }] }
 		}
 
-	## Draw `count` records from byte `offset` of a buffer. `look` gives the model, the colour and
-	## the sizes of all of them. The model is drawn at its finest level, as an opaque one, and
+	## Draw the records of a buffer, at the finest level of their model, as an opaque one, and
 	## without a skeleton.
-	stream :
-		Stage, Streams.Handles, Models.Handles, Library, { group : U64, offset : U64, count : U32, layout : Streams.Layout, look : Look, casts : Bool } -> Stage
+	stream : Stage, Streams.Handles, Models.Handles, Library, Streams.Records -> Stage
 	stream = |stage, set, models, library, s| {
 		asked = library.row_of(s.look.model)
 		rows = Library.models_of(library)
@@ -101,10 +115,11 @@ Streams :: [].{
 		match rows.get(number.to_u64()) {
 			Ok(row) if row.live and s.count > 0 and !models.kinds.is_empty() => {
 				parts = Models.parts_of(row, number, s.look)
-				flat = 0x2_0000
+				(flat, ground) = (0x2_0000, 0x4_0000)
 				(position, extra) = match s.layout.position {
 					Xyz(at) => (at, parts.extra)
 					Xy(at) => (at, parts.extra + flat)
+					Xz(at) => (at, parts.extra + ground)
 				}
 				rotation = match s.layout.rotation {
 					Quat(at) => at // 4
@@ -115,7 +130,7 @@ Streams :: [].{
 					All => (absent, 0)
 				}
 				fields = pack(s.layout.stride // 4, position // 4, rotation, member)
-				(s1, room) = put_flow(stage, { scale: parts.scale, extra, colour: s.look.colour, first: words_of(s.offset), fields, other: limit })
+				(s1, room) = put_flow(stage, { scale: parts.scale, extra, colour: s.look.colour, first: words_of(s.offset), fields, other: limit, origin: s.?origin ?? Vec3.zero })
 				sheet = if (row.sheet == 0xFFFF_FFFF) models.plain else models.sheets.get(row.sheet.to_u64()) ?? models.plain
 				both(
 					s1,
@@ -209,7 +224,7 @@ Streams :: [].{
 			stage
 		} else {
 			fields = pack(s.positions.stride // 4, s.positions.at // 4, s.normals.stride // 4, s.normals.at // 4)
-			(s1, room) = put_flow(stage, { scale: { x: 1, y: 1, z: 1 }, extra: Models.no_material, colour: s.colour, first: words_of(s.positions.offset), fields, other: words_of(s.normals.offset) })
+			(s1, room) = put_flow(stage, { scale: { x: 1, y: 1, z: 1 }, extra: Models.no_material, colour: s.colour, first: words_of(s.positions.offset), fields, other: words_of(s.normals.offset), origin: Vec3.zero })
 			both(
 				s1,
 				room,
@@ -246,9 +261,9 @@ pack = |a, b, c, d| a + b.shl_wrap(8) + c.shl_wrap(16) + d.shl_wrap(24)
 words_of : U64 -> U32
 words_of = |bytes| (bytes // 4).to_u32_wrap()
 
-# The 32 bytes of `Flow` in model.wgsl.
-put_flow : Stage, { scale : { x : F32, y : F32, z : F32 }, extra : U32, colour : U32, first : U32, fields : U32, other : U32 } -> (Stage, Stage.Room)
-put_flow = |stage, f| stage.room(4, |b| b.f32(f.scale.x).f32(f.scale.y).f32(f.scale.z).u32(f.extra).two(f.colour, f.first).two(f.fields, f.other))
+# The 44 bytes of `Flow` in model.wgsl.
+put_flow : Stage, { scale : { x : F32, y : F32, z : F32 }, extra : U32, colour : U32, first : U32, fields : U32, other : U32, origin : Vec3.Vec3 } -> (Stage, Stage.Room)
+put_flow = |stage, f| stage.room(4, |b| b.f32(f.scale.x).f32(f.scale.y).f32(f.scale.z).u32(f.extra).two(f.colour, f.first).two(f.fields, f.other).f32(f.origin.x).f32(f.origin.y).f32(f.origin.z))
 
 both : Stage, Stage.Room, Bool, Models.Pair, (Stage.Draws -> Stage.Draws) -> Stage
 both = |stage, room, casts, pair, f| if (room.bytes == 0) stage else both_of(stage, casts, pair, f)
@@ -331,23 +346,31 @@ places = |list, part| {
 
 # The words of the first room.
 flow_of : List(U32) -> List(U32)
-flow_of = |list| list.sublist({ start: 7 + 512 // 4, len: 8 })
+flow_of = |list| list.sublist({ start: 7 + 512 // 4, len: 11 })
 
-balls : { group : U64, offset : U64, count : U32, layout : Streams.Layout, look : Look, casts : Bool }
+balls : Streams.Records
 balls = { group: 70, offset: 400, count: 9, layout: { stride: 76, position: Xyz(4), rotation: Quat(16), only: Below({ offset: 40, limit: 5 }) }, look: Look.ball(2, 0xAABB_CCDD), casts: Bool.True }
 
 # The layout goes into the picture as words, next to the look with the extent of the model.
 expect {
 	list = frame(|s| Streams.stream(s, test_set, test_models, test_library, balls))
 	six = (6.F32).to_bits()
-	flow_of(list) == [six, six, six, 7, 0xAABB_CCDD, 100, 19 + 1 * 256 + 4 * 65536 + 10 * 16777216, 5]
+	flow_of(list) == [six, six, six, 7, 0xAABB_CCDD, 100, 19 + 1 * 256 + 4 * 65536 + 10 * 16777216, 5, 0, 0, 0]
 }
 
 # Without a rotation and a member test, in the plane, and as a capsule.
 expect {
 	layout = { stride: 24, position: Xy(0), rotation: NoRotation, only: All }
 	list = frame(|s| Streams.stream(s, test_set, test_models, test_library, { ..balls, offset: 0, layout, look: Look.capsule(1, 2, 0) }))
-	flow_of(list) == [(1.F32).to_bits(), (2.F32).to_bits(), (1.F32).to_bits(), 0x3_FFFF, 0, 0, 6 + 255 * 65536 + 255 * 16777216, 0]
+	flow_of(list) == [(1.F32).to_bits(), (2.F32).to_bits(), (1.F32).to_bits(), 0x3_FFFF, 0, 0, 6 + 255 * 65536 + 255 * 16777216, 0, 0, 0, 0]
+}
+
+# On the ground, at an origin.
+expect {
+	layout = { stride: 24, position: Xz(8), rotation: NoRotation, only: All }
+	list = frame(|s| Streams.stream(s, test_set, test_models, test_library, { group: 70, offset: 0, count: 9, layout, look: Look.box(1, 1, 1, 0), casts: Bool.True, origin: { x: 5, y: 6, z: -7 } }))
+	flow = flow_of(list)
+	flow.get(3) == Ok(0x4_FFFF) and flow.get(6) == Ok(6 + 2 * 256 + 255 * 65536 + 255 * 16777216) and flow.drop_first(8) == [(5.F32).to_bits(), (6.F32).to_bits(), (-7.F32).to_bits()]
 }
 
 # One draw in the picture and one in the shadows, with the sheet, the group of the stream, the
@@ -391,7 +414,7 @@ expect {
 	list = frame(|s| Streams.mesh(s, test_set, test_models, cloth))
 	one = (1.F32).to_bits()
 	common = [0x0004_0104, 1, 50, 0, 0x0004_0104, 2, 71, 0, 0x0004_0104, 3, 72, 0, 0x0005_0105, 0, 0, 512, 0, 0x0005_0106, 73, 16, 0, 0, 0x0006_0108, 6, 1, 0, 0, 0]
-	flow_of(list) == [one, one, one, 0xFFFF, 0x0102_0304, 16, 4 + 1 * 256 + 3 * 65536 + 2 * 16777216, 8]
+	flow_of(list) == [one, one, one, 0xFFFF, 0x0102_0304, 16, 4 + 1 * 256 + 3 * 65536 + 2 * 16777216, 8, 0, 0, 0]
 		and places(list, [0x0002_0103, 62].concat(common)) == 1
 		and places(list, [0x0002_0103, 63].concat(common)) == 1
 }

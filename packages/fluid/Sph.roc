@@ -987,7 +987,7 @@ expect {
 # A physics backend that runs nothing: the poses of a new world are those of the specs.
 Idle := {}.{
 	caps : Idle -> Phys.Caps
-	caps = |_| { name: "idle", version: 1, determinism: Exact, dims3: True, shapes: [Sphere, Box], character: False, bullet: False, history: 0, min_latency: 1, capacity: 8, restore: False, readback_bytes: 0 }
+	caps = |_| { name: "idle", version: 1, determinism: Exact, dims3: True, shapes: [Sphere, Box], joints: [], geometry: [], character: False, bullet: False, history: 0, min_latency: 1, capacity: 8, restore: False, readback_bytes: 0 }
 
 	send : Idle, p, U64, List(U8) -> (Idle, p)
 	send = |b, p, _, _| (b, p)
@@ -998,6 +998,7 @@ Idle := {}.{
 expect {
 	at = { ..Phys.identity, x: 2, y: 3, z: 4 }
 	turned = { ..at, qz: 0.70710678, qw: 0.70710678 }
+	spec : Phys.Shape, Phys.Pose -> Phys.Spec
 	spec = |shape, pose| { kind: Kinematic, shape, material: 0, layer: 1, mask: 1, report: False, bullet: False, at: pose }
 	world = match Sim.start(Phys.config(8), Idle.{}) {
 		Ok(w) => w

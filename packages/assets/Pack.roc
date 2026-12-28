@@ -584,7 +584,8 @@ check_entry = |e, number, pack_count| {
 		check_section(e.files, s.section, Any)?
 		require(s.section.codec != Picture and s.section.size == s.count.to_u64() * Pack.stride(s.pool).to_u64(), "the size of a block is not count times stride")?
 	}
-	count_of = |pool| $counts.get(Pack.pool_number(pool).to_u64()) ?? 0
+	counts = $counts
+	count_of = |pool| counts.get(Pack.pool_number(pool).to_u64()) ?? 0
 	inside = |first, count, total| count <= total and first <= total - count
 	for m in e.models {
 		require(m.lods.len() >= 1 and m.lods.len() <= 4, "a model needs 1 to 4 levels of detail")?

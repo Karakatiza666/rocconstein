@@ -420,15 +420,17 @@ Rg :: [].{
 		}
 		out = $at
 		size = answer_size(spec)
+		streams = $streams
+		events = $events
 		Ok({
 			spec,
 			bufs: made.map(|m| m.buf),
 			ids: made.map(|m| m.id),
-			streams: $streams,
+			streams,
 			params_buf,
-			events: $events,
+			events,
 			out,
-			sections: sections_of(spec).map(|s| place(s, $streams, $events)),
+			sections: sections_of(spec).map(|s| place(s, streams, events)),
 			out_size: size,
 			parity: 0,
 			live: List.repeat(0, spec.capacity.to_u64()),

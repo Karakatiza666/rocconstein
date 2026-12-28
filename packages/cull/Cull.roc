@@ -89,7 +89,8 @@ Cull :: [].{
 			$s = $s + 1
 		}
 		visible = { kernel: 0, binds: [Params(0), Fixed(0), Fixed(1), Fixed(2), Fixed(3)], items: Slots, repeat: 1 }
-		compact = |lod| Compact.passes({ at: 2, records: 1 + lod, len: cap, flags: 4, positions: 5, scratch: $scratch, event: lod })
+		scratch = $scratch
+		compact = |lod| Compact.passes({ at: 2, records: 1 + lod, len: cap, flags: 4, positions: 5, scratch, event: lod })
 		args = { kernel: 1, binds: [Params(0), Count(0), Count(1), Count(2), Fixed(Cull.args_stream(cfg))], items: Count(3), repeat: 1 }
 		{
 			kernels: Cull.kernels,

@@ -1,4 +1,4 @@
-## What an entity looks like: a model, a colour (0xRRGGBBAA) and three scales. `model` is a
+## What an entity looks like: a model, a colour (0xAABBGGRR, r in the low byte) and three scales. `model` is a
 ## `Handle.Model` id. Ids 0 to 4 are the built-in models of pack 0.
 import Handle
 

@@ -6,8 +6,8 @@
 // Checks of every run: steps ran, no result is lost, the hunter shot, a turn posts at most once
 // for each step and world, the command list keeps its place, no page error, and the effects
 // world steps with mirrors of the gameplay bodies (on the GPU, or on the CPU with no WebGPU).
-// Allocations per turn: at most 5 (2: the model box and the reports list of the check host;
-// 3: a turn of `Kit`) in every turn, also in a turn of more steps and with the effects world on the CPU; in server
+// Allocations per turn: at most 2 (the model box and the reports list of the check host)
+// in every turn, also in a turn of more steps and with the effects world on the CPU; in server
 // play a turn that carries a snapshot allocates once more.
 // lockstep: the hashes of the two peers are compared in every step and never differ.
 // server: snapshots come, the client corrects, and the errors of the prediction are logged.
@@ -168,21 +168,21 @@ await sleep(600);
 const after = await hud();
 const n = c.list.length;
 const vsync = c.list.filter((t) => t.draws > 0);
-const two = c.list.filter((t) => t.allocs >= 0 && t.allocs <= 5).length;
+const two = c.list.filter((t) => t.allocs >= 0 && t.allocs <= 2).length;
 // A world posts once a step: a turn with more posts than worlds ran more than one step.
 const per = { local: 1, lockstep: 2, server: 2, nogpu: 1 }[RUN];
 const single = c.list.filter((t) => t.posts <= per);
 const multi = n - single.length;
-const singleTwo = single.filter((t) => t.allocs >= 0 && t.allocs <= 5).length;
+const singleTwo = single.filter((t) => t.allocs >= 0 && t.allocs <= 2).length;
 const delta = (k) => after[k] - before[k];
 console.log(`hud before ${JSON.stringify(before)}`);
 console.log(`hud after ${JSON.stringify(after)}`);
 console.log(`note "${await text('note')}"`);
 console.log(`${n} turns in ${secs.toFixed(1)} s: ${vsync.length} with draws; posts per turn ${JSON.stringify(counts(c.list.map((t) => t.posts)))}; dispatches per turn ${JSON.stringify(counts(c.list.map((t) => t.dispatches)).slice(0, 4))}`);
-console.log(`allocations per turn ${JSON.stringify(counts(c.list.map((t) => t.allocs)).slice(0, 12))}, mean ${(c.list.reduce((s, t) => s + t.allocs, 0) / n).toFixed(2)}, turns with at most 5: ${two} of ${n}`);
-const odd = c.list.map((t, i) => ({ i, ...t })).filter((t) => t.allocs > 5);
-console.log(`turns with more than 5 allocations (turn: allocs/posts/dispatches/draws): ${odd.slice(0, 16).map((t) => `${t.i}:${t.allocs}/${t.posts}/${t.dispatches}/${t.draws}`).join(' ')}`);
-console.log(`one-step turns ${single.length}: ${singleTwo} with at most 5 allocations; turns with more steps ${multi}: allocations ${JSON.stringify(counts(c.list.filter((t) => t.posts > per).map((t) => t.allocs)).slice(0, 4))}`);
+console.log(`allocations per turn ${JSON.stringify(counts(c.list.map((t) => t.allocs)).slice(0, 12))}, mean ${(c.list.reduce((s, t) => s + t.allocs, 0) / n).toFixed(2)}, turns with at most 2: ${two} of ${n}`);
+const odd = c.list.map((t, i) => ({ i, ...t })).filter((t) => t.allocs > 2);
+console.log(`turns with more than 2 allocations (turn: allocs/posts/dispatches/draws): ${odd.slice(0, 16).map((t) => `${t.i}:${t.allocs}/${t.posts}/${t.dispatches}/${t.draws}`).join(' ')}`);
+console.log(`one-step turns ${single.length}: ${singleTwo} with at most 2 allocations; turns with more steps ${multi}: allocations ${JSON.stringify(counts(c.list.filter((t) => t.posts > per).map((t) => t.allocs)).slice(0, 4))}`);
 console.log(`counters ${JSON.stringify(stats)}, list places ${c.places.length}, workers ${workers}`);
 console.log(`RESULT ${JSON.stringify({ run: RUN, turns: n, steps: delta('steps'), allocs: counts(c.list.map((t) => t.allocs)).slice(0, 6), two, single: single.length, singleTwo, multi, moved: c.list.filter((t) => t.moved > 0).length, holds: delta('holds'), netholds: delta('netholds'), lost: after.lost, errors: errors.length, compared: delta('compared'), different: after.different, shots: delta('shots'), found: delta('found'), wrong: delta('wrong'), serverfound: delta('serverfound'), snapshots: delta('snapshots'), corrections: delta('corrections'), errmm: after.errmm, hidererrmm: after.hidererrmm, lateinputs: after.lateinputs, fxgpu: after.fxgpu, fxsteps: delta('fxsteps'), mirrors: after.mirrors, bursts: delta('bursts'), sparks: delta('sparks') })}`);
 
@@ -198,16 +198,15 @@ check(errors.length === 0, `no page error (${errors.slice(0, 3).join('; ')})`);
 check(delta('fxsteps') > 0 && after.mirrors > 0, `the effects world steps, with mirrors (${delta('fxsteps')} steps, ${after.mirrors} mirrors, ${delta('bursts')} bursts, ${delta('sparks')} sparks)`);
 if (RUN === 'nogpu') check(after.fxgpu === 0, `with no WebGPU the effects world runs on the CPU (fxgpu ${after.fxgpu})`);
 else check(after.fxgpu === 1 && c.list.some((t) => t.dispatches > 0), `the effects world runs on the GPU (fxgpu ${after.fxgpu})`);
-const base = '2 of the check host and 3 of `Kit`';
+const base = 'the model box and the reports list of the check host';
 if (MODE === 'server') {
   // A snapshot turn allocates the snapshot bytes once.
-  // The allowance of 5 allocations (before: 2) waits for the user.
-  const over = c.list.filter((t) => t.allocs > 5);
-  check(over.length <= delta('snapshots') && over.every((t) => t.allocs === 6), `a turn allocates at most 5 times (${base}), a snapshot turn once more (${over.length} turns of 6, ${delta('snapshots')} snapshots; ${JSON.stringify(counts(c.list.map((t) => t.allocs)).slice(0, 4))})`);
+  const over = c.list.filter((t) => t.allocs > 2);
+  check(over.length <= delta('snapshots') && over.every((t) => t.allocs === 3), `a turn allocates at most 2 times (${base}), a snapshot turn once more (${over.length} turns of 3, ${delta('snapshots')} snapshots; ${JSON.stringify(counts(c.list.map((t) => t.allocs)).slice(0, 4))})`);
   check(delta('snapshots') > 0 && delta('corrections') > 0, `snapshots came and the client corrected (${delta('snapshots')} snapshots, ${delta('corrections')} corrections)`);
   check(delta('servershots') > 0, `the server got the shots (${delta('servershots')})`);
 } else {
-  check(two === n, `every turn allocates at most 5 times, also a turn of more steps${RUN === 'nogpu' ? ' and with the effects world on the CPU' : ''}: ${base} (${two} of ${n}; ${JSON.stringify(counts(c.list.map((t) => t.allocs)).slice(0, 4))})`);
+  check(two === n, `every turn allocates at most 2 times, also a turn of more steps${RUN === 'nogpu' ? ' and with the effects world on the CPU' : ''}: ${base} (${two} of ${n}; ${JSON.stringify(counts(c.list.map((t) => t.allocs)).slice(0, 4))})`);
 }
 if (MODE === 'lockstep') check(delta('compared') > TURNS / 3 && after.different === 0, `the hashes of the two peers are equal in every step (compared ${delta('compared')}, different ${after.different})`);
 

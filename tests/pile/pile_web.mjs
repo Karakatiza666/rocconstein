@@ -4,7 +4,7 @@
 // Checks: the gameplay world in a real Web Worker and the world on the main thread read the
 // same view, hash, events and poses in every step; no result is lost; the mirrors and the
 // cosmetic world run; a turn posts at most once for each step, and a turn with a render pass
-// is a vsync turn; at most 5 allocations a turn (the model box and the reports list of the check
+// is a vsync turn; at most 2 allocations a turn (the model box and the reports list of the check
 // host) and the command list keeps its place; no page error. Logged: the steps, the holds and
 // the allocations per turn. With [steps] 2 (a build of 2 steps a frame), most drawing turns post
 // 2 times.
@@ -134,11 +134,9 @@ check(after.sparks > 0, `cosmetic events (${after.sparks})`);
 check(after.balls === 40 && after.mirrors > 0, `40 balls, with mirrors (${after.balls}, ${after.mirrors})`);
 check(c.list.every((t) => t.posts <= 4), 'at most one post a step in a turn');
 if (STEPS > 1) check(vsync.filter((t) => t.posts >= STEPS).length >= vsync.length * 0.8, `at least 80 % of the drawing turns post ${STEPS} times or more (${vsync.filter((t) => t.posts >= STEPS).length} of ${vsync.length})`);
-// 2 of the check host (the model box and the reports list) and 3 of a turn of `Kit`.
-// The allowance of 5 allocations (before: 2) waits for the user.
-const odd = c.list.map((t, i) => [i, t.allocs, t.posts, t.draws]).filter((t) => t[1] > 5);
-if (odd.length) console.log(`turns over 5 allocations [turn, allocations, posts, draws] ${JSON.stringify(odd.slice(0, 12))}`);
-check(c.list.every((t) => t.allocs >= 0 && t.allocs <= 5), `at most 5 allocations a turn: 2 of the check host and 3 of \`Kit\` (${JSON.stringify(counts(c.list.map((t) => t.allocs)).slice(0, 4))})`);
+const odd = c.list.map((t, i) => [i, t.allocs, t.posts, t.draws]).filter((t) => t[1] > 2);
+if (odd.length) console.log(`turns over 2 allocations [turn, allocations, posts, draws] ${JSON.stringify(odd.slice(0, 12))}`);
+check(c.list.every((t) => t.allocs >= 0 && t.allocs <= 2), `at most 2 allocations a turn: the model box and the reports list of the check host (${JSON.stringify(counts(c.list.map((t) => t.allocs)).slice(0, 4))})`);
 check(stats.moved === 0 && stats.shared === 0 && c.places.length === 1, `the command list keeps its pointer and capacity (moved ${stats.moved}, shared ${stats.shared}, places ${c.places.length})`);
 check(workers > 0, `a Web Worker ran (${workers})`);
 check(errors.length === 0, `no page error (${errors.slice(0, 3).join('; ')})`);

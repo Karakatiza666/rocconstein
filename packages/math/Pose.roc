@@ -10,6 +10,10 @@ Pose := [].{
 	## A position and a rotation. Without a parent they are in world space.
 	Pose : { pos : Vec3.Vec3, rot : Quat.Quat }
 
+	## The same position and rotation as 7 numbers, the record of physics bodies and pose
+	## stores.
+	Flat : { x : F32, y : F32, z : F32, qx : F32, qy : F32, qz : F32, qw : F32 }
+
 	## At the origin, with no rotation.
 	identity : Pose.Pose
 	identity = { pos: Vec3.zero, rot: Quat.identity }
@@ -33,6 +37,14 @@ Pose := [].{
 			rot: Quat.mul(undo, world.rot),
 		}
 	}
+
+	## `pose` as a `Flat` record.
+	flat : Pose.Pose -> Pose.Flat
+	flat = |{ pos, rot }| { x: pos.x, y: pos.y, z: pos.z, qx: rot.x, qy: rot.y, qz: rot.z, qw: rot.w }
+
+	## The inverse of `flat`.
+	of_flat : Pose.Flat -> Pose.Pose
+	of_flat = |p| { pos: { x: p.x, y: p.y, z: p.z }, rot: { x: p.qx, y: p.qy, z: p.qz, w: p.qw } }
 }
 
 pi : F32
@@ -91,3 +103,10 @@ expect {
 }
 
 expect near(Pose.relative(test_parent, test_parent), Pose.identity)
+
+# Seven different numbers, so a swap of two fields shows.
+expect {
+	pose = { pos: { x: 1.0, y: 2.0, z: 3.0 }, rot: { x: 4.0, y: 5.0, z: 6.0, w: 7.0 } }
+	words = Pose.flat(pose)
+	words == { x: 1.0, y: 2.0, z: 3.0, qx: 4.0, qy: 5.0, qz: 6.0, qw: 7.0 } and Pose.of_flat(words) == pose
+}

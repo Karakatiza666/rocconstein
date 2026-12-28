@@ -1,6 +1,6 @@
 # math
 
-Vectors, quaternions, poses, matrices, a camera with its culling planes, std140 packers, and `sin`, `cos`, `atan2`, `sqrt`.
+Vectors, quaternions, poses, matrices, a camera with its culling planes and pointer rays, std140 packers, and `sin`, `cos`, `atan2`, `sqrt`.
 
 ## Limits
 

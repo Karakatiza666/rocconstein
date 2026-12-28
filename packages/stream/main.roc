@@ -1,0 +1,11 @@
+## stream: which cells of a large world exist, and when they take effect in the simulation.
+## `Grid`: the names of cells. `Zone`: the cells where the simulation runs, as simulation state.
+## `Cells`: the cache of the bytes of cells. `Lane`: a maker of those bytes, for a worker
+## service or inline.
+package
+	[Cells, Grid, Lane, Zone]
+	{
+		core: "../core/main.roc",
+		math: "../math/main.roc",
+		roc: "nightly-2026-12-16-0107675",
+	}

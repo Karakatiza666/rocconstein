@@ -1,0 +1,92 @@
+# stream
+
+The cells of a large world: which of them exist, when they take effect in the simulation, and where their bytes are. A cell that arrives late holds the game. It never changes a result.
+
+| Module | Use |
+| --- | --- |
+| `Grid` | the names of cells (`Grid.Cell`), their keys, and offsets that are exact far from the origin |
+| `Zone` | the cells where the simulation runs. It is simulation state, and a phase of a `core.Game` |
+| `Cells` | the cache of the bytes of cells, filled by maker services or by loads. It is not simulation state |
+| `Lane` | a maker of the bytes of cells, and the layout of those bytes |
+
+## Use
+
+```roc
+# The world record holds the zone and the focus points. What the frame lends holds the cache.
+phases: [
+	Zone.phase("cells", zone_lens, |w| w.zone, |w| w.spots, |x, cell| x.cells.here(cell), |change| Ground(change)),
+	..
+]
+
+# In `init!`, not at the top level.
+zone = Zone.new({ edge: 32, radius: 64, keep: 16, delay: 12, per_step: 4, window: 16 })
+cells = Cells.new({ dims: Flat, edge: 32, radii: [96, 192, 384], keep: 1, capacity: 512, in_flight: 8, data_bytes: 4356, solid_bytes: 0, lanes, only: All })?
+
+# Each turn: answers in, jobs out, then the steps.
+(cells1, pen1) = cells.look(camera.eye, zone, now_ns).take(input.mail, pen, upload)
+(cells2, pen2) = cells1.ask(pen1, seed)
+
+# The maker service: the step of `Worker.service`.
+lane = Lane.new(scratch, make_tile)
+(lane1, answer) = lane.step(message)
+```
+
+With no worker services, `lanes` is `[]`. The app calls `cells.next()`, runs a `Lane` or fetches a file, and gives the bytes to `cells.deliver(stamp, bytes)`.
+
+When the host reports that a service was lost, call `cells.ports(lanes)` with the ports that are left.
+
+## The contract
+
+The same inputs in each step give the same world at each step, for every order and time of arrival, on the conditions below.
+
+**The engine does this.**
+
+- `Zone` depends only on the focus points of past steps. Their order in the list does not matter.
+- A wanted cell gets the step at which it enters: `delay` steps later, or more when `per_step` cells wait for that step. Nearer cells enter first.
+- In one step, all `Leave` come before all `Enter`, and each group is in the order of the keys.
+- A step runs only when the cache has the bytes of every cell that is in effect in it. That includes the live cells, so a world that was loaded or rolled back waits for them.
+- A failed load holds the step (`Retry`) or counts as an empty cell (`Missing`). `Retry` asks again after 0.5, 1, 2 and 4 s, then every 4 s. `Cells.trouble` tells the game, to show a message.
+- A damaged answer, an answer for another cell and a lost answer are `Retry` failures. An answer to an old stamp is dropped.
+
+**The game does this.**
+
+- A step reads the cache (`word`, `data`, `solid`) only for a cell that the zone says is live (`Zone.live`, `Zone.live_at`). The handler of `Leave` can still read the cell. A cell that is not live can be `Pending` on one peer and here on another.
+- A maker is a pure function of its job. It reads no clock and no other cell, and it uses `math` for functions such as `sin`.
+- `Missing` and `only` come from the pack index, which is equal on all peers. A network error is always `Retry`.
+- The zone is part of what `Rewind` keeps: the copy function of the game calls `zone.copy_from`.
+- A new world or a new seed gets a new `Cells` and new services. An old answer can otherwise pass as a new one, because both count their stamps from 1.
+
+## The bytes of a cell
+
+A maker fills three sections. `Cells` keeps `data` and `solid` in a slot of `data_bytes + solid_bytes`. It does not keep `mesh`: `take` gives its place in the mail, so that the app can copy it from the mail into a `WriteBuffer` record. After `deliver`, `Lane.sections` gives its place in the file.
+
+| Section | For |
+| --- | --- |
+| `data` | the game: heights, authored spawns |
+| `mesh` | the GPU: vertices |
+| `solid` | the collider |
+
+A file of an authored cell has the layout of an answer of a lane (see `Lane.roc`).
+
+## Levels of detail
+
+`radii` gives the draw radius of each level, level 0 first. A cell of level `l` has the edge `edge * 2^l`. Coarse cells load first. `fold_shown` gives the cells to draw: a coarse cell stays until its children cover it, so the view has no holes once the coarsest level is here. The zone uses level 0 only.
+
+With `only`, list the parent of every listed cell, up to the top level. Without a parent in the list, the view can have a hole while its children load.
+
+## Limits
+
+| Limit | Value |
+| --- | --- |
+| Cells to each side of the origin | 524,288 of level 0 |
+| Levels | 16 |
+| `capacity` | at least what `radii` can need, plus the cells of the zone that are outside the camera radius. `new` checks the first part. `look` crashes when the zone alone does not fit |
+| Cells that the zone left | kept for `window` steps, unless the zone needs their slots. Make `window` the deepest rollback plus `max_steps` |
+| `in_flight` | at most 8 for each lane |
+| `per_step` | above the number of cells that the focus points reach in a step, or the zone falls behind them |
+| `keep` of `Cells` | 1 or more, so that a walk to and fro over a border of level 0 loads nothing again |
+| `Zone` | a flat world, `y` is 0. It holds room for the cells of four focus points that are apart, and allocates when it grows past it |
+
+## Allocation
+
+A turn allocates nothing, with arrivals, failures and cells that enter and leave (`tests/copies/cases/stream`, x86_64 and wasm32). Give `data` and `solid` a list with room, and keep it.

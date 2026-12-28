@@ -6,6 +6,7 @@ import Game
 ##     { ..r, dies: Timer.after(c, 2.5) }      # when it spawns or changes
 ##     if r.dies.due(c) { .. }                 # in its step
 Timer :: { at : U64 }.{
+	is_eq : _
 	encoder_for : _
 	parser_for : _
 
@@ -32,3 +33,25 @@ Timer :: { at : U64 }.{
 	past : Timer, Game.Ctx(i) -> Bool
 	past = |t, c| t.at <= c.tick
 }
+
+# ------------------------------------------------------------ tests
+
+at_tick : U64, F32 -> Game.Ctx({})
+at_tick = |tick, dt| { tick, dt, input: {} }
+
+steps_after : F32, F32 -> U64
+steps_after = |seconds, dt| Timer.after(at_tick(100, dt), seconds).at - 100
+
+# Whole steps, rounded up. A length that F32 makes a little too long gets no extra step.
+expect [0.1, 0.11, 1, 60].map(|s| steps_after(s, 1 / 60.F32)) == [6, 7, 60, 3600]
+expect [0.01, 0.05, 0.051].map(|s| steps_after(s, 0.01)) == [1, 5, 6]
+
+# At least 1, so a timer of this step is never due in this step.
+expect [0, -1, 0.0001].map(|s| steps_after(s, 0.01)) == [1, 1, 1]
+
+expect {
+	t = Timer.at(5)
+	[4, 5, 6].map(|n| (t.due(at_tick(n, 1)), t.past(at_tick(n, 1)))) == [(False, False), (True, True), (False, True)]
+}
+
+expect !Timer.never.past(at_tick(0xFFFF_FFFF_FFFF, 1))

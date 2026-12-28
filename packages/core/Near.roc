@@ -126,7 +126,7 @@ fill_with = |{ cell, starts, rows }, s, row_of| {
 	zeros = if (n + 2 > starts.len()) List.repeat(0, buckets_for(n) + 2) else zeroed(starts)
 	buckets = zeros.len() - 2
 	counts = s.fold(zeros, |l, id, e| l.update(bucket_of(cell_of(cell, row_of(id, e)), buckets) + 2, |k| k + 1) ?? [])
-	sorted = s.fold(
+	filled = s.fold(
 		{ next: sums(counts), rows: resized(rows, n) },
 		|{ next, rows: placed }, id, e| {
 			row = row_of(id, e)
@@ -135,7 +135,7 @@ fill_with = |{ cell, starts, rows }, s, row_of| {
 			{ next: next.set(b, i + 1) ?? [], rows: placed.set(i.to_u64(), row) ?? [] }
 		},
 	)
-	{ cell, starts: sorted.next, rows: sorted.rows }
+	{ cell, starts: filled.next, rows: filled.rows }
 }
 
 zeroed : List(U32) -> List(U32)
@@ -224,4 +224,99 @@ distance = |row, at| {
 	dy = row.y - at.y
 	dz = row.z - at.z
 	(dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+# ------------------------------------------------------------ tests
+
+Dot := { x : F32, y : F32, z : F32 }.{
+	pose : Dot -> Store.Pose
+	pose = |d| { x: d.x, y: d.y, angle: 0 }
+
+	pose3 : Dot -> Store.Pose3
+	pose3 = |d| { x: d.x, y: d.y, z: d.z, qx: 0, qy: 0, qz: 0, qw: 1 }
+}
+
+# `n` points without order in a box of 20 m around the origin.
+scatter : U64 -> List(Dot)
+scatter = |n| {
+	var $l = []
+	var $h = 12345.U32
+	var $i = 0.U64
+	next = |h| h.times_wrap(1664525).plus_wrap(1013904223)
+	at = |h| h.shr_zf_wrap(12).to_f32() / 0x10_0000 * 20 - 10
+	while $i < n {
+		a = next($h)
+		b = next(a)
+		c = next(b)
+		$l = $l.append({ x: at(a), y: at(b), z: at(c) })
+		$h = c
+		$i = $i + 1
+	}
+	$l
+}
+
+flat : List(Dot) -> Store(Dot)
+flat = |l| l.fold(Store.with_capacity(4), |s, d| s.spawn(d).0)
+
+deep : List(Dot) -> Store(Dot)
+deep = |l| l.fold(Store.with_capacity3(4), |s, d| s.spawn3(d).0)
+
+sorted : List(U64) -> List(U64)
+sorted = |l| l.sort_with(|a, b| if (a < b) Before else if (a > b) After else Same)
+
+keys2 : Near, { x : F32, y : F32, r : F32 } -> List(U64)
+keys2 = |near, at| sorted(near.fold(at, [], |l, id, _| l.append(id.key())))
+
+keys3 : Near, { x : F32, y : F32, z : F32, r : F32 } -> List(U64)
+keys3 = |near, at| sorted(near.fold3(at, [], |l, id, _| l.append(id.key())))
+
+# The keys that a test of every entity gives.
+slow2 : Store(Dot), { x : F32, y : F32, r : F32 } -> List(U64)
+slow2 = |s, at| sorted(s.fold([], |l, id, d| if (((d.x - at.x) * (d.x - at.x) + (d.y - at.y) * (d.y - at.y)).sqrt() <= at.r) l.append(id.key()) else l))
+
+slow3 : Store(Dot), { x : F32, y : F32, z : F32, r : F32 } -> List(U64)
+slow3 = |s, at| sorted(s.fold([], |l, id, d| if (((d.x - at.x) * (d.x - at.x) + (d.y - at.y) * (d.y - at.y) + (d.z - at.z) * (d.z - at.z)).sqrt() <= at.r) l.append(id.key()) else l))
+
+# The grid agrees with a test of every entity: small, usual, large and huge radius, also from
+# outside of the points. The room of 4 is too small for the 300 points, so the grid grows.
+expect {
+	s = flat(scatter(300))
+	near = Near.new({ cell: 2, room: 4 }).fill(s)
+	[0, 0.5, 2, 5, 19, 1000].all(|r| scatter(20).concat([{ x: 40, y: 0, z: 0 }]).all(|d| {
+		at = { x: d.x, y: d.y, r }
+		keys2(near, at) == slow2(s, at)
+	}))
+}
+
+expect {
+	s = deep(scatter(300))
+	near = Near.new({ cell: 2, room: 300 }).fill3(s)
+	[0, 0.5, 2, 5, 1000].all(|r| scatter(20).all(|d| {
+		at = { x: d.x, y: d.y, z: d.z, r }
+		keys3(near, at) == slow3(s, at)
+	}))
+}
+
+# A new fill replaces the old one, also with fewer entities and with none.
+expect {
+	near = Near.new({ cell: 2, room: 8 }).fill(flat(scatter(50)))
+	few = near.fill(flat(scatter(3)))
+	none = few.fill(flat([]))
+	all = { x: 0, y: 0, r: 100 }
+	keys2(near, all).len() == 50 and keys2(few, all) == [1, 0x1_0000_0001, 0x2_0000_0001] and keys2(none, all) == [] and keys2(Near.new({ cell: 1, room: 0 }), all) == []
+}
+
+# The distance, and the limit itself is in.
+expect {
+	near = Near.new({ cell: 1, room: 4 }).fill(flat([{ x: 3, y: 4, z: 9 }]))
+	dist = |r| near.fold({ x: 0, y: 0, r }, [], |l, _, d| l.append(d))
+	dist(5) == [5] and dist(4.99) == []
+}
+
+# Positions that no cell holds are found, and a radius that is no number finds nothing.
+expect {
+	near = Near.new({ cell: 0.001, room: 4 }).fill(flat([{ x: 1e12, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }]))
+	nan = 0.F32 / 0
+	keys2(near, { x: 1e12, y: 0, r: 1 }) == [1] and keys2(near, { x: 0, y: 0, r: 0.001 }) == [0x1_0000_0001]
+		and keys2(near, { x: 0, y: 0, r: -1 }) == [] and keys2(near, { x: 0, y: 0, r: nan }) == [] and keys2(near, { x: nan, y: 0, r: 1 }) == []
 }

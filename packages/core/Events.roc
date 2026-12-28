@@ -45,3 +45,17 @@ Events(ev) :: { list : List(ev) }.{
 	copy_from : Events(ev), Events(ev) -> Events(ev)
 	copy_from = |{ list }, src| { list: src.list.fold(list.clear(), |l, ev| l.append(ev)) }
 }
+
+# ------------------------------------------------------------ tests
+
+queue : List(U64) -> Events(U64)
+queue = |l| l.fold(Events.with_capacity(4), |q, ev| q.emit(ev))
+
+all : Events(ev) -> List(ev)
+all = |q| q.list
+
+expect queue([1, 2, 3]).len() == 3 and queue([1, 2]).at(1) == Ok(2) and queue([1, 2]).at(2) == Err(End)
+
+expect [0, 1, 2, 3, 9].map(|n| all(queue([1, 2, 3]).drop_first(n))) == [[1, 2, 3], [2, 3], [3], [], []]
+
+expect all(queue([1, 2, 3]).copy_from(queue([7]))) == [7] and all(queue([]).copy_from(queue([1, 2]))) == [1, 2]

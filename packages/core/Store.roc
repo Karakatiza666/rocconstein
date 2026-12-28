@@ -31,6 +31,7 @@ Store(e) :: {
 	## A stable handle of an entity. It stays valid while other entities move in the dense list.
 	## After the sweep removes the entity, `get` answers `Gone`.
 	Id :: { slot : U32, gen : U32 }.{
+		is_eq : _
 		encoder_for : _
 		parser_for : _
 
@@ -572,3 +573,319 @@ rebuild = |items, old_gens| {
 	{ items, prev: $prev, prev3: [], slot_of: $slot_of, dense_of: $dense_of, gens: $gens, free: $free }
 }
 
+# ------------------------------------------------------------ tests
+
+Dot := { x : F32, hp : U8 }.{
+	pose : Dot -> Store.Pose
+	pose = |d| { x: d.x, y: 2 * d.x, angle: 0 }
+
+	alive : Dot -> Bool
+	alive = |d| d.hp > 0
+}
+
+dot : F32, U8 -> Dot
+dot = |x, hp| { x, hp }
+
+# A store of `n` dots at x 0, 1, 2, ... with `hp` 1, and their ids.
+dots : U64 -> (Store(Dot), List(Store.Id))
+dots = |n| {
+	var $s = Store.with_capacity(4)
+	var $ids = []
+	var $i = 0.U64
+	while $i < n {
+		(s2, id) = $s.spawn(dot($i.to_f32(), 1))
+		$s = s2
+		$ids = $ids.append(id)
+		$i = $i + 1
+	}
+	($s, $ids)
+}
+
+xs : Store(Dot) -> List(F32)
+xs = |s| s.fold_drawn(1, [], |l, _, _d, p| l.append(p.x))
+
+# Set the hp of the dots at the dense indexes `kill` to 0.
+kill : Store(Dot), List(F32) -> Store(Dot)
+kill = |s, at| s.each(at, |d, xs_dead| if (xs_dead.contains(d.x)) { ..d, hp: 0 } else d)
+
+expect {
+	(s, ids) = dots(3)
+	s.len() == 3 and xs(s) == [0, 1, 2] and ids.map(|id| id.parts()) == [{ slot: 0, gen: 0 }, { slot: 1, gen: 0 }, { slot: 2, gen: 0 }]
+}
+
+# `each` runs in dense order with the context.
+expect {
+	(s, _) = dots(3)
+	xs(s.each(10, |d, c| { ..d, x: d.x + c })) == [10, 11, 12]
+}
+
+# The sweep moves the last entity into the place of a removed one.
+expect {
+	(s, _) = dots(4)
+	xs(kill(s, [1]).sweep()) == [0, 3, 2]
+}
+
+expect {
+	(s, _) = dots(4)
+	xs(kill(s, [0, 3]).sweep()) == [2, 1]
+}
+
+expect {
+	(s, _) = dots(3)
+	kill(s, [0, 1, 2]).sweep().len() == 0
+}
+
+# An id stays valid while its entity moves; a removed one answers Gone.
+expect {
+	(s, ids) = dots(4)
+	after = kill(s, [1]).sweep()
+	got = ids.map(|id| after.get(id).map_ok(|d| d.x))
+	got == [Ok(0), Err(Gone), Ok(2), Ok(3)]
+}
+
+# A freed slot is used again with a new generation; the old id stays Gone.
+expect {
+	(s, ids) = dots(3)
+	(again, id) = kill(s, [1]).sweep().spawn(dot(7, 1))
+	old = ids.get(1) ?? id
+	id.parts() == { slot: 1, gen: 1 } and again.get(id).map_ok(|d| d.x) == Ok(7) and again.get(old).map_ok(|d| d.x) == Err(Gone)
+}
+
+# The slots go back in the order of the sweep, which runs from the end: slot 0 comes last.
+expect {
+	(s, _) = dots(2)
+	(s2, a) = kill(s, [0, 1]).sweep().spawn(dot(5, 1))
+	(_, b) = s2.spawn(dot(6, 1))
+	a.parts() == { slot: 0, gen: 1 } and b.parts() == { slot: 1, gen: 1 }
+}
+
+# An id of a slot that this store never had.
+expect {
+	(small, _) = dots(1)
+	(_, ids) = dots(5)
+	far = ids.get(4) ?? crash "id"
+	small.get(far).map_ok(|d| d.x) == Err(Gone)
+}
+
+# The poses between the start of the step and now.
+expect {
+	(s, _) = dots(2)
+	moved = s.snapshot().each({}, |d, _| { ..d, x: d.x + 4 })
+	half = moved.fold_drawn(0.5, [], |l, _, _d, p| l.append((p.x, p.y)))
+	half == [(2, 4), (3, 6)]
+}
+
+# Before any snapshot the start pose is the pose at the spawn.
+expect {
+	(s, _) = dots(2)
+	s.each({}, |d, _| { ..d, x: d.x + 2 }).fold_drawn(0, [], |l, _, _d, p| l.append(p.x)) == [0, 1]
+}
+
+# The start poses follow the sweep.
+expect {
+	(s, _) = dots(3)
+	after = kill(s.snapshot().each({}, |d, _| { ..d, x: d.x + 10 }), [10]).sweep()
+	after.fold_drawn(0, [], |l, _, _d, p| l.append(p.x)) == [2, 1]
+}
+
+# The hatch: the same length keeps the ids; another length drops them all.
+expect {
+	(s, ids) = dots(3)
+	same = s.dangerous_with_items(|l| l.swap(0, 2) ?? [])
+	xs(same) == [2, 1, 0] and same.get(ids.get(0) ?? crash "id").map_ok(|d| d.x) == Ok(2)
+}
+
+expect {
+	(s, ids) = dots(3)
+	short = s.dangerous_with_items(|l| l.drop_last(1))
+	(again, id) = short.spawn(dot(9, 1))
+	xs(short) == [0, 1] and ids.all(|old| short.get(old).map_ok(|d| d.x) == Err(Gone)) and id.parts() == { slot: 2, gen: 1 } and xs(again) == [0, 1, 9]
+}
+
+# The start pose is the pose at the last snapshot, not at the spawn.
+expect {
+	(s, _) = dots(1)
+	later = s.each({}, |d, _| { ..d, x: d.x + 2 }).snapshot().each({}, |d, _| { ..d, x: d.x + 2 })
+	later.fold_drawn(0.5, [], |l, _, _d, p| l.append(p.x)) == [3]
+}
+
+# ------------------------------------------------------------ 3D
+
+Crate := { x : F32, turn : F32, hp : U8 }.{
+	pose3 : Crate -> Store.Pose3
+	pose3 = |b| { x: b.x, y: 1, z: -b.x, qx: 0, qy: b.turn, qz: 0, qw: (1 - b.turn * b.turn).sqrt() }
+
+	alive : Crate -> Bool
+	alive = |b| b.hp > 0
+}
+
+boxes : List(F32) -> Store(Crate)
+boxes = |xs_in| xs_in.fold(Store.with_capacity3(4), |s, x| s.spawn3({ x, turn: 0, hp: 1 }).0)
+
+xs3 : Store(Crate), F32 -> List(F32)
+xs3 = |s, alpha| s.fold_drawn3(alpha, [], |l, _, _b, p| l.append(p.x))
+
+# A 2D store has no 3D start poses, and a 3D store no 2D ones.
+expect {
+	(s, _) = dots(2)
+	s.prev3.len() == 0 and s.prev3 == [] and boxes([1, 2]).prev.len() == 0 and boxes([1, 2]).prev3.len() == 2
+}
+
+# The 3D poses between the start of the step and now: a line between the positions.
+expect {
+	moved = boxes([0, 2]).snapshot3().each({}, |b, _| { ..b, x: b.x + 4 })
+	half = moved.fold_drawn3(0.5, [], |l, _, _b, p| l.append((p.x, p.y, p.z)))
+	half == [(2, 1, -2), (4, 1, -4)]
+}
+
+# Before any snapshot the start pose is the pose at the spawn; after it, the pose then.
+expect {
+	s = boxes([1])
+	xs3(s.each({}, |b, _| { ..b, x: b.x + 2 }), 0) == [1]
+		and xs3(s.each({}, |b, _| { ..b, x: b.x + 2 }).snapshot3().each({}, |b, _| { ..b, x: b.x + 2 }), 0.5) == [4]
+}
+
+# The rotation: nlerp of a quarter turn about y at the half is the eighth turn, a unit quaternion.
+expect {
+	s = boxes([0]).snapshot3().each({}, |b, _| { ..b, turn: 0.70710678 })
+	q = s.fold_drawn3(0.5, [], |l, _, _b, p| l.append(p))
+	match q {
+		[p] => (p.qy - 0.38268343).abs() < 0.00001 and (p.qw - 0.92387953).abs() < 0.00001 and (p.qx * p.qx + p.qy * p.qy + p.qz * p.qz + p.qw * p.qw - 1).abs() < 0.00001
+		_ => False
+	}
+}
+
+# The short way: a quaternion and its negative are the same rotation, so the mix stays at it.
+expect {
+	a = { x: 0, y: 0, z: 0, qx: 0, qy: 0.6, qz: 0, qw: 0.8 }
+	b = { x: 2, y: 0, z: 0, qx: 0, qy: -0.6, qz: 0, qw: -0.8 }
+	p = between3(a, b, 0.5)
+	p.x == 1 and (p.qy - 0.6).abs() < 0.00001 and (p.qw - 0.8).abs() < 0.00001
+}
+
+# The sweep moves the start pose with the entity.
+expect {
+	s = boxes([0, 1, 2]).snapshot3().each({}, |b, _| { ..b, x: b.x + 10, hp: if (b.x == 0) 0 else 1 }).sweep()
+	xs3(s, 0) == [2, 1] and xs3(s, 1) == [12, 11]
+}
+
+# A freed slot is used again by spawn3, with its 3D start pose.
+expect {
+	(s, ids) = boxes([0, 1]).snapshot3().each({}, |b, _| { ..b, hp: if (b.x == 0) 0 else 1 }).sweep().spawn3({ x: 7, turn: 0, hp: 1 })
+	ids.parts() == { slot: 0, gen: 1 } and xs3(s.each({}, |b, _| { ..b, x: b.x + 2 }), 0) == [1, 7]
+}
+
+# ------------------------------------------------------------ ids, saves, copies
+
+expect Store.Id.none.key() == 0
+
+expect {
+	(s, ids) = dots(3)
+	keys = ids.map(|id| id.key())
+	keys == [1, 0x1_0000_0001, 0x2_0000_0001] and s.get(Store.Id.none).map_ok(|d| d.x) == Err(Gone)
+}
+
+# `fold`, `each_out` and `find` give the ids that belong to the entities, also after a sweep.
+expect {
+	(s, ids) = dots(4)
+	after = kill(s, [1]).sweep()
+	folded = after.fold([], |l, id, d| l.append((id, d.x)))
+	(changed, seen) = after.each_out([], |id, d, l| ({ ..d, x: d.x + 1 }, l.append((id, d.x))))
+	want = [(nth(ids, 0), 0), (nth(ids, 3), 3), (nth(ids, 2), 2)]
+	folded == want and seen == want and xs(changed) == [1, 4, 3] and after.find(|d| d.x > 1) == Ok(nth(ids, 3)) and after.find(|d| d.x > 9) == Err(None)
+}
+
+nth : List(Store.Id), U64 -> Store.Id
+nth = |ids, i| ids.get(i) ?? crash "id"
+
+# `update` changes one entity. A stale id and `none` change nothing.
+expect {
+	(s, ids) = dots(3)
+	up = |d| { ..d, x: d.x + 10 }
+	after = kill(s, [0]).sweep()
+	xs(s.update(nth(ids, 1), up)) == [0, 11, 2] and xs(after.update(nth(ids, 2), up)) == [12, 1]
+		and xs(after.update(nth(ids, 0), up)) == [2, 1] and xs(after.update(Store.Id.none, up)) == [2, 1]
+}
+
+# `take_dead` gives the dead from the end, each with its id, and leaves the rest as `sweep` does.
+expect {
+	(s, ids) = dots(4)
+	marked = kill(s, [0, 2])
+	(s1, first) = marked.take_dead(99)
+	(s2, second) = s1.take_dead(2)
+	(s3, third) = s2.take_dead(0)
+	name = |found| match found {
+		Dead(i, id, d) => (i, id, d.x)
+		_ => (99, Store.Id.none, 0)
+	}
+	name(first) == (2, nth(ids, 2), 2) and name(second) == (0, nth(ids, 0), 0) and name(third) == (99, Store.Id.none, 0) and xs(s3) == xs(marked.sweep())
+}
+
+# The rows of a view: at most `n`, only those that `f` takes, with a key that stays.
+expect {
+	(s, _) = dots(4)
+	rows = |st, n| st.rows(n, |d| d.x > 0).map(|r| (r.key, r.item.x))
+	after = kill(s, [1]).sweep().spawn(dot(9, 1)).0
+	rows(s, 2) == [("1.0", 1), ("2.0", 2)] and rows(s, 0) == [] and rows(after, 9) == [("3.0", 3), ("2.0", 2), ("1.1", 9)]
+}
+
+# A store with a removed entity, a start pose that differs from the pose, and the ids of dots(4).
+worn : {} -> (Store(Dot), List(Store.Id))
+worn = |_| {
+	(s, ids) = dots(4)
+	(kill(s, [1]).sweep().snapshot().each({}, |d, _| { ..d, x: d.x + 4 }), ids)
+}
+
+# A copy is the store: entities, start poses, ids and free slots. Nothing of the old content stays.
+expect {
+	(s, ids) = worn({})
+	(into, _) = dots(7)
+	c = into.copy_from(s)
+	(_, next) = c.spawn(dot(1, 1))
+	(_, want) = s.spawn(dot(1, 1))
+	xs(c) == xs(s) and c.fold_drawn(0, [], |l, id, _, p| l.append((id, p))) == s.fold_drawn(0, [], |l, id, _, p| l.append((id, p)))
+		and next == want and c.get(nth(ids, 3)).map_ok(|d| d.x) == Ok(7) and c.get(nth(ids, 1)).map_ok(|d| d.x) == Err(Gone)
+}
+
+expect {
+	s = boxes([1, 2]).snapshot3().each({}, |b, _| { ..b, x: b.x + 2 })
+	xs3(boxes([]).copy_from(s), 0.5) == [2, 3]
+}
+
+# A save keeps the ids valid. The start poses are the poses now.
+expect {
+	(s, ids) = worn({})
+	back = Store.of_saved(s.saved(), 8) ?? crash "refused"
+	(_, next) = back.spawn(dot(1, 1))
+	(_, want) = s.spawn(dot(1, 1))
+	xs(back) == [4, 7, 6] and back.fold_drawn(0, [], |l, _, _, p| l.append(p.x)) == [4, 7, 6] and next == want
+		and ids.map(|id| back.get(id).map_ok(|d| d.x)) == [Ok(4), Err(Gone), Ok(6), Ok(7)]
+}
+
+expect {
+	back = Store.of_saved3(boxes([1, 2]).saved(), 1) ?? crash "refused"
+	xs3(back, 0) == [1, 2] and back.prev.len() == 0
+}
+
+# Tables that do not fit each other: too few slots, a slot twice, a slot that is also free, a
+# slot out of range, a generation too many.
+expect {
+	(s, _) = worn({})
+	good = s.saved()
+	bad = [
+		{ ..good, slots: [0, 3] },
+		{ ..good, slots: [0, 0, 2] },
+		{ ..good, slots: [0, 1, 2] },
+		{ ..good, slots: [0, 9, 2] },
+		{ ..good, free: [9] },
+		{ ..good, gens: [0, 0, 0, 0, 0] },
+	]
+	Store.of_saved(good, 4).is_ok() and bad.all(|kept| Store.of_saved(kept, 4).is_err())
+}
+
+# A fold with a store as the start value.
+expect {
+	(a, _) = dots(3)
+	(b, _) = dots(3)
+	xs(b.fold(a, |s, id, d| s.update(id, |x| { ..x, x: x.x + d.x }))) == [0, 2, 4]
+}

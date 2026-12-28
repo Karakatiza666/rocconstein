@@ -178,3 +178,84 @@ find_doubt = |items, key, tick, seek| {
 	}
 	Err(NotFound)
 }
+
+# ------------------------------------------------------------ tests
+
+Note := [A(U64), B].{
+	index : Note -> U64
+	index = |n| match n {
+		A(_) => 0
+		B => 1
+	}
+}
+
+Told : [Began(U32, U64), Ended(U32)]
+
+told : Cues(Note) -> List(Told)
+told = |q| q.fold([], |l, news| match news {
+	Start({ id, tick, what: _ }) => l.append(Began(id, tick))
+	Stop(id) => l.append(Ended(id))
+})
+
+fresh : {} -> Cues(Note)
+fresh = |_| Cues.new({ room: 8, window: 4 })
+
+# Step `tick` with the cues of entity 5 in `whats`.
+at_step : Cues(Note), U64, List(Note) -> Cues(Note)
+at_step = |q, tick, whats| whats.fold(q.begin(tick), |acc, w| acc.put(5, w))
+
+# Each cue goes out once, and several consumers can fold it.
+expect {
+	q = at_step(at_step(fresh({}), 1, [A(1)]), 2, [B, B])
+	told(q) == [Began(1, 1), Began(2, 2), Began(3, 2)] and told(q) == told(q) and told(q.sent()) == []
+}
+
+# A rollback that repeats its steps gives no news, also with equal cues in one step.
+expect {
+	run = |q| at_step(at_step(at_step(q, 2, [A(1), A(1)]), 3, []), 4, [B])
+	q = run(at_step(fresh({}), 1, [B])).sent()
+	again = run(q.rewind(1))
+	told(again) == [] and told(again.sent().begin(5)) == []
+}
+
+# Two equal cues in the first run and three in the second: one starts. One in the second: one stops.
+expect {
+	q = at_step(fresh({}), 1, [A(1), A(1)]).sent()
+	told(at_step(q.rewind(0), 1, [A(1), A(1), A(1)])) == [Began(3, 1)] and told(at_step(q.rewind(0), 1, [A(1)])) == [Ended(2)]
+}
+
+# A cue that moves by 3 steps stays the same cue. One that moves by 4 ends and starts again.
+expect {
+	moved = |from, to| told(at_step(at_step(fresh({}), from, [A(1)]).sent().rewind(0), to, [A(1)]).begin(5))
+	moved(4, 1) == [] and moved(1, 4) == [] and moved(5, 1) == [Ended(1), Began(2, 1)] and moved(1, 5) == [Ended(1), Began(2, 5)]
+}
+
+# Another entity or another tag is another cue.
+expect {
+	q = at_step(fresh({}), 1, [A(1)]).sent().rewind(0).begin(1)
+	told(q.put(6, A(1))) == [Ended(1), Began(2, 1)] and told(q.put(5, B)) == [Ended(1), Began(2, 1)] and told(q.put(5, A(9))) == []
+}
+
+# A cue in doubt stops only when the new run has passed its step, and only once.
+expect {
+	q = at_step(fresh({}), 3, [A(1)]).sent().rewind(0)
+	early = q.begin(2).sent()
+	late = early.begin(3)
+	told(q.begin(2)) == [] and told(late) == [Ended(1)] and told(late.sent()) == [] and told(late.sent().begin(4)) == []
+}
+
+# What did not go out is forgotten by a rollback. What went out before the step stays.
+expect {
+	q = at_step(at_step(fresh({}), 1, [B]), 2, [A(1)]).rewind(1)
+	told(q.begin(2)) == [Began(1, 1)]
+}
+
+# A cue that finds no room is counted. A cue older than the window makes room.
+expect {
+	small = |window| Cues.new({ room: 2, window })
+	full = at_step(small(2), 1, [B, B, B])
+	later = at_step(full.sent(), 2, [B])
+	free = at_step(at_step(full.sent(), 2, []).sent().begin(3).sent(), 4, [B])
+	at_once = at_step(at_step(small(0), 1, [B, B]).sent(), 2, [B, B])
+	full.dropped() == 1 and told(full).len() == 2 and later.dropped() == 2 and told(free) == [Began(3, 4)] and at_once.dropped() == 0
+}

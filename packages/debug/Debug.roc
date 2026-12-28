@@ -228,7 +228,8 @@ Debug :: [].{
 		}
 
 	## The drawing function of the panel, for `Draw.paint` with the phase `Screen`:
-	## `{ lines, ink }`, where `ink` is an ink of the book, such as that of `Book.tiny`.
+	## `{ lines, ink }`, where `ink` is an ink of the book, such as that of `Book.tiny`. A dark
+	## band behind each line keeps it readable over the game.
 	paint : Pen, { lines : List(Str), ink : Book.InkId } -> Pen
 	paint = |pen, { lines: text, ink }| {
 		style = { ink, size: 14, unit: Px, colour: 0xFFFF_FFFF, align: Start }
@@ -239,7 +240,13 @@ Debug :: [].{
 paint_from : Pen, List(Str), Pen.Style, U64 -> Pen
 paint_from = |pen, lines, style, i|
 	match lines.get(i) {
-		Ok(line) => paint_from(pen.dangerous_str(line, style, { x: 12, y: 20 + 18 * i.to_f32(), z: 0 }), lines, style, i + 1)
+		Ok(line) => {
+			y = 20 + 18 * i.to_f32()
+			# A character of the tiny font is 0.6 of its size wide.
+			w = line.count_utf8_bytes().to_f32() * style.size * 0.6 + 12
+			banded = pen.sprite({ image: Book.white, w, h: 18, tint: 0xC000_0000 }, { x: 6 + w / 2, y: y - 5, angle: 0 })
+			paint_from(banded.dangerous_str(line, style, { x: 12, y, z: 0 }), lines, style, i + 1)
+		}
 		Err(_) => pen
 	}
 

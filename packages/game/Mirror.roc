@@ -1,11 +1,12 @@
-## Mirrors: a kinematic proxy in a guest world for each body of a home world. Call `update` in
-## each step, after the home's gate and before the guest's seal. It adds a proxy when a home
+## Mirrors: a kinematic proxy in a guest world for each body of a home world. Put
+## `phase` before the seal of the guest, or call `update` there. It adds a proxy when a home
 ## body is first in the view, places it at the home pose of each view, and removes it with the
 ## home body. So a proxy is as many steps behind as the home world's latency, and nothing goes
 ## back to the home world. The list of links has its room from the start.
 import cpu.Inline
 import phys.Phys
 import phys.Sim
+import rb.Game
 
 Mirror :: { links : List(Mirror.Entry), stamp : U64, count : U64 }.{
 
@@ -18,6 +19,22 @@ Mirror :: { links : List(Mirror.Entry), stamp : U64, count : U64 }.{
 	## For a home world of `capacity` bodies (`Config.capacity`).
 	new : U32 -> Mirror
 	new = |capacity| { links: List.repeat({ on: False, gen: 0, guest: Phys.Body.make(0, 0), seen: 0 }, capacity.to_u64()), stamp: 0, count: 0 }
+
+	## In `phases`, after the `Loop.contacts` of the home world and before the `Loop.effects` (or the
+	## `Loop.seal`) of the guest world.
+	phase : Str, Game.Lens(w, Mirror, Mirror, Mirror), Game.Lens(w, Sim(g), { mirror : Mirror, home : Sim(h) }, Mirror), (w -> Sim(h)), Mirror.Rule -> Game.Phase(w, i, ev, c, x)
+	phase = |name, mirror, guest, home, rule| Game.run(
+		name,
+		|g, _| {
+			# The mirror leaves the record, because a lens gives one field at a time.
+			(g1, taken) = g.through(mirror, Mirror.new(0), |m, empty| (empty, m))
+			(g2, updated) = g1.through(guest, { mirror: taken, home: g1.read(home) }, |s, from| {
+				(m, s2) = from.mirror.update(from.home, s, rule)
+				(s2, m)
+			})
+			g2.through(mirror, updated, |empty, m| (m, empty)).0
+		},
+	)
 
 	## The proxies that live now.
 	count : Mirror -> U64
@@ -222,4 +239,28 @@ expect {
 		},
 	)
 	picked.seen == [(1, 3.5)] and both.seen == [(0, 1.5), (1, 3.5)]
+}
+
+Pair : { mirror : Mirror, home : Sim(Inline), guest : Sim(Inline) }
+
+mirror_of : Game.Lens(Pair, Mirror, b, c)
+mirror_of = |w, b, f| {
+	(a, c) = f(w.mirror, b)
+	({ ..w, mirror: a }, c)
+}
+
+guest_of : Game.Lens(Pair, Sim(Inline), b, c)
+guest_of = |w, b, f| {
+	(a, c) = f(w.guest, b)
+	({ ..w, guest: a }, c)
+}
+
+# The phase does what `update` does.
+expect {
+	spec : Game.Spec(Pair, {}, {}, [Nothing], {})
+	spec = { step_ns: 1000, max_steps: 1, events: 1, cues: { room: 1, window: 0 }, stores: [], phases: [Mirror.phase("mirror", mirror_of, guest_of, |w| w.home, all)], huds: [], merge: |a, _| a }
+	home = viewed(home_with([1, 3]))
+	w = Game.one(spec, Game.start(spec, { mirror: Mirror.new(8), home, guest: world(8) }), {}, {}).0.user
+	proxy = w.mirror.proxy(Phys.Body.make(1, 0)) ?? Phys.Body.make(9, 9)
+	w.mirror.count() == 2 and (viewed(step(w.guest)).pose(proxy) ?? Phys.identity).x == 3
 }

@@ -1,12 +1,15 @@
-## game: the glue of rocconstein's game loop and physics. `Loop` runs the fixed steps of a
-## frame with the physics frame order, `Link` has the per-world steps, `Mirror` keeps proxies
-## of one world's bodies in another, `Replay` notes which view each step read. It does not
-## import roc-boink: the app gives the frame's input and reads `Loop.out`.
+## game: the physics worlds of a game. `Loop` has the phases of a world for `Game.Spec`, `Bodies`
+## and `Body` connect the entities to their bodies, and `Owners` finds the entity of a contact.
+## `Mirror` keeps proxies of the bodies of one world in another. `Stride` is the feel of a walking
+## character. `Replay` runs a game again. `Link` has the parts of a step for a game without `Loop`.
+## The package does not import roc-boink: the frame lends its encoder and its mail (`Loop.lend`).
+## `Stride` is ported from rocco (packages/controller), Copyright (c) 2026 Braeden Foster, UPL-1.0
+## (see LICENSE and NOTICE).
 package
-	[Link, Loop, Mirror, Replay]
+	[Bodies, Body, Link, Loop, Mirror, Owners, Replay, Stride]
 	{
 		cpu: "../phys-cpu/main.roc",
-		draw: "../draw/main.roc",
+		math: "../math/main.roc",
 		phys: "../phys/main.roc",
 		rb: "../core/main.roc",
 		roc: "nightly-2026-12-16-0107675",

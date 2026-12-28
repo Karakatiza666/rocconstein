@@ -1,229 +1,334 @@
-## One frame of a game with physics (doc 3 section 3.3, the physics frame order). The game part
-## of the model is `{ game, draw, .. }` (`Loop.State`): the `Game.State` of core beside the
-## `Draw` of draw. In each turn:
-##
-## 1. `turn` of every world (`Link.turn`), then the view uniform of the frame.
-## 2. For each owed fixed step: `ready` of every gameplay world; when one says False this step
-##    and the later ones wait. Then `gate` (which gathers the events of the new view),
-##    `react_contacts` on each, the systems, `react`, `seal` (mirrors, the batches, the
-##    cosmetic worlds) and `react_fx` on each event of the cosmetic worlds.
-## 3. The app draws with `Draw.batch` and `Draw.finish`.
-##
-## Input of `input` stays beside the game part in the model: call its `eval` each turn and
-## give its first and later actions as `first` and `later`; `Actions.merge` is the spec's
-## `merge`.
-##
-## An arrival turn runs the steps that waited and draws nothing (`Draw.quiet`): the app writes
-## the same calls, and its list has no render pass.
-##
-## ```roc
-## frame_step = |play, i| {
-## 	s = Loop.advance(spec, physics, play, { now_ns: i.now_ns, turn: i.turn, mail: i.mail, first, later, size })
-## 	{ game, draw, contacts, effects, held } = s
-## 	d = draw.batch(game.user.balls, Game.alpha(game), 100).finish()
-## 	{ game, draw: d, contacts, effects, held }
-## }
-## ```
-import cpu.Inline
-import draw.Draw
-import draw.Pen
 import phys.Phys
 import phys.Sim
+import phys.Wire
 import rb.Game
 import rb.Store
 import Link
+import Replay
+import Slow
 
+## Physics worlds as phases of the spec. A step has them in this order:
+##
+## | Phase | Work |
+## | --- | --- |
+## | `contacts` | take the results, hold the step until the world is ready, give out its events |
+## | `Bodies.follow` | the entities get the poses of their bodies |
+## | the phases of the game | rules, entities, events |
+## | `Bodies.drive`, or `drive` | what the entities ask of their bodies |
+## | `Owners.fill` | which entity a new body belongs to |
+## | `Mirror.phase` | proxies in a cosmetic world |
+## | `seal` | the batch of the step goes to the backend |
+## | `effects` | the whole step of a cosmetic world |
+##
+## A game with several gameplay worlds has `contacts` and `seal` for each.
 Loop :: [].{
 
-	## `contacts` and `effects`: the buffers of the events of gameplay and cosmetic worlds.
-	## `held`: a step waits, so ask for an arrival turn.
-	State(w, i) : {
-		game : Game.State(w, i),
-		draw : Draw,
-		contacts : List(Phys.Event),
-		effects : List(Phys.Event),
-		held : Bool,
-	}
+	## What a frame lends to its steps. `post`: the command encoder. `mail`: the arrivals of the
+	## frame. `cache`: what else the phases of the game need and a rollback must not touch, such as
+	## streamed cells (`Game.run_with`). The rest is the room of the engine.
+	Lent(p, m, k) : { post : p, mail : m, kind : [Vsync, Arrival(U32)], cache : k, events : List(Phys.Event), go : Bool, view : U64, lost : Bool }
 
-	## The physics of the user record `w`, with the frame's mail `m`. Every function takes and
-	## gives the whole record, so a world is never held twice.
-	##
-	## `ready`: `Link.ready` of every gameplay world. `gate`: `Link.gate` of each, into the
-	## events list. `seal`: mirrors, `Link.seal` of each gameplay world, `Link.fx` of each
-	## cosmetic world into the events list. `react_contacts` gets the events of gameplay worlds;
-	## `react_fx` those of cosmetic worlds, for paints and sounds only. `held`: a gameplay world
-	## waits (`Sim.held`).
-	Physics(w, i, m) : {
-		turn : w, [Vsync, Arrival(U32)], m -> w,
-		ready : w -> (w, Bool),
-		gate : w, List(Phys.Event) -> (w, List(Phys.Event)),
-		seal : w, Draw, m, List(Phys.Event) -> (w, Draw, List(Phys.Event)),
-		react_contacts : w, Game.Ctx(i), Phys.Event -> w,
-		react_fx : w, Game.Ctx(i), Phys.Event -> w,
-		held : w -> Bool,
-	}
+	## `events`: an empty list with room for the events of one step. Give the `events` of the last
+	## turn, so that no turn makes a new list.
+	lend : p, m, [Vsync, Arrival(U32)], k, List(Phys.Event) -> Loop.Lent(p, m, k)
+	lend = |post, mail, kind, cache, events| { post, mail, kind, cache, events, go: True, view: 0, lost: False }
 
-	## The game part at the start (`init!` or a load task).
-	start : Game.Spec(w, i), w, Draw -> Loop.State(w, i)
-	start = |spec, user, draw| {
-		game: Game.start(spec, user),
-		draw,
-		contacts: List.with_capacity(64),
-		effects: List.with_capacity(64),
-		held: False,
-	}
+	## The first phase of a gameplay world. The step waits until the world has the result that it
+	## needs (`Game.held`). `react` gets each event of the results since the last step, once.
+	contacts : Str, Game.Lens(w, Sim(b), Loop.Lent(p, m, k), Loop.Lent(p, m, k)), (Game.World(w, ev, c), Game.Ctx(i), Phys.Event -> Game.World(w, ev, c)) -> Game.Phase(w, i, ev, c, Loop.Lent(p, m, k))
+		where [
+			b.take : b, m, Sim.Seen, (Sim.Seen, Wire.Arrival, src -> Sim.Seen) -> (b, Sim.Seen),
+			src.u32_at : src, U64 -> U32,
+		]
+	contacts = |name, sim, react| Game.custom(
+		{
+			name,
+			turn: |w, x| turn_of(sim, w, x),
+			ready: |w, x, _| ready_of(sim, w, x, Replay.none),
+			run: |g, x, ctx| {
+				(g2, y) = gate_of(sim, g, x, Replay.none)
+				(react_all(g2, react, ctx, y.events, 0), y)
+			},
+		},
+	)
 
-	## One turn up to the draw calls. `size`: the field of the view uniform in pixels.
-	advance : Game.Spec(w, i), Loop.Physics(w, i, m), Loop.State(w, i), { now_ns : U64, turn : [Vsync, Arrival(U32)], mail : m, first : i, later : i, size : { width : U32, height : U32 } } -> Loop.State(w, i)
-	advance = |spec, physics, state, input| {
-		{ game, draw, contacts, effects, held: _ } = state
-		{ now_ns, turn, mail, first, later, size } = input
-		{ user, engine } = game
-		turned = { user: (physics.turn)(user, turn, mail), engine }
-		# The hooks capture `physics` and `mail`; the state of the steps holds lists only. A record
-		# of functions in it made each step after the first copy the worlds (P21).
-		extra = { draw: draw.begin(size), contacts, effects }
-		hooks = {
-			ready: |w, x| ready(physics, w, x),
-			before: |w, x, ctx| before(physics, w, x, ctx),
-			after: |w, x, ctx| after(physics, mail, w, x, ctx),
-		}
-		(next, after_steps) = Game.step_with(spec, turned, { now_ns, first, later }, extra, hooks)
-		{ draw: drawn, contacts: c, effects: e } = after_steps
-		held = (physics.held)(next.user)
-		{ game: next, draw: drawn.quiet(turn != Vsync), contacts: c, effects: e, held }
-	}
+	## `contacts` for a world with the latency `WhenReady`, whose steps read a view that depends on
+	## the time of the results. The world of the game keeps a `Replay`, which notes the view of each
+	## step. With a note of an earlier run, the steps read the same views as in that run.
+	contacts_noted : Str, Game.Lens(w, Sim(b), Loop.Lent(p, m, k), Loop.Lent(p, m, k)), Game.Lens(w, Replay, {}, {}), (w -> Replay), (Game.World(w, ev, c), Game.Ctx(i), Phys.Event -> Game.World(w, ev, c)) -> Game.Phase(w, i, ev, c, Loop.Lent(p, m, k))
+		where [
+			b.take : b, m, Sim.Seen, (Sim.Seen, Wire.Arrival, src -> Sim.Seen) -> (b, Sim.Seen),
+			src.u32_at : src, U64 -> U32,
+		]
+	contacts_noted = |name, sim, note, read_note, react| Game.custom(
+		{
+			name,
+			turn: |w, x| turn_of(sim, w, x),
+			ready: |w, x, _| ready_of(sim, w, x, read_note(w)),
+			run: |g, x, ctx| {
+				(g2, y) = gate_of(sim, g, x, g.read(read_note))
+				view = y.view
+				lost = y.lost
+				g3 = g2.over(note, |n| n.push_new(ctx.tick, view, lost))
+				(react_all(g3, react, ctx, y.events, 0), y)
+			},
+		},
+	)
 
-	## The frame's result (`Frame.Out`).
-	out : Loop.State(w, i) -> { commands : List(U8), changed : U64, run : [Continue, Idle], on_arrival : Bool }
-	out = |state| {
-		commands: state.draw.commands(),
-		changed: Game.changed(state.game),
-		run: Continue,
-		on_arrival: state.held,
-	}
+	## For entities that hold a `Phys.Body` and no `Body`: `f` for each entity, with the world.
+	drive : Str, Game.Lens(w, Sim(b), Store(e), {}), (w -> Store(e)), (Sim(b), Store.Id, e -> Sim(b)) -> Game.Phase(w, i, ev, c, x)
+	drive = |name, sim, store, f| Game.run(
+		name,
+		|g, _| g.through(sim, g.read(store), |s, all| (all.fold(s, f), {})).0,
+	)
+
+	## The last phase of a gameplay world: hand over what this step asked of it.
+	seal : Str, Game.Lens(w, Sim(b), Loop.Lent(p, m, k), Loop.Lent(p, m, k)) -> Game.Phase(w, i, ev, c, Loop.Lent(p, m, k))
+		where [
+			b.send : b, p, U64, List(U8) -> (b, p),
+			b.take : b, m, Sim.Seen, (Sim.Seen, Wire.Arrival, src -> Sim.Seen) -> (b, Sim.Seen),
+			src.u32_at : src, U64 -> U32,
+		]
+	seal = |name, sim| Game.run_with(
+		name,
+		|g, x, _| g.through(sim, x, |s, { post, mail, kind, cache, events, go, view, lost }| {
+			(s2, post2) = Link.seal(s, post, mail)
+			(s2, { post: post2, mail, kind, cache, events, go, view, lost })
+		}),
+	)
+
+	## The whole step of a cosmetic world, after `seal`. It never holds the game: without its
+	## result, the world stands still for this step. `react` gets its events, for cues only.
+	effects : Str, Game.Lens(w, Sim(b), Loop.Lent(p, m, k), Loop.Lent(p, m, k)), (Game.World(w, ev, c), Game.Ctx(i), Phys.Event -> Game.World(w, ev, c)) -> Game.Phase(w, i, ev, c, Loop.Lent(p, m, k))
+		where [
+			b.send : b, p, U64, List(U8) -> (b, p),
+			b.take : b, m, Sim.Seen, (Sim.Seen, Wire.Arrival, src -> Sim.Seen) -> (b, Sim.Seen),
+			src.u32_at : src, U64 -> U32,
+		]
+	effects = |name, sim, react| Game.custom(
+		{
+			name,
+			turn: |w, x| turn_of(sim, w, x),
+			ready: |w, x, _| (w, x, True),
+			run: |g, x, ctx| {
+				(g2, y) = g.through(sim, x, |s, { post, mail, kind, cache, events, go, view, lost }| {
+					(s2, post2, found) = Link.fx(s, post, mail, events.clear())
+					(s2, { post: post2, mail, kind, cache, events: found, go, view, lost })
+				})
+				(react_all(g2, react, ctx, y.events, 0), y)
+			},
+		},
+	)
 }
 
-# What the steps of a turn carry from hook to hook.
-Extra : {
-	draw : Draw,
-	contacts : List(Phys.Event),
-	effects : List(Phys.Event),
+turn_of : Game.Lens(w, Sim(b), Loop.Lent(p, m, k), Loop.Lent(p, m, k)), w, Loop.Lent(p, m, k) -> (w, Loop.Lent(p, m, k))
+	where [
+		b.take : b, m, Sim.Seen, (Sim.Seen, Wire.Arrival, src -> Sim.Seen) -> (b, Sim.Seen),
+		src.u32_at : src, U64 -> U32,
+	]
+turn_of = |sim, w, x| sim(w, x, |s, y| (Link.turn(s, y.kind, y.mail), y))
+
+# `Game.one` runs no `turn`, so a world that cannot run looks into the mail here too.
+ready_of : Game.Lens(w, Sim(b), Loop.Lent(p, m, k), Loop.Lent(p, m, k)), w, Loop.Lent(p, m, k), Replay -> (w, Loop.Lent(p, m, k), Bool)
+	where [
+		b.take : b, m, Sim.Seen, (Sim.Seen, Wire.Arrival, src -> Sim.Seen) -> (b, Sim.Seen),
+		src.u32_at : src, U64 -> U32,
+	]
+ready_of = |sim, w, x, note| {
+	(w2, y) = sim(w, x, |s, z| {
+		(s2, go) = Link.ready_replay(if (s.can_run()) s else s.take(z.mail), note)
+		(s2, { ..z, go })
+	})
+	go = y.go
+	(w2, y, go)
 }
 
-ready : Loop.Physics(w, i, m), w, Extra -> (w, Extra, Bool)
-ready = |physics, w, x| {
-	(w2, go) = (physics.ready)(w)
-	(w2, x, go)
-}
+gate_of : Game.Lens(w, Sim(b), Loop.Lent(p, m, k), Loop.Lent(p, m, k)), Game.World(w, ev, c), Loop.Lent(p, m, k), Replay -> (Game.World(w, ev, c), Loop.Lent(p, m, k))
+gate_of = |sim, g, x, note| g.through(sim, x, |s, { post, mail, kind, cache, events, go, view: _, lost: _ }| {
+	(s2, found, lost) = Link.gate_replay(s, note, events.clear())
+	view = s2.view_step()
+	(s2, { post, mail, kind, cache, events: found, go, view, lost })
+})
 
-# The gate, then `react_contacts` for each event.
-before : Loop.Physics(w, i, m), w, Extra, Game.Ctx(i) -> (w, Extra)
-before = |physics, w, x, ctx| {
-	{ draw, contacts, effects } = x
-	(w2, found) = (physics.gate)(w, contacts.clear())
-	w3 = react_all(w2, physics.react_contacts, ctx, found, 0)
-	(w3, { draw, contacts: found, effects })
-}
-
-# Mirrors, the seals and the cosmetic worlds, then `react_fx` for each of their events.
-after : Loop.Physics(w, i, m), m, w, Extra, Game.Ctx(i) -> (w, Extra)
-after = |physics, mail, w, x, ctx| {
-	{ draw, contacts, effects } = x
-	(w2, drawn, found) = (physics.seal)(w, draw, mail, effects.clear())
-	w3 = react_all(w2, physics.react_fx, ctx, found, 0)
-	(w3, { draw: drawn, contacts, effects: found })
-}
-
-react_all : w, (w, Game.Ctx(i), Phys.Event -> w), Game.Ctx(i), List(Phys.Event), U64 -> w
-react_all = |w, f, ctx, events, i|
+react_all : Game.World(w, ev, c), (Game.World(w, ev, c), Game.Ctx(i), Phys.Event -> Game.World(w, ev, c)), Game.Ctx(i), List(Phys.Event), U64 -> Game.World(w, ev, c)
+react_all = |g, f, ctx, events, i|
 	match events.get(i) {
-		Ok(event) => react_all(f(w, ctx, event), f, ctx, events, i + 1)
-		Err(_) => w
+		Ok(event) => react_all(f(g, ctx, event), f, ctx, events, i + 1)
+		Err(_) => g
 	}
 
-# Tests: a world of two touching balls, a cosmetic world with a mirror, and a counter of each
-# event kind.
+# ------------------------------------------------------------ tests
 
-W : { sim : Sim(Inline), fx : Sim(Inline), turns : U64, stuck : Bool, contacts : U64, sparks : U64, order : List(U64) }
+# Two balls touch in a gameplay world, and two in a cosmetic one. `log` has the order of what the
+# phases do.
+W : { sim : Sim(Slow), fx : Sim(Slow), note : Replay, log : List(Str) }
+
+Y : Loop.Lent(List(U64), Slow.Mail, {})
+
+sim_of : Game.Lens(W, Sim(Slow), b, c)
+sim_of = |w, b, f| {
+	(a, c) = f(w.sim, b)
+	({ ..w, sim: a }, c)
+}
+
+fx_of : Game.Lens(W, Sim(Slow), b, c)
+fx_of = |w, b, f| {
+	(a, c) = f(w.fx, b)
+	({ ..w, fx: a }, c)
+}
+
+note_of : Game.Lens(W, Replay, b, c)
+note_of = |w, b, f| {
+	(a, c) = f(w.note, b)
+	({ ..w, note: a }, c)
+}
+
+wrote : Game.World(W, {}, [Nothing]), Str -> Game.World(W, {}, [Nothing])
+wrote = |g, what| g.edit(|w| { ..w, log: w.log.append(what) })
+
+touch : Str -> (Game.World(W, {}, [Nothing]), Game.Ctx(F32), Phys.Event -> Game.World(W, {}, [Nothing]))
+touch = |who| |g, _, e| match e {
+	Begin(_) => wrote(g, "${who} begin")
+	Hit(_) => wrote(g, "${who} hit")
+	_ => g
+}
+
+spec_with : Game.Phase(W, F32, {}, [Nothing], Y) -> Game.Spec(W, F32, {}, [Nothing], Y)
+spec_with = |first| {
+	step_ns: 10000000,
+	max_steps: 4,
+	events: 1,
+	cues: { room: 1, window: 0 },
+	stores: [],
+	phases: [
+		first,
+		Game.run("rules", |g, ctx| wrote(g.over(sim_of, |s| s.drive(Phys.Body.make(0, 0), Kick({ ix: ctx.input + s.view_step().to_f32() / 10, iy: 0, iz: 0 }))), "rules")),
+		Loop.seal("seal", sim_of),
+		Loop.effects("effects", fx_of, touch("fx")),
+	],
+	huds: [],
+	merge: |a, _| a,
+}
+
+plain_spec : Game.Spec(W, F32, {}, [Nothing], Y)
+plain_spec = spec_with(Loop.contacts("contacts", sim_of, touch("sim")))
+
+noted_spec : Game.Spec(W, F32, {}, [Nothing], Y)
+noted_spec = spec_with(Loop.contacts_noted("contacts", sim_of, note_of, |w| w.note, touch("sim")))
 
 ball : F32 -> Phys.Spec
-ball = |x| { kind: Dynamic, shape: Sphere({ r: 0.5 }), material: 0, layer: 1, mask: 1, report: True, bullet: False, at: { ..Phys.identity, x, y: 0.5 } }
+ball = |x| { ..Phys.solid(Sphere({ r: 0.5 }), { ..Phys.identity, x, y: 0.5 }), report: True }
 
-world : {} -> Sim(Inline)
-world = |_| {
-	(s1, _) = (Sim.start(Phys.config(8), Inline.new([])) ?? crash "refused").add(ball(0))
-	(s2, _) = s1.add(ball(0.6))
-	s2
+two_balls : Phys.Config -> Sim(Slow)
+two_balls = |config| Slow.start(config).add(ball(0)).0.add(ball(0.6)).0
+
+fresh : Phys.Config -> W
+fresh = |config| { sim: two_balls(config), fx: two_balls({ ..config, class: Cosmetic }), note: Replay.new(8), log: [] }
+
+fixed : Phys.Config
+fixed = Phys.config(4)
+
+# Turns at these milliseconds with this mail.
+turns : Game.Spec(W, F32, {}, [Nothing], Y), Game.State(W, F32, {}, [Nothing]), List((U64, [Vsync, Arrival(U32)], Slow.Mail)) -> Game.State(W, F32, {}, [Nothing])
+turns = |spec, state, list| list.fold(state, |s, (ms, kind, mail)| Game.step(spec, s, { now_ns: ms * 1000000, first: 0, later: 0 }, Loop.lend([], mail, kind, {}, [])).0)
+
+# What the gameplay world and the rules wrote.
+sim_log : Game.State(W, F32, {}, [Nothing]) -> List(Str)
+sim_log = |s| s.user.log.keep_if(|line| !line.starts_with("fx"))
+
+# A step gives out the events of the step before it, then runs the phases of the game, then the
+# cosmetic world with its own events.
+expect {
+	s = turns(plain_spec, Game.start(plain_spec, fresh(fixed)), [(10, Vsync, Open), (30, Vsync, Open)])
+	s.user.log == ["rules", "sim begin", "sim hit", "rules", "fx begin", "fx hit"]
+		and s.user.sim.now() == 3 and s.user.fx.now() == 3 and !Game.held(s)
 }
 
-note : W, U64 -> W
-note = |w, n| { ..w, order: w.order.append(n) }
+# A late world holds the step, and an arrival turn runs it. No contact is lost or comes twice.
+expect {
+	open = [(10, Vsync, Open), (20, Vsync, Open), (30, Vsync, Open), (40, Vsync, Open)]
+	late = [(10, Vsync, Open), (20, Vsync, Shut), (30, Vsync, Shut), (31, Arrival(1), Open), (40, Vsync, Open)]
+	slow = Game.start(plain_spec, fresh({ ..fixed, stall_frames: 20 }))
+	on_time = turns(plain_spec, Game.start(plain_spec, fresh(fixed)), open)
+	held = turns(plain_spec, slow, late.sublist({ start: 0, len: 3 }))
+	done = turns(plain_spec, slow, late)
+	Game.held(held) and Game.tick(held) == 1 and !Game.held(done) and Game.tick(done) == 3 and Game.tick(on_time) == 3
+		and sim_log(done) == sim_log(on_time) and sim_log(done).contains("sim begin")
+}
 
-test_physics : Loop.Physics(W, {}, {})
-test_physics = {
-	turn: |w, kind, mail| { ..w, turns: w.turns + 1, sim: Link.turn(w.sim, kind, mail), fx: Link.turn(w.fx, kind, mail) },
-	ready: |w| {
-		(sim, go) = Link.ready(w.sim)
-		({ ..w, sim }, go and !w.stuck)
+# A cosmetic world that is late does not hold the game.
+expect {
+	only_fx : Game.Spec(W, F32, {}, [Nothing], Y)
+	only_fx = { ..plain_spec, phases: [Loop.effects("effects", fx_of, touch("fx"))] }
+	s = turns(only_fx, Game.start(only_fx, fresh(fixed)), [(10, Vsync, Shut), (20, Vsync, Shut), (30, Vsync, Shut)])
+	Game.tick(s) == 2 and !Game.held(s) and s.user.fx.now() == 2
+}
+
+# The pen goes through all phases and comes back.
+expect Game.one(plain_spec, Game.start(plain_spec, fresh(fixed)), 0, Loop.lend([7], Open, Vsync, {}, [])).1.post == [7]
+
+Stone := { body : Phys.Body }.{
+	pose : Stone -> Store.Pose
+	pose = |_| { x: 0, y: 0, angle: 0 }
+}
+
+Quarry : { sim : Sim(Slow), stones : Store(Stone) }
+
+quarry_sim : Game.Lens(Quarry, Sim(Slow), b, c)
+quarry_sim = |w, b, f| {
+	(a, c) = f(w.sim, b)
+	({ ..w, sim: a }, c)
+}
+
+# `drive` runs `f` for each entity.
+expect {
+	spec : Game.Spec(Quarry, F32, {}, [Nothing], Y)
+	spec = { step_ns: 10000000, max_steps: 4, events: 1, cues: { room: 1, window: 0 }, stores: [], phases: [Loop.drive("drive", quarry_sim, |w| w.stones, |s, _, stone| s.remove(stone.body))], huds: [], merge: |a, _| a }
+	empty : Store(Stone)
+	empty = Store.with_capacity(2)
+	stones = empty.spawn({ body: Phys.Body.make(1, 0) }).0
+	sim = Game.one(spec, Game.start(spec, { sim: two_balls(fixed), stones }), 0, Loop.lend([], Open, Vsync, {}, [])).0.user.sim
+	sim.pose(Phys.Body.make(1, 0)) == Err(Gone) and sim.pose(Phys.Body.make(0, 0)).is_ok()
+}
+
+# A world whose steps read the newest view.
+when_ready : Phys.Config
+when_ready = { ..fixed, latency: WhenReady({ max: 2 }), hash_every: 1, stall_frames: 20 }
+
+inputs : List(F32)
+inputs = [0.5, 0, -1, 0, 0.25, 0]
+
+# One step for each input. The mail decides which view the step reads.
+recorded : List(Slow.Mail) -> Game.State(W, F32, {}, [Nothing])
+recorded = |mails| inputs.map2(mails, |i, m| (i, m)).fold(
+	Game.start(noted_spec, fresh(when_ready)),
+	|s, (input, mail)| {
+		turned = { ..s, user: { ..s.user, sim: Link.turn(s.user.sim, Vsync, mail) } }
+		Game.one(noted_spec, turned, input, Loop.lend([], mail, Vsync, {}, [])).0
 	},
-	gate: |w, events| {
-		(sim, found, _) = Link.gate(w.sim, events)
-		(note({ ..w, sim }, 1), found)
-	},
-	seal: |w, pen, mail, events| {
-		(sim, pen2) = Link.seal(w.sim, pen, mail)
-		(fx, pen3, found) = Link.fx(w.fx, pen2, mail, events)
-		(note({ ..w, sim, fx }, 4), pen3, found)
-	},
-	react_contacts: |w, _, _| note({ ..w, contacts: w.contacts + 1 }, 2),
-	react_fx: |w, _, _| note({ ..w, sparks: w.sparks + 1 }, 5),
-	held: |w| w.stuck,
+)
+
+views : Game.State(W, F32, {}, [Nothing]) -> List([At(U64), Free])
+views = |s| [1, 2, 3, 4, 5, 6].map(|step| s.user.note.view_at(step))
+
+# The state after the last step. The rules read the view, so other views give another state.
+end_hash : Game.State(W, F32, {}, [Nothing]) -> Try(U64, [Gone, NotHashed])
+end_hash = |s| Link.turn(s.user.sim, Vsync, Open).hash(6)
+
+# The replay of a run reads the same views and gives the same world, also when all results come at
+# once.
+expect {
+	run = recorded([Open, Shut, Shut, Open, Shut, Shut])
+	other = recorded([Open, Open, Open, Open, Open, Open])
+	again = Replay.play(noted_spec, Game.start(noted_spec, { ..fresh(when_ready), note: run.user.note }), inputs, Loop.lend([], Open, Vsync, {}, [])).0
+	Game.tick(run) == 6 and Game.tick(again) == 6 and views(run) != views(other) and views(again) == views(run)
+		and sim_log(again) == sim_log(run) and end_hash(again) == end_hash(run) and end_hash(run) != end_hash(other)
 }
 
-react : W, Game.Ctx({}) -> W
-react = |w, _| note(w, 3)
-
-test_spec : Game.Spec(W, {})
-test_spec = { step_ns: 10000000, max_steps: 4, stores: [], systems: [], huds: [], react, merge: |a, _| a }
-
-fresh : Loop.State(W, {})
-fresh = Loop.start(test_spec, { sim: world({}), fx: world({}), turns: 0, stuck: False, contacts: 0, sparks: 0, order: [] }, Draw.new(256))
-
-frame : Loop.State(W, {}), U64, [Vsync, Arrival(U32)] -> Loop.State(W, {})
-frame = |s, ms, turn| Loop.advance(test_spec, test_physics, s, { now_ns: ms * 1000000, turn, mail: {}, first: {}, later: {}, size: { width: 8, height: 8 } })
-
-# The order of one step: gate, contacts, react, seal, effects. The events of step 1 reach the
-# gate of step 2.
+# `play` stops at a step whose result is not there, and goes on from it with the next mail.
 expect {
-	s = frame(frame(fresh, 10, Vsync), 30, Vsync)
-	s.game.user.order == [1, 3, 4, 1, 2, 2, 3, 4, 5, 5] and s.game.user.contacts == 2 and s.game.user.sparks == 2
-		and !s.held and s.game.user.sim.now() == 3 and s.game.user.turns == 2
-}
-
-# The buffers hold the events of the last step only.
-expect {
-	s = frame(frame(frame(fresh, 10, Vsync), 30, Vsync), 40, Vsync)
-	s.contacts == [] and s.effects == [] and s.game.user.contacts == 2 and s.game.user.sparks == 2
-}
-
-# A world that is not ready holds the step; the frame asks for an arrival turn, and it says so.
-expect {
-	s0 = frame(fresh, 10, Vsync)
-	stuck = { ..s0, game: { ..s0.game, user: { ..s0.game.user, stuck: True } } }
-	s1 = frame(stuck, 20, Vsync)
-	free = { ..s1, game: { ..s1.game, user: { ..s1.game.user, stuck: False } } }
-	s2 = frame(free, 21, Arrival(1))
-	Loop.out(s1).on_arrival and s1.game.user.sim.now() == 1 and !s2.held and s2.game.user.sim.now() == 2
-}
-
-expect Loop.out(frame(fresh, 10, Vsync)) == { commands: [], changed: 0, run: Continue, on_arrival: False }
-
-# An arrival turn draws nothing; the next vsync turn draws again.
-expect {
-	scene = { target: 1, pipeline: 2, group: 3, view: 4, instances: 5, cells: 1, clear: { r: 0, g: 0, b: 0, a: 1 } }
-	s0 = { ..fresh, draw: Draw.new(256).ready(scene) }
-	s1 = frame(s0, 10, Arrival(1))
-	s2 = frame(s1, 20, Vsync)
-	s1.draw.finish().commands().len() == 40 and s2.draw.finish().commands().len() > 40
+	start = Game.start(plain_spec, fresh({ ..fixed, stall_frames: 20 }))
+	first = Replay.play(plain_spec, start, inputs, Loop.lend([], Shut, Vsync, {}, [])).0
+	all = Replay.play(plain_spec, first, inputs, Loop.lend([], Open, Vsync, {}, [])).0
+	Game.held(first) and Game.tick(first) == 1 and Game.tick(all) == 6 and !Game.held(all)
 }

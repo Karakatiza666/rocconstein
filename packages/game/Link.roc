@@ -1,6 +1,6 @@
-## The steps of one physics world in the frame order, for the functions of a `Loop.Physics`.
-## A game with several worlds calls them for each one. `m` is the frame's mail (`input.mail`)
-## and `p` the frame's command encoder (the `Draw`); an `Inline` world ignores both.
+## The parts of a step of one physics world. The phases of `Loop` call them. A game that runs its
+## worlds without `Game` calls them itself. `m` is the mail of the frame and `p` its command
+## encoder. An `Inline` world ignores both.
 ##
 ## A gameplay world uses `turn`, `ready`, `gate` and `seal`. A cosmetic world uses `turn` and
 ## `fx`: it never holds the game.
@@ -86,7 +86,7 @@ Link :: [].{
 		(sealed.take(mail), out)
 	}
 
-	## The whole step of a cosmetic world: gate it, append its events (for `react_fx`) and seal.
+	## The whole step of a cosmetic world: gate it, append its events and seal.
 	## When its result is not there it does nothing: the step of the game runs all the same, and
 	## the drives of the next step join the same batch.
 	fx : Sim(b), p, m, List(Phys.Event) -> (Sim(b), p, List(Phys.Event))
@@ -237,6 +237,6 @@ expect {
 	gone = { at: Phys.Body.make(5, 0), y: 7 }
 	(store, _) = Store.with_capacity(2).spawn(first)
 	(with_gone, _) = store.spawn(gone)
-	ys = Link.follow(with_gone, s1).fold_poses(1, [], |l, _d, p| l.append(p.y))
+	ys = Link.follow(with_gone, s1).fold_drawn(1, [], |l, _id, _d, p| l.append(p.y))
 	ys == [0.5, 7]
 }

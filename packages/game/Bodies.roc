@@ -1,0 +1,376 @@
+import phys.Phys
+import phys.Sim
+import rb.Game
+import rb.Store
+import Body
+import Loop
+import Slow
+import Tie
+
+## The entities of a store and their bodies in a physics world. Two phases do all of it:
+##
+##     stores: [Game.store3("crates", crates)],
+##     phases: [
+##         Loop.contacts("contacts", sim, touch),
+##         Bodies.follow("follow crates", crates, sim),
+##         .. the rules, the steps of the entities, the events ..
+##         Bodies.drive("drive crates", crates, sim),
+##         Loop.seal("seal", sim),
+##     ],
+##
+## An entity that waits for a body (`Body.new`, or a load) gets one in the next of the two
+## phases, however it came into the store. When the world is full, it waits on. An entity that is
+## dead in `drive` loses its body in the same step. If one of the two phases is missing, the game
+## stops with a message in the first or second step that has an entity.
+##
+## The entity has the methods `body : e -> Body`, `with_body : e, Body -> e` and
+## `spec : e -> Phys.Spec`. `spec` can leave the pose to the engine: the body starts at `body.at`.
+Bodies :: [].{
+
+	## In `phases`, after `Loop.contacts`: each entity gets the pose, the velocity and the ground
+	## flag of its body. A body that is not in the view keeps what it has.
+	follow : Str, Game.Lens(w, Store(e), Store(e), Store(e)), Game.Lens(w, Sim(b), Store(e), Store(e)) -> Game.Phase(w, i, ev, c, x)
+		where [e.body : e -> Body, e.with_body : e, Body -> e, e.spec : e -> Phys.Spec]
+	follow = |name, all, sim| Game.run(name, |g, _| both(g, all, sim, |s, list| {
+		velocities = s.config().out.velocities
+		list.each_with({ name, velocities }, { r: {}, q: s, pad: [] }, |_, e, c, _, world| follow_one(e, c, world))
+	}))
+
+	## In `phases`, after all steps that ask a body for something and before `Loop.seal`.
+	drive : Str, Game.Lens(w, Store(e), Store(e), Store(e)), Game.Lens(w, Sim(b), Store(e), Store(e)) -> Game.Phase(w, i, ev, c, x)
+		where [e.body : e -> Body, e.with_body : e, Body -> e, e.spec : e -> Phys.Spec, e.alive : e -> Bool]
+	drive = |name, all, sim| Game.run(name, |g, _| both(g, all, sim, |s, list|
+		list.each_with(name, { r: {}, q: s, pad: [] }, |_, e, n, _, world| drive_one(e, n, world))))
+
+	## In `stores`, for a game that can kill an entity in a phase after `drive`: the body goes in
+	## the batch of the next step. `Game.store3` is enough for other games.
+	store : Str, Game.Lens(w, Store(e), U64, Store.Found(e)), Game.Lens(w, Sim(b), {}, {}) -> Game.Part(w, ev, c)
+		where [e.pose3 : e -> Store.Pose3, e.alive : e -> Bool, e.body : e -> Body]
+	store = |name, all, sim| Game.store_gone3(name, all, Bodies.gone(sim))
+
+	## The hook of `store`, for `Game.store_gone` in 2D or for a hook of the game that does more.
+	gone : Game.Lens(w, Sim(b), {}, {}) -> (Game.World(w, ev, c), Store.Id, e -> Game.World(w, ev, c))
+		where [e.body : e -> Body]
+	gone = |sim| |g, _, e| match e.body().id() {
+		Ok(id) => g.over(sim, |s| s.remove(id))
+		Err(_) => g
+	}
+
+	## A new entity that has its body at once. It is not made when the world is full. With
+	## `World.spawn3`, it waits for room.
+	spawn : Game.World(w, ev, c), Game.Lens(w, Store(e), {}, {}), Game.Lens(w, Sim(b), e, Try(e, [Full])), e -> Game.World(w, ev, c)
+		where [e.pose3 : e -> Store.Pose3, e.body : e -> Body, e.with_body : e, Body -> e, e.spec : e -> Phys.Spec]
+	spawn = |g, all, sim, item| {
+		(g2, made) = g.through(sim, item, |s, e| link(e, "Bodies.spawn", s, Fresh))
+		match made {
+			Ok(e) => g2.spawn3(all, e)
+			Err(Full) => g2
+		}
+	}
+
+	## After a load into a world with a new `Sim`: a body for each entity that waits, at its pose
+	## and with its velocity. The next step does the same, so this is for a game that needs the
+	## handles before it, such as for joints.
+	embody : Game.World(w, ev, c), Game.Lens(w, Store(e), Store(e), Store(e)), Game.Lens(w, Sim(b), Store(e), Store(e)) -> Game.World(w, ev, c)
+		where [e.body : e -> Body, e.with_body : e, Body -> e, e.spec : e -> Phys.Spec]
+	embody = |g, all, sim| both(g, all, sim, |s, list|
+		list.each_with({}, { r: {}, q: s, pad: [] }, |_, e, _, _, world| match e.body().tie {
+			Has(_) => (e, world)
+			_ => link_or_wait(e, "Bodies.embody", world, Fresh)
+		}))
+}
+
+# Change a store and the physics world together. The store leaves the record for that time, with
+# an empty one in its place, because a lens gives one field at a time.
+both : Game.World(w, ev, c), Game.Lens(w, Store(e), Store(e), Store(e)), Game.Lens(w, Sim(b), Store(e), Store(e)), (Sim(b), Store(e) -> (Store(e), Sim(b))) -> Game.World(w, ev, c)
+both = |g, all, sim, f| {
+	(g1, taken) = g.through(all, Store.with_capacity(0), |s, empty| (empty, s))
+	(g2, changed) = g1.through(sim, taken, |s, list| {
+		(list2, s2) = f(s, list)
+		(s2, list2)
+	})
+	g2.through(all, changed, |empty, s| (s, empty)).0
+}
+
+follow_one : e, { name : Str, velocities : Bool }, Sim(b) -> (e, Sim(b))
+	where [e.body : e -> Body, e.with_body : e, Body -> e, e.spec : e -> Phys.Spec]
+follow_one = |e, { name, velocities }, sim| {
+	b = e.body()
+	match b.tie {
+		Has({ id, stage }) => {
+			match stage {
+				Followed => crash "${name}: the bodies were followed in the step before and not driven. Put `Bodies.drive` for this store into `phases`, once, before `Loop.seal`"
+				Dead => crash "${name}: a dead entity is still in its store. Put the store into the `stores` of the spec"
+				_ => {}
+			}
+			at = sim.pose(id) ?? b.at
+			grounded = sim.grounded(id) ?? b.grounded
+			moved = if velocities {
+				match sim.velocity(id) {
+					Ok(u) => { ..b, at, grounded, v: { x: u.vx, y: u.vy, z: u.vz }, spin: { x: u.wx, y: u.wy, z: u.wz } }
+					Err(_) => { ..b, at, grounded }
+				}
+			} else {
+				{ ..b, at, grounded }
+			}
+			(e.with_body(moved.linked(id, Followed)), sim)
+		}
+		_ => link_or_wait(e, name, sim, Followed)
+	}
+}
+
+drive_one : e, Str, Sim(b) -> (e, Sim(b))
+	where [e.body : e -> Body, e.with_body : e, Body -> e, e.spec : e -> Phys.Spec, e.alive : e -> Bool]
+drive_one = |e, name, sim| {
+	b = e.body()
+	match b.tie {
+		Has({ id, stage }) => {
+			if stage == Driven {
+				crash "${name}: the bodies were driven in the step before and did not follow since. Put `Bodies.follow` for this store into `phases`, once, after `Loop.contacts`"
+			}
+			if e.alive() {
+				(e.with_body({ ..b, ask: Rest }.linked(id, Driven)), asked(sim, id, b))
+			} else {
+				(e.with_body(b.linked(id, Dead)), sim.remove(id))
+			}
+		}
+		_ => if e.alive() link_driven(e, name, sim) else (e, sim)
+	}
+}
+
+asked : Sim(b), Phys.Body, Body -> Sim(b)
+asked = |sim, id, b| match b.ask {
+	Do(what) => sim.drive(id, what)
+	Rest => sim
+}
+
+# A body for an entity that came in this step, with what it asks already.
+link_driven : e, Str, Sim(b) -> (e, Sim(b)) where [e.body : e -> Body, e.with_body : e, Body -> e, e.spec : e -> Phys.Spec]
+link_driven = |e, name, sim| {
+	(e2, sim2) = link_or_wait(e, name, sim, Driven)
+	b = e2.body()
+	match b.id() {
+		Ok(id) => (e2.with_body({ ..b, ask: Rest }), asked(sim2, id, b))
+		Err(_) => (e2, sim2)
+	}
+}
+
+link_or_wait : e, Str, Sim(b), Tie.Stage -> (e, Sim(b)) where [e.body : e -> Body, e.with_body : e, Body -> e, e.spec : e -> Phys.Spec]
+link_or_wait = |e, name, sim, stage| {
+	(sim2, made) = link(e, name, sim, stage)
+	(made ?? e, sim2)
+}
+
+is_loaded : Tie -> Bool
+is_loaded = |tie| match tie {
+	Loaded(_) => True
+	_ => False
+}
+
+# The entity with a body of its own, from its `spec`, at the pose that its `Body` has.
+link : e, Str, Sim(b), Tie.Stage -> (Sim(b), Try(e, [Full])) where [e.body : e -> Body, e.with_body : e, Body -> e, e.spec : e -> Phys.Spec]
+link = |e, name, sim, stage| {
+	b = e.body()
+	wanted = e.spec()
+	# A loaded body goes on with the velocity that the world gave it. Without `out.velocities`
+	# the world gave none, and only the spec can know it.
+	velocity = if sim.config().out.velocities and is_loaded(b.tie) {
+		{ vx: b.v.x, vy: b.v.y, vz: b.v.z, wx: b.spin.x, wy: b.spin.y, wz: b.spin.z }
+	} else {
+		Phys.velocity_of(wanted)
+	}
+	spec : Phys.Spec
+	spec = { ..wanted, at: b.at, velocity }
+	(sim2, added) = sim.add(spec)
+	match added {
+		Ok(id) => {
+			started = { ..b, v: { x: velocity.vx, y: velocity.vy, z: velocity.vz }, spin: { x: velocity.wx, y: velocity.wy, z: velocity.wz } }
+			(sim2, Ok(e.with_body(started.linked(id, stage))))
+		}
+		Err(Full) => (sim2, Err(Full))
+		Err(Unsupported(why)) => crash "${name}: the physics world cannot hold the `spec` of an entity: ${why}"
+	}
+}
+
+# ------------------------------------------------------------ tests
+
+# A crate falls. `kick` is what its step asks. It dies in the step `dies`, before or after `drive`.
+Crate := { body : Body, kick : F32, dies : [Never, Early(U64), Late(U64)], hp : U32 }.{
+	encoder_for : _
+	parser_for : _
+
+	body : Crate -> Body
+	body = |c| c.body
+
+	with_body : Crate, Body -> Crate
+	with_body = |c, b| { ..c, body: b }
+
+	spec : Crate -> Phys.Spec
+	spec = |_| Phys.solid(Box({ hx: 0.5, hy: 0.5, hz: 0.5 }), Phys.identity)
+
+	pose3 : Crate -> Store.Pose3
+	pose3 = |c| c.body.at
+
+	alive : Crate -> Bool
+	alive = |c| c.hp > 0
+}
+
+W : { sim : Sim(Slow), crates : Store(Crate) }
+
+X : Loop.Lent({}, Slow.Mail, {})
+
+crates : Game.Lens(W, Store(Crate), b, c)
+crates = |w, b, f| {
+	(a, c) = f(w.crates, b)
+	({ ..w, crates: a }, c)
+}
+
+sim_of : Game.Lens(W, Sim(Slow), b, c)
+sim_of = |w, b, f| {
+	(a, c) = f(w.sim, b)
+	({ ..w, sim: a }, c)
+}
+
+test_spec : Game.Spec(W, List(Crate), {}, [Nothing], X)
+test_spec = {
+	step_ns: 16666667,
+	max_steps: 1,
+	events: 4,
+	cues: { room: 4, window: 0 },
+	stores: [Bodies.store("crates", crates, sim_of)],
+	phases: [
+		Loop.contacts("contacts", sim_of, |g, _, _| g),
+		Bodies.follow("follow", crates, sim_of),
+		Game.each("kick", crates, |c, _| if (c.kick == 0) c else { ..c, body: c.body.do(Kick({ ix: c.kick, iy: 0, iz: 0 })), kick: 0 }),
+		Game.each("die early", crates, |c, ctx| if (c.dies == Early(ctx.tick)) { ..c, hp: 0 } else c),
+		Game.run("spawn", |g, ctx| ctx.input.fold(g, |acc, c| acc.spawn3(crates, c))),
+		Bodies.drive("drive", crates, sim_of),
+		Game.each("die late", crates, |c, ctx| if (c.dies == Late(ctx.tick)) { ..c, hp: 0 } else c),
+		Loop.seal("seal", sim_of),
+	],
+	huds: [],
+	merge: |a, b| a.concat(b),
+}
+
+crate_at : F32 -> Crate
+crate_at = |x| { body: Body.new({ ..Phys.identity, x, y: 9 }), kick: 0, dies: Never, hp: 1 }
+
+test_config : U32 -> Phys.Config
+test_config = |n| { ..Phys.config(n), out: { poses: All, velocities: True } }
+
+world_of : U32, List(Crate) -> W
+world_of = |capacity, list| {
+	empty : Store(Crate)
+	empty = Store.with_capacity3(8)
+	{ sim: Slow.start(test_config(capacity)), crates: list.fold(empty, |s, c| s.spawn3(c).0) }
+}
+
+# The world after one step for each input.
+after_steps : W, List(List(Crate)) -> W
+after_steps = |w, inputs| inputs.fold(Game.start(test_spec, w), |state, input| Game.one(test_spec, state, input, Loop.lend({}, Open, Vsync, {}, [])).0).user
+
+bodies_of : W -> List(Body)
+bodies_of = |w| w.crates.fold([], |l, _, c| l.append(c.body))
+
+
+
+
+# An entity of the first store and one that a step spawns: each gets one body, and falls.
+expect {
+	w = after_steps(world_of(8, [crate_at(1)]), [[crate_at(5)], [], []])
+	falls = bodies_of(w).map(|b| (b.at.x, b.at.y < 9, b.v.y < 0, b.id().is_ok()))
+	changes = Slow.changes(w.sim)
+	falls == [(1, True, True, True), (5, True, True, True)] and changes == [{ added: [0, 1], removed: [] }, { added: [], removed: [] }, { added: [], removed: [] }]
+}
+
+# The entity has the pose of the view.
+expect {
+	w = after_steps(world_of(8, [crate_at(1)]), [[], [], [], []])
+	bodies_of(w).map(|b| Ok(b.at)) == bodies_of(w).map(|b| w.sim.pose(b.id() ?? Phys.Body.make(9, 9)))
+}
+
+# What an entity asks is handed over once, also in the step that gives it its body.
+expect {
+	old = bodies_of(after_steps(world_of(8, [{ ..crate_at(0), kick: 2 }]), [[], [], []]))
+	new = bodies_of(after_steps(world_of(8, []), [[{ ..crate_at(0), body: Body.new(Phys.identity).do(Kick({ ix: 2, iy: 0, iz: 0 })) }], [], []]))
+	old.map(|b| (b.v.x > 1.9 and b.v.x < 2.1, b.ask)) == [(True, Rest)] and new.map(|b| (b.v.x > 1.9 and b.v.x < 2.1, b.ask)) == [(True, Rest)]
+}
+
+# An entity that dies before `drive` loses its body in the batch of the same step, one that dies
+# after it in the next batch. Each body goes once.
+expect {
+	w = after_steps(world_of(8, [{ ..crate_at(0), dies: Early(2) }, { ..crate_at(3), dies: Late(2) }, crate_at(6)]), [[], [], [], []])
+	Slow.changes(w.sim).map(|c| c.removed) == [[], [0], [1], []] and w.crates.len() == 1
+}
+
+# An entity that is dead before it had a body gets none.
+expect {
+	w = after_steps(world_of(8, []), [[{ ..crate_at(0), hp: 0 }], []])
+	Slow.changes(w.sim).all(|c| c.added == []) and w.crates.len() == 0
+}
+
+# In a full world, an entity waits until there is room, and then falls from its own place.
+expect {
+	full = after_steps(world_of(1, [{ ..crate_at(0), dies: Early(2) }, crate_at(4)]), [[]])
+	later = after_steps(world_of(1, [{ ..crate_at(0), dies: Early(2) }, crate_at(4)]), [[], [], [], []])
+	bodies_of(full).map(|b| b.id().is_ok()) == [True, False]
+		and bodies_of(later).map(|b| (b.id(), b.at.x, b.at.y < 9)) == [(Ok(Phys.Body.make(0, 1)), 4, True)]
+}
+
+# `spawn` gives the body at once, and makes nothing in a full world.
+expect {
+	spec : Game.Spec(W, List(Crate), {}, [Nothing], X)
+	spec = { ..test_spec, phases: [Game.run("spawn", |g, ctx| ctx.input.fold(g, |acc, c| Bodies.spawn(acc, crates, sim_of, c)))] }
+	(state, _) = Game.one(spec, Game.start(spec, world_of(1, [])), [crate_at(1), crate_at(2)], Loop.lend({}, Open, Vsync, {}, []))
+	bodies_of(state.user).map(|b| (b.id(), b.at.x)) == [(Ok(Phys.Body.make(0, 0)), 1)]
+}
+
+saved_and_loaded : Crate -> Crate
+saved_and_loaded = |c| {
+	back : Try(Crate, [InvalidJson(Str)])
+	back = Json.parse(Json.to_str_try(c) ?? crash "the crate cannot be saved")
+	back ?? crash "the crate does not load"
+}
+
+# A load: each entity gets a body at its pose with its velocity, by `embody` or in the next step.
+# The handles of the old world are not used.
+expect {
+	before = after_steps(world_of(8, [{ ..crate_at(1), kick: 2 }, crate_at(4)]), [[], [], [], []])
+	kept = before.crates.fold([], |l, _, c| l.append(saved_and_loaded(c)))
+	loaded = world_of(8, kept)
+	spec : Game.Spec(W, List(Crate), {}, [Nothing], X)
+	spec = { ..test_spec, phases: [Game.run("load", |g, _| Bodies.embody(Bodies.embody(g, crates, sim_of), crates, sim_of)), Loop.seal("seal", sim_of)] }
+	made = Game.one(spec, Game.start(spec, loaded), [], Loop.lend({}, Open, Vsync, {}, [])).0.user
+	next = after_steps(loaded, [[], []])
+	waits = bodies_of(loaded).all(|b| b.id() == Err(Waits))
+	still_there = |a, b| a.at == b.at and a.v == b.v and a.spin == b.spin
+	same = List.map2(bodies_of(before), bodies_of(made), still_there).all(|ok| ok)
+	moves = List.map2(bodies_of(before), bodies_of(next), |a, b| (b.at.x - a.at.x - a.v.x / 60).abs() < 0.001 and b.at.y < a.at.y and b.v.y < a.v.y).all(|ok| ok)
+	waits and same and moves and Slow.changes(made.sim) == [{ added: [0, 1], removed: [] }] and (bodies_of(before).get(0) ?? Body.new(Phys.identity)).v.x > 1.9
+}
+
+# Without `out.velocities`, a loaded entity starts with the velocity of its spec.
+expect {
+	fast : F32 -> Sim(Slow)
+	fast = |_| Slow.start(Phys.config(4))
+	Thrown.first_v(Thrown.({ body: { ..Body.new(Phys.identity), tie: Loaded(0) } }), fast(0)) == 7
+		and Thrown.first_v(Thrown.({ body: { ..Body.new(Phys.identity), tie: Loaded(0) } }), Slow.start(test_config(4))) == 0
+		and Thrown.first_v(Thrown.({ body: Body.new(Phys.identity) }), Slow.start(test_config(4))) == 7
+}
+
+Thrown := { body : Body }.{
+	body : Thrown -> Body
+	body = |t| t.body
+
+	with_body : Thrown, Body -> Thrown
+	with_body = |_, b| { body: b }
+
+	spec : Thrown -> Phys.Spec
+	spec = |_| { ..Phys.solid(Sphere({ r: 1 }), Phys.identity), velocity: { ..Phys.still, vx: 7 } }
+
+	first_v : Thrown, Sim(Slow) -> F32
+	first_v = |t, world| match link(t, "test", world, Fresh).1 {
+		Ok(made) => made.body.v.x
+		Err(_) => -1
+	}
+}

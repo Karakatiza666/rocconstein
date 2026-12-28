@@ -1,12 +1,35 @@
-## The replay note of a `WhenReady` world: for each gameplay step, how many steps old the view
-## was (1 to 3, 2 bits a step). A replay reads the same views: it holds until each arrives.
-## A `Fixed` world needs no note. The list has its room from the start, so a note allocates
-## only past `steps`.
+import rb.Game
+
+## A run of the game again, from its inputs. `play` runs the steps with no clock.
+##
+## A `Fixed` world needs only the inputs. In a `WhenReady` world, each step reads the newest
+## result, so the views depend on time. The value is the note of these views
+## (`Loop.contacts_noted`): for each step, how many steps old the view was (1 to 3, 2 bits a step).
+## A replay with the note reads the same views, and holds until each arrives.
+##
+## The list has its room from the start, so a note allocates only past `steps`.
 Replay :: { words : List(U64), len : U64 }.{
 
 	## An empty note with room for `steps` steps.
 	new : U64 -> Replay
 	new = |steps| { words: List.with_capacity((steps + 31) // 32), len: 0 }
+
+	## No note: each step reads what is there.
+	none : Replay
+	none = { words: [], len: 0 }
+
+	## Run the steps after the present one, with `inputs` from the first step of the game on:
+	## `inputs[0]` is that of step 1. It ends after the last input, or when a step is held, because
+	## the result of a worker is not there. Then call it again with the mail of the next turn.
+	play : Game.Spec(w, i, ev, c, x), Game.State(w, i, ev, c), List(i), x -> (Game.State(w, i, ev, c), x)
+	play = |spec, state, inputs, lent|
+		match inputs.get(Game.tick(state)) {
+			Ok(input) => {
+				(next, lent2) = Game.one(spec, state, input, lent)
+				if Game.held(next) (next, lent2) else Replay.play(spec, next, inputs, lent2)
+			}
+			Err(_) => (state, lent)
+		}
 
 	## The steps noted so far.
 	len : Replay -> U64
@@ -29,6 +52,10 @@ Replay :: { words : List(U64), len : U64 }.{
 			{ words: words.set(i, old.bitwise_or(bits)) ?? [], len: step }
 		}
 	}
+
+	## Engine: `push` for step `step`, if the note does not have it yet.
+	push_new : Replay, U64, U64, Bool -> Replay
+	push_new = |r, step, view, lost| if (step == r.len + 1) r.push(view, lost) else r
 
 	## The view that step `step` (from 1) read. `Free`: not noted.
 	view_at : Replay, U64 -> [At(U64), Free]
@@ -73,3 +100,8 @@ expect {
 	}
 	$r.view_at(32) == At(31) and $r.view_at(33) == At(31) and $r.view_at(70) == At(69) and $r.view_at(69) == At(67)
 }
+
+# `push_new` adds the next step only.
+expect noted([1, 2]).push_new(2, 1, False).len() == 2 and noted([1, 2]).push_new(4, 3, False).len() == 2 and noted([1, 2]).push_new(3, 1, False).view_at(3) == At(1)
+
+expect Replay.none.len() == 0 and Replay.none.view_at(1) == Free

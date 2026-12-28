@@ -47,6 +47,7 @@ The same inputs in each step give the same world at each step, for every order a
 - A step runs only when the cache has the bytes of every cell that is in effect in it. That includes the live cells, so a world that was loaded or rolled back waits for them.
 - A failed load holds the step (`Retry`) or counts as an empty cell (`Missing`). `Retry` asks again after 0.5, 1, 2 and 4 s, then every 4 s. `Cells.trouble` tells the game, to show a message.
 - A damaged answer, an answer for another cell and a lost answer are `Retry` failures. An answer to an old stamp is dropped.
+- `restart` drops every cell and every load in flight. It does not use a stamp twice, and a lane writes the seed of the job into its answer. So no answer of the old world reaches the new one. A new `Cells` on the same services also refuses the answers of another seed. With no services, use `restart` and not a new `Cells`: a new one counts its stamps from 1, so a load that runs on from before could name one of them.
 
 **The game does this.**
 
@@ -54,7 +55,7 @@ The same inputs in each step give the same world at each step, for every order a
 - A maker is a pure function of its job. It reads no clock and no other cell, and it uses `math` for functions such as `sin`.
 - `Missing` and `only` come from the pack index, which is equal on all peers. A network error is always `Retry`.
 - The zone is part of what `Rewind` keeps: the copy function of the game calls `zone.copy_from`.
-- A new world or a new seed gets a new `Cells` and new services. An old answer can otherwise pass as a new one, because both count their stamps from 1.
+- A new game or a loaded save calls `cells.restart(seed)` and keeps the cache and its lanes. `ask` with another seed does the same. With no worker services, nothing else tells the cache the seed, so call `restart`.
 
 ## The bytes of a cell
 

@@ -32,5 +32,10 @@ MUTANTS = [
     ("trouble counts from the last failure", "Cells.roc", "failed_ns: if (s.attempts == 0) now_ns else s.failed_ns", "failed_ns: now_ns"),
     ("a lost answer stays in flight", "Cells.roc", "return { cells: cells.failed(r.stamp, Retry), acc }", "return { cells, acc }"),
     ("a lost lane keeps its cells", "Cells.roc", "!lanes.contains(s.lane)) fail", "Bool.False) fail"),
+    ("a restart keeps the cells", "Cells.roc", "book: empty_book(book, conf.capacity),", "book,"),
+    ("another seed does not restart", "Cells.roc", "if (held == seed) cells else cells.restart(seed)", "cells"),
+    ("an answer of another seed is taken", "Cells.roc", "(Seed(seed), Of(held)) => seed != held", "(Seed(_), Of(_)) => False"),
+    ("a restart counts stamps from 0", "Cells.roc", "clock: { ..clock, camera: None, seed: Of(seed) },", "clock: { ..clock, camera: None, seed: Of(seed), stamp: 0 },"),
+    ("an answer does not carry its seed", "Lane.roc", "->word(job.seed.to_u32_wrap())\n\t\t->word(job.seed.shr_zf_wrap(32).to_u32_wrap())\n\t\t->section", "->word(0)\n\t\t->word(0)\n\t\t->section"),
     ("a parent is drawn over its children", "Cells.roc", "if (covered(cells, cell) or hidden(cells, cell)) acc", "if (hidden(cells, cell)) acc"),
 ]

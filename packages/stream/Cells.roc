@@ -9,6 +9,9 @@ import Zone
 ## not simulation state. Make one in `init!` or a load task, not as a top-level constant: the
 ## first write to a constant copies it.
 ##
+## A new world or another seed keeps the cache and its lanes: `restart`, or `ask` with the new
+## seed. No answer of the old world is taken after that.
+##
 ## A turn calls `look`, then `take`, then `ask`. `new` gives all lists their size, so a turn
 ## allocates nothing.
 Cells :: {
@@ -66,9 +69,10 @@ Cells :: {
 	## Engine: what a look writes into the slot of a cell of the zone.
 	Mark : { looks : U64, tick : U64, keep_until : U64 }
 
-	## Engine: the last stamp, the time and the number of the last `look`, and the camera cell of
-	## the last pass over `radii`.
-	Clock : { stamp : U64, now_ns : U64, looks : U64, camera : [None, At(Grid.Cell)] }
+	## Engine: the last stamp, the time and the number of the last `look`, the camera cell of the
+	## last pass over `radii`, and the seed of the cells. A stamp is used once: `restart` keeps the
+	## count.
+	Clock : { stamp : U64, now_ns : U64, looks : U64, camera : [None, At(Grid.Cell)], seed : [None, Of(U64)] }
 
 	new : Cells.Config -> Try(Cells, [Refused(List(Str))])
 	new = |conf| {
@@ -88,7 +92,7 @@ Cells :: {
 				job: List.with_capacity(24),
 				near: List.with_capacity(capacity),
 				pins: List.with_capacity(capacity),
-				clock: { stamp: 0, now_ns: 0, looks: 0, camera: None },
+				clock: { stamp: 0, now_ns: 0, looks: 0, camera: None, seed: None },
 			},
 		)
 	}
@@ -126,10 +130,41 @@ Cells :: {
 		}
 	}
 
+	## Drop all cells and what is in flight, for a new world. The lanes stay. `seed`: of the new
+	## world. A load that was started before fails to reach the cache, whether it succeeds or not.
+	## The next `look` wants the cells again.
+	restart : Cells, U64 -> Cells
+	restart = |{ conf, book, store, job, near, pins, clock }, seed| {
+		conf,
+		book: empty_book(book, conf.capacity),
+		store,
+		job,
+		near: near.clear(),
+		pins: pins.clear(),
+		clock: { ..clock, camera: None, seed: Of(seed) },
+	}
+
 	## Post jobs for cells that are not here, up to `in_flight`: those of the zone first, the
-	## earliest step first, then those near the camera. `seed`: the seed of the world.
+	## earliest step first, then those near the camera. `seed`: the seed of the world. Another seed
+	## than that of the last `ask` or `restart` restarts the cache first, and the jobs go out in
+	## the `ask` after the next `look`.
 	ask : Cells, p, U64 -> (Cells, p) where [p.post : p, U32, U64, List(U8) -> p]
-	ask = |cells, pen, seed|
+	ask = |cells, pen, seed| cells.seeded(seed).post_jobs(pen, seed)
+
+	## Engine: the cache for the cells of `seed`.
+	seeded : Cells, U64 -> Cells
+	seeded = |cells, seed|
+		match cells.clock.seed {
+			Of(held) => if (held == seed) cells else cells.restart(seed)
+			None => {
+				{ conf, book, store, job, near, pins, clock } = cells
+				{ conf, book, store, job, near, pins, clock: { ..clock, seed: Of(seed) } }
+			}
+		}
+
+	## Engine: `ask` after `seeded`.
+	post_jobs : Cells, p, U64 -> (Cells, p) where [p.post : p, U32, U64, List(U8) -> p]
+	post_jobs = |cells, pen, seed|
 		if cells.conf.lanes.is_empty() {
 			(cells, pen)
 		} else {
@@ -141,7 +176,7 @@ Cells :: {
 					posted = pen.post(port, stamp, message)
 					after : Cells
 					after = { conf, book: set_lane(book, slot, port), store, job: message, near, pins, clock }
-					after.ask(posted, seed)
+					after.post_jobs(posted, seed)
 				}
 				(same, Nothing) => (same, pen)
 			}
@@ -173,17 +208,36 @@ Cells :: {
 	}
 
 	## The answer of a cell from `next`, or the file of an authored cell. A damaged one is a
-	## `Retry` failure. The `mesh` section is not kept: the loader uploads it from its own list
+	## `Retry` failure, and one that was made for another seed is dropped. The `mesh` section is not kept: the loader uploads it from its own list
 	## (`Lane.sections`).
 	deliver : Cells, U64, List(U8) -> Cells
 	deliver = |cells, stamp, answer| {
 		parsed = Lane.sections(answer.len(), 0, answer, Lane.word_at)
+		if parsed != Err(BadAnswer) and cells.other_world(Lane.made_for(answer, Lane.word_at)) {
+			return cells
+		}
 		cells.fill(stamp, parsed, |into, span, to| copy_list(into, to, answer, span.at, span.len.to_u64(), 0)).0
 	}
 
 	## Engine: whether answers of this port are for the cache.
 	listens : Cells, U32 -> Bool
 	listens = |cells, port| cells.conf.lanes.contains(port)
+
+	## Engine: whether an answer was made for another seed than that of the cache.
+	other_world : Cells, [Any, Seed(U64)] -> Bool
+	other_world = |cells, made|
+		match (made, cells.clock.seed) {
+			(Seed(seed), Of(held)) => seed != held
+			_ => False
+		}
+
+	## Engine: whether the cell of `stamp` waits for this port.
+	waits_on : Cells, U64, U32 -> Bool
+	waits_on = |cells, stamp, port|
+		match waiting_slot(cells.book.slots, stamp, 0) {
+			Ok(slot) => slot_at(cells.book.slots, slot).lane == port
+			Err(_) => False
+		}
 
 	## Engine: keep the sections of the answer to `stamp`.
 	fill : Cells, U64, Try(Lane.Sections, [BadAnswer]), (List(U8), Lane.Span, U64 -> List(U8)) -> (Cells, [Piece(Cells.Piece), Dropped])
@@ -331,13 +385,18 @@ mail_fold_start = |cells, acc| { cells, acc }
 one_answer : { cells : Cells, acc : a }, Cells.Mail, m, (a, Cells.Piece, m -> a) -> { cells : Cells, acc : a }
 	where [m.u32_at : m, U64 -> U32, m.copy_into : m, U64, U32, List(U8), U64 -> List(U8)]
 one_answer = |{ cells, acc }, r, mail, f| {
-	if !cells.listens(r.tag) {
+	if !cells.listens(r.tag) or !cells.waits_on(r.stamp, r.tag) {
 		return { cells, acc }
 	}
 	if r.status != 200 {
 		return { cells: cells.failed(r.stamp, Retry), acc }
 	}
 	parsed = Lane.sections(r.len.to_u64(), r.at, mail, |m, at| m.u32_at(r.at + at))
+	# The answer of an old world, to the same stamp of a cache before this one: the answer of
+	# this world can follow.
+	if parsed != Err(BadAnswer) and cells.other_world(Lane.made_for(mail, |m, at| m.u32_at(r.at + at))) {
+		return { cells, acc }
+	}
 	(after, piece) = cells.fill(r.stamp, parsed, |into, span, to| mail.copy_into(span.at, span.len, into, to))
 	match piece {
 		Piece(p) => { cells: after, acc: f(acc, p, mail) }
@@ -441,6 +500,16 @@ offset_of = |i, reach, dims| {
 
 table_size : U64, U64 -> U64
 table_size = |capacity, size| if (size >= 2 * capacity) size else table_size(capacity, size * 2)
+
+empty_book : Cells.Book, U32 -> Cells.Book
+empty_book = |{ slots, table, free, flying: _ }, capacity| { slots: free_slots(slots, 0), table: clear_from(table, 0), free: free_from(free.clear(), capacity), flying: 0 }
+
+free_slots : List(Cells.Slot), U64 -> List(Cells.Slot)
+free_slots = |slots, i|
+	match slots.get(i) {
+		Ok(s) => free_slots(slots.set(i, { ..s, state: free_state, keep_until: 0 }) ?? [], i + 1)
+		Err(_) => slots
+	}
 
 free_from : List(U32), U32 -> List(U32)
 free_from = |free, n| if (n == 0) free else free_from(free.append(n - 1), n - 1)
@@ -1145,7 +1214,7 @@ mix = |hash, v| hash.times_wrap(0x0000_0100_0000_01B3).bitwise_xor(v)
 seen_of : Cells, Grid.Cell -> U64
 seen_of = |cells, cell|
 	match cells.word(cell, 0) {
-		Ok(v) => v.to_u64() + 2
+		Ok(v) => v.to_u64() + 0x1_0000 * (cells.word(cell, 1) ?? 0).to_u64() + 2
 		Err(Empty) => 1
 		Err(Pending) => 0
 	}
@@ -1198,7 +1267,7 @@ trip_cells = { ..plain, radii: [25], capacity: 160, in_flight: 6 }
 
 # How the loads of a run arrive. `spread`: frames of delay that differ between loads.
 # `retry_every`: each load with such a stamp fails once. `backwards`: the last load first.
-Net : { spread : U64, retry_every : U64, backwards : Bool }
+Net : { spread : U64, retry_every : U64, backwards : Bool, seed : U64 }
 
 Load : { want : Cells.Want, due : U64 }
 
@@ -1225,7 +1294,7 @@ arrive = |cells, net, { want, .. }|
 	} else if missing(want.cell) {
 		cells.failed(want.stamp, Missing)
 	} else {
-		cells.deliver(want.stamp, answer_to(want, 7))
+		cells.deliver(want.stamp, answer_to(want, net.seed))
 	}
 
 # One frame: the cache looks and asks, the due loads arrive, and one step runs if it may.
@@ -1253,7 +1322,7 @@ play : Run, Net, U64 -> Run
 play = |run, net, ticks| if (run.log.len() >= ticks or run.frame >= 1000) run else play(frame(run, net), net, ticks)
 
 fast : Net
-fast = { spread: 0, retry_every: 0, backwards: False }
+fast = { spread: 0, retry_every: 0, backwards: False, seed: 7 }
 
 # 60 steps see the same cells and the same changes with fast, slow, unordered and failing loads.
 expect {
@@ -1279,4 +1348,103 @@ expect {
 	on = play(saved, fast, 50)
 	loaded = play({ ..new_run({}), game: saved.game, log: saved.log }, { ..fast, spread: 6 }, 50)
 	loaded.log == on.log and loaded.frame > 20
+}
+
+# ------------------------------------------------------------ a new world
+
+# Every order of a list.
+orders : List(a) -> List(List(a))
+orders = |items|
+	if items.len() <= 1 {
+		[items]
+	} else {
+		var $out = []
+		var $i = 0.U64
+		for item in items {
+			rest = items.take_first($i).concat(items.drop_first($i + 1))
+			$out = $out.concat(orders(rest).map(|o| [item].concat(o)))
+			$i = $i + 1
+		}
+		$out
+	}
+
+mail_of : List((U32, U64, List(U8))) -> TestMail
+mail_of = |posts| served(TestPen.{ posts }, 200)
+
+posts_of : Cells, U64 -> (Cells, List((U32, U64, List(U8))))
+posts_of = |cells, seed| {
+	(asked, pen) = cells.ask(TestPen.{ posts: [] }, seed)
+	(asked, pen.posts)
+}
+
+new_world : {} -> Cells
+new_world = |_| cache({ ..trip_cells, lanes: [4], in_flight: 2 })
+
+# The cells in the zone and view of the first turn of `new_run`.
+looked : Cells -> Cells
+looked = |cells| {
+	start = new_run({}).game.user
+	cells.look({ x: 0, y: 0, z: 5 }, stepped(start.zone, start.spots), 0)
+}
+
+# Take the answers one at a time.
+take_each : Cells, List((U32, U64, List(U8))) -> Cells
+take_each = |cells, posts| posts.fold(cells, |c, post| c.take(mail_of([post]), {}, |u, _, _| u).0)
+
+# The log of a world of seed 2 that starts with this cache.
+log_with : Cells -> List(U64)
+log_with = |cells| play({ ..new_run({}), cells }, { ..fast, seed: 2 }, 40).log
+
+# Two jobs of the old seed are in flight at the restart. Their answers and those of the new seed
+# arrive in every order, before and after `restart`, `ask` with the new seed, or in a new cache
+# whose stamps are the same: the world is that of a fresh cache.
+expect {
+	(old, old_posts) = posts_of(looked(new_world({})), 1)
+	restarted = looked(old.restart(2))
+	(again, new_posts) = posts_of(restarted, 2)
+	# `ask` restarts, and the jobs go out after the next look.
+	(by_ask, ask_posts) = posts_of(looked(posts_of(old, 2).0), 2)
+	(fresh, fresh_posts) = posts_of(looked(new_world({})), 2)
+	want = log_with(new_world({}))
+	good = |cells, posts| orders(old_posts.concat(posts)).all(|order| {
+		taken = take_each(cells, order)
+		taken.in_flight() == 0 and posts.all(|post| Lane.read_job(post.2).map_ok(|job| taken.word(job.cell, 1) == Ok(2)) == Ok(True))
+	})
+	early = take_each(old.restart(2), old_posts)
+	new_posts.len() == 2 and ask_posts.len() == 2 and good(again, new_posts) and good(by_ask, ask_posts) and good(fresh, fresh_posts) and early.progress().here == 0
+		and want.len() == 40 and orders(old_posts.concat(new_posts)).all(|order| log_with(take_each(again, order)) == want)
+		and log_with(looked(old.restart(2))) == want
+}
+
+# A restart in the middle of a run: loads of the old world that end later change nothing.
+expect {
+	midway = play(new_run({}), { ..fast, spread: 6 }, 20)
+	late = midway.loads.fold(midway.cells.restart(2), |c, l| c.deliver(l.want.stamp, answer_to(l.want, 7)))
+	lost = midway.loads.fold(late, |c, l| c.failed(l.want.stamp, Missing))
+	!midway.loads.is_empty() and lost.progress().wanted == 0 and log_with(lost) == log_with(new_world({}))
+}
+
+# A failure of the old world does not reach a load of the new one: their stamps differ.
+expect {
+	(cells, before) = cache(plain).look(at_x(5), still, 0).next()
+	(after, now) = cells.restart(2).look(at_x(5), still, 0).next()
+	match (before, now) {
+		(Want(old), Want(new)) => {
+			told = after.failed(old.stamp, Missing)
+			told.in_flight() == 1 and !told.here(new.cell)
+		}
+		_ => False
+	}
+}
+
+# A file of an authored cell belongs to no seed.
+expect {
+	(cells, want) = cache(plain).restart(9).look(at_x(5), still, 0).next()
+	match want {
+		Want(w) => {
+			file = answer_to(w, 7).set(28, 0) ?? []
+			cells.deliver(w.stamp, answer_to(w, 7)).in_flight() == 1 and cells.deliver(w.stamp, file).here(w.cell)
+		}
+		Nothing => False
+	}
 }

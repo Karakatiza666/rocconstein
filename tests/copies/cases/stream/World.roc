@@ -212,7 +212,8 @@ one_frame = |{ game, cells, lane, pen, mail, kept, frame, pieces, taken }, case|
 		done = load_inline(read, lane, bytes, 16, case == 5)
 		{ cells: done.cells, lane: done.lane, pen: World.Pen.{ posts, bytes: done.job }, mail: clear_mail(mail) }
 	} else {
-		(asked, sent) = read.ask(clear_pen(pen), 7)
+		# Case 6 starts another world every 10 frames, with jobs in flight.
+		(asked, sent) = read.ask(clear_pen(pen), if (case == 6) frame // 10 else 7)
 		served = serve(lane, sent, clear_mail(mail), 0, case == 4)
 		{ cells: asked, lane: served.lane, pen: served.pen, mail: served.mail }
 	}

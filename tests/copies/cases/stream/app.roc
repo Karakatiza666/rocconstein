@@ -19,8 +19,9 @@ import World
 # | 3 | rewind | the walk, and the zone copied each frame, as `Rewind` does |
 # | 4 | failing | the walk, with each third answer lost |
 # | 5 | holes | `inline`, where each fifth load says that the cell is missing |
+# | 6 | restart | the walk, with another seed every 10 frames |
 
 Model : World.Model
 
 main : App(Model)
-main = App.{ cases: 6, init: World.start, turn: |model, case| World.frames(model, case, 25) }
+main = App.{ cases: 7, init: World.start, turn: |model, case| World.frames(model, case, 25) }

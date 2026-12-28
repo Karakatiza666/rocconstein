@@ -5,9 +5,10 @@ import Grid
 ## bytes. Its context `c` (scratch lists) is kept from job to job and holds no result.
 ##
 ## Numbers in the bytes are little-endian. A job is 6 words: magic, version, the key of the cell
-## and the seed. An answer is 8 words (magic, version, the key of the cell, the lengths of the
-## three sections, 0) and the sections `data`, `mesh` and `solid`, each padded to a word. A file
-## of an authored cell has the layout of an answer.
+## and the seed. An answer is 10 words (magic, version, the key of the cell, the lengths of the
+## three sections, 1, the seed of the job) and the sections `data`, `mesh` and `solid`, each
+## padded to a word. A file of an authored cell has the layout of an answer, with 0 for the last
+## three words: it belongs to no seed.
 Lane(c) :: { scratch : c, make : Lane.Maker(c), out : Lane.Out, answer : List(U8) }.{
 
 	Job : { cell : Grid.Cell, seed : U64 }
@@ -35,7 +36,7 @@ Lane(c) :: { scratch : c, make : Lane.Maker(c), out : Lane.Out, answer : List(U8
 			Ok(job) => {
 				{ data, mesh, solid } = out
 				(scratch2, made) = make(scratch, job, { data: data.clear(), mesh: mesh.clear(), solid: solid.clear() })
-				bytes = write_answer(answer.clear(), job.cell, made)
+				bytes = write_answer(answer.clear(), job, made)
 				({ scratch: scratch2, make, out: made, answer: bytes }, bytes)
 			}
 			Err(_) => ({ scratch, make, out, answer }, [])
@@ -89,6 +90,12 @@ Lane(c) :: { scratch : c, make : Lane.Maker(c), out : Lane.Out, answer : List(U8
 		)
 	}
 
+	## The seed that an answer was made for, from its header words. `Any` for a file. `u32`: as
+	## for `sections`, which must have accepted the answer.
+	made_for : a, (a, U64 -> U32) -> [Any, Seed(U64)]
+	made_for = |source, u32|
+		if (u32(source, 28) == 0) Any else Seed(u32(source, 32).to_u64() + u32(source, 36).to_u64() * 0x1_0000_0000)
+
 	## The word at a byte of a list, 0 past its end.
 	word_at : List(U8), U64 -> U32
 	word_at = |bytes, at| U32.from_le_bytes(bytes, at) ?? 0
@@ -104,7 +111,7 @@ version : U32
 version = 1
 
 header_bytes : U64
-header_bytes = 32
+header_bytes = 40
 
 padded : U32 -> U64
 padded = |n| (n.to_u64() + 3) // 4 * 4
@@ -121,9 +128,9 @@ section = |l, bytes| pad(l.concat(bytes))
 pad : List(U8) -> List(U8)
 pad = |l| if (l.len() % 4 == 0) l else pad(l.append(0))
 
-write_answer : List(U8), Grid.Cell, Lane.Out -> List(U8)
-write_answer = |into, of, out| {
-	key = Grid.key(of)
+write_answer : List(U8), Lane.Job, Lane.Out -> List(U8)
+write_answer = |into, job, out| {
+	key = Grid.key(job.cell)
 	into
 		->word(answer_magic)
 		->word(version)
@@ -132,7 +139,9 @@ write_answer = |into, of, out| {
 		->word(out.data.len().to_u32_wrap())
 		->word(out.mesh.len().to_u32_wrap())
 		->word(out.solid.len().to_u32_wrap())
-		->word(0)
+		->word(1)
+		->word(job.seed.to_u32_wrap())
+		->word(job.seed.shr_zf_wrap(32).to_u32_wrap())
 		->section(out.data)
 		->section(out.mesh)
 		->section(out.solid)
@@ -170,12 +179,19 @@ expect {
 		Ok(s) => (Grid.key(s.cell), cut(bytes, s.data), cut(bytes, s.mesh), cut(bytes, s.solid))
 		Err(_) => (0, [], [], [])
 	}
-	first.len() == 32 + 4 + 4 + 8 and read(first) == (Grid.key(cell), [9, 5], [7], [1, 2, 3, 4, 5]) and read(second) == (Grid.key(cell), [9, 6], [8], [1, 2, 3, 4, 5])
+	first.len() == 40 + 4 + 4 + 8 and read(first) == (Grid.key(cell), [9, 5], [7], [1, 2, 3, 4, 5]) and read(second) == (Grid.key(cell), [9, 6], [8], [1, 2, 3, 4, 5])
+}
+
+# An answer carries the seed of its job.
+expect {
+	(_, bytes) = answer_of(Lane.new(0, echo), { cell, seed: 0x1_0000_0005 })
+	seeded = |b| Lane.made_for(b, Lane.word_at) == Seed(0x1_0000_0005)
+	seeded(bytes) and Lane.made_for(bytes.set(28, 0) ?? [], Lane.word_at) == Any
 }
 
 # A cut answer, a wrong magic and a length past the end are refused.
 expect {
 	(_, bytes) = answer_of(Lane.new(0, echo), { cell, seed: 5 })
 	bad = |b| parts(b) == Err(BadAnswer)
-	bad(bytes.take_first(31)) and bad(bytes.take_first(44)) and bad(bytes.set(0, 0) ?? []) and bad(bytes.set(16, 200) ?? [])
+	bad(bytes.take_first(39)) and bad(bytes.take_first(52)) and bad(bytes.set(0, 0) ?? []) and bad(bytes.set(16, 200) ?? [])
 }

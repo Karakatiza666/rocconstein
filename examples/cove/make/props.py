@@ -260,8 +260,20 @@ def material(first):
     }
 
 
+def glass():
+    """The light of a pane: brightest at the flame, low in the middle, and none at the lead lines."""
+    pixels = []
+    for j in range(SIDE):
+        for i in range(SIDE):
+            u, v = (i + 0.5) / SIDE, (j + 0.5) / SIDE
+            lead = min(abs(u - 0.5), abs(v - 0.5)) < 0.02
+            light = 0.35 + 0.65 * math.exp(-9 * ((u - 0.5) ** 2 + (v - 0.6) ** 2))
+            pixels.append((0, 0, 0) if lead else (int(255 * light), int(255 * light**1.4), int(255 * light**2.2)))
+    return pixels
+
+
 def lamp():
-    m = Mesh().box((0.17, 0.2, 0.17), material="glow", bevel=0.02)
+    m = Mesh().box((0.17, 0.2, 0.17), material="glow", bevel=0.02, per=0)
     for x in (-0.18, 0.18):
         for z in (-0.18, 0.18):
             m.box((0.025, 0.22, 0.025), (x, 0, z), "iron", bevel=0.006)
@@ -330,7 +342,8 @@ if __name__ == "__main__":
         pictures += textures(*surface)
     materials["iron"] = {"pbrMetallicRoughness": {"baseColorFactor": [0.08, 0.08, 0.09, 1], "metallicFactor": 0.7, "roughnessFactor": 0.5}}
     materials["gold"] = {"pbrMetallicRoughness": {"baseColorFactor": [1, 0.62, 0.1, 1], "metallicFactor": 0.8, "roughnessFactor": 0.3}}
-    materials["glow"] = {"pbrMetallicRoughness": {"baseColorFactor": [0.9, 0.6, 0.3, 1], "metallicFactor": 0, "roughnessFactor": 1}, "emissiveFactor": [1, 0.55, 0.18], "extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": 4}}}
+    materials["glow"] = {"pbrMetallicRoughness": {"baseColorFactor": [0.9, 0.6, 0.3, 1], "metallicFactor": 0, "roughnessFactor": 1}, "emissiveFactor": [1, 0.55, 0.18], "emissiveTexture": {"index": len(pictures)}, "extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": 4}}}
+    pictures.append(png(glass()))
     data = kit(models(), materials, pictures)
     open(os.path.join(art, "props/kit.glb"), "wb").write(data)
     sounds()

@@ -98,6 +98,9 @@ struct Hit { t : f32, at : vec3<f32>, n : vec3<f32> }
 @group(0) @binding(18) var<storage, read_write> head : array<u32>;
 
 const NONE : u32 = 0xFFFFFFFFu;
+// "PHO2", and the words of an event record (`Wire` and `Layout` of phys).
+const RESULT_MAGIC : u32 = 0x324F4850u;
+const EVENT_WORDS : u32 = 12u;
 const FAR : f32 = 3.0e38;
 const POINTS : u32 = 8u;
 const ENTRY : u32 = 10u;
@@ -1288,9 +1291,9 @@ fn contacts(@builtin(global_invocation_id) gid : vec3<u32>) {
 		return;
 	}
 	let s = shape[i];
-	let e = 6u * i;
+	let e = EVENT_WORDS * i;
 	if (s.kind == 0u) {
-		for (var w = 0u; w < 6u; w++) {
+		for (var w = 0u; w < EVENT_WORDS; w++) {
 			events[e + w] = 0u;
 		}
 		touch[2u * i] = 0u;
@@ -1350,7 +1353,10 @@ fn contacts(@builtin(global_invocation_id) gid : vec3<u32>) {
 	events[e + 2u] = s.gen;
 	events[e + 3u] = other;
 	events[e + 4u] = other_gen;
-	events[e + 5u] = 0u;
+	// Impulse, point and normal are those of a `Hit`.
+	for (var w = 5u; w < EVENT_WORDS; w++) {
+		events[e + w] = 0u;
+	}
 }
 
 // Pass 8: the flag of each pose record that the result holds.
@@ -1519,7 +1525,7 @@ fn result_head(@builtin(global_invocation_id) gid : vec3<u32>) {
 	if (gid.x != 0u) {
 		return;
 	}
-	head[0] = 0x314F4850u;
+	head[0] = RESULT_MAGIC;
 	head[1] = params.step_lo;
 	head[2] = params.step_hi;
 	head[3] = params.epoch;

@@ -1,5 +1,7 @@
 import rbgpu.Rg
 import rbgpu.Words
+import rbphys.Layout
+import rbphys.Wire
 import "phys.wgsl" as source : Str
 
 ## The kernels of the step of a 2D world (`phys.wgsl`) and their Roc twins for the CPU executor.
@@ -12,7 +14,7 @@ import "phys.wgsl" as source : Str
 ## | look | z, qx, qy, qz, qw: kept from the spawn or the last `Place` |
 ## | drive | flags (1 push, 2 kick, 4 aim, 8 place), force (2), impulse (2), aim velocity (2), aim force, place position (2) |
 ## | contact | the partner slot + 1 (0: none), its generation |
-## | event | kind (0: none, 1 Begin, 2 End), slot a, gen a, slot b, gen b, impulse |
+## | event | the event record of `Layout`: kind (0: none, 1 Begin, 2 End), slot a, gen a, slot b, gen b, then 0 (impulse, point, normal: those of a `Hit`) |
 ## | ask | id, kind (1 ray, 2 overlap), dx, dy, len or radius, from x, y, z, mask, 0 |
 Kernels :: [].{
 
@@ -304,11 +306,11 @@ integrate_twin = |_, w| {
 	while $i < p.n.to_u64() {
 		b = Kernels.body_at(cur, $i)
 		s = Kernels.shape_at(shapes, $i)
-		dg = |k| Words.get_f32($drive, 40 * $i + 4 * k)
-		dflags = Words.get($drive, 40 * $i)
+		d = 40 * $i
+		dflags = Words.get($drive, d)
 		place = dflags.bitwise_and(8) != 0
 		aim = dflags.bitwise_and(4) != 0
-		(px, py) = (dg(8), dg(9))
+		(px, py) = (Words.get_f32($drive, d + 32), Words.get_f32($drive, d + 36))
 		moved =
 			if s.kind == 1 {
 				(ox, oy) = if (place) (px, py) else (b.x, b.y)
@@ -323,13 +325,13 @@ integrate_twin = |_, w| {
 			} else if s.kind == 3 {
 				(ox, oy, v0x, v0y) = if (place) (px, py, 0.0, 0.0) else (b.x, b.y, b.vx, b.vy)
 				m = s.inv_mass
-				v1x = v0x + (p.gx + dg(1) * m) * dt + dg(3) * m
-				v1y = v0y + (p.gy + dg(2) * m) * dt + dg(4) * m
+				v1x = v0x + (p.gx + Words.get_f32($drive, d + 4) * m) * dt + Words.get_f32($drive, d + 12) * m
+				v1y = v0y + (p.gy + Words.get_f32($drive, d + 8) * m) * dt + Words.get_f32($drive, d + 16) * m
 				(vx, vy) =
 					if aim {
-						dvx = dg(5) - v1x
-						dvy = dg(6) - v1y
-						amax = dg(7)
+						dvx = Words.get_f32($drive, d + 20) - v1x
+						dvy = Words.get_f32($drive, d + 24) - v1y
+						amax = Words.get_f32($drive, d + 28)
 						lim = amax * m * dt
 						len = (dvx * dvx + dvy * dvy).sqrt()
 						(ex, ey) =
@@ -350,7 +352,7 @@ integrate_twin = |_, w| {
 		$next = put_body($next, $i, moved)
 		var $k = 0.U64
 		while $k < 10 {
-			$drive = Words.set($drive, 40 * $i + 4 * $k, 0)
+			$drive = Words.set($drive, d + 4 * $k, 0)
 			$k = $k + 1
 		}
 		$i = $i + 1
@@ -463,6 +465,18 @@ finish_twin = |_, w| {
 	[pw, cur, $next, shapes, look, $poses]
 }
 
+# An event record at byte `at`: its first words, and 0 in the rest of its words.
+put_event : List(U8), U64, List(U32) -> List(U8)
+put_event = |events, at, words| {
+	var $out = events
+	var $k = 0.U64
+	while $k < Layout.event_words {
+		$out = Words.set($out, at + 4 * $k, words.get($k) ?? 0)
+		$k = $k + 1
+	}
+	$out
+}
+
 contacts_twin : Rg.Twin
 contacts_twin = |_, w| {
 	pw = win(w, 0)
@@ -476,13 +490,9 @@ contacts_twin = |_, w| {
 	while $i < p.n.to_u64() {
 		i = $i.to_u32_wrap()
 		s = Kernels.shape_at(shapes, $i)
-		e = 24 * $i
+		e = 4 * Layout.event_words * $i
 		if s.kind == 0 {
-			var $k = 0.U64
-			while $k < 6 {
-				$events = Words.set($events, e + 4 * $k, 0)
-				$k = $k + 1
-			}
+			$events = put_event($events, e, [0, 0, 0, 0, 0])
 			$contact = Words.set(Words.set($contact, 8 * $i, 0), 8 * $i + 4, 0)
 		} else {
 			b = Kernels.body_at(cur, $i)
@@ -528,7 +538,7 @@ contacts_twin = |_, w| {
 						(0, 0, 0)
 					}
 				}
-			$events = Words.set(Words.set(Words.set(Words.set(Words.set(Words.set($events, e, kind), e + 4, i), e + 8, s.gen), e + 12, other), e + 16, other_gen), e + 20, 0)
+			$events = put_event($events, e, [kind, i, s.gen, other, other_gen])
 		}
 		$i = $i + 1
 	}
@@ -703,7 +713,7 @@ head_twin = |_, w| {
 	evs = win(w, 2)
 	p = Kernels.params_of(pw)
 	words = [
-		0x314F4850,
+		Wire.result_magic,
 		p.step_lo,
 		p.step_hi,
 		p.epoch,

@@ -167,6 +167,12 @@ expect Auto.caps(Auto.choose({ config: { ..flat, hash_every: 1 }, bodies: [ball]
 expect Auto.choose({ config: { ..flat, latency: Fixed(3) }, bodies: [ball] }, Web, gpu_back, Ok(Port.new(0)), Inline.new([])).is_err()
 expect Auto.choose(one, Web, Err(Unavailable), Err(Unavailable), Inline.new([])).is_ok()
 
+# A world with joints and loaded geometry does not run on a GPU world that loaded.
+expect {
+	config = { ..flat, joints_cap: 1, geometry_cap: 1 }
+	Auto.caps(Auto.choose({ config, bodies: [ball] }, Web, gpu_back, Err(Unavailable), Inline.new([])) ?? crash "refused").determinism == Exact
+}
+
 # Sim takes the chosen arm as its backend, on each of the three.
 expect Sim.start(flat, Auto.choose(one, Web, gpu_back, Err(Unavailable), Inline.new([])) ?? crash "refused").is_ok()
 expect Sim.start(flat, Auto.choose(one, Web, Err(Unavailable), Ok(Port.new(0)), Inline.new([])) ?? crash "refused").is_ok()

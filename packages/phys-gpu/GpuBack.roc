@@ -48,7 +48,8 @@ import Kernels3
 ## Events: at most one per slot and step, for the lower slot of a pair of which one reports:
 ## `Begin` when it starts to touch a partner (overlap, or a gap below `skin`), `End` when the
 ## partner stops. A removed body gives no `End` of its own. No `Hit` events, no state hash, no
-## snapshots and no `correct` (`Caps.restore` is false).
+## snapshots and no `correct` (`Caps.restore` is false). No joints and no geometry loaded in a
+## step: `Phys.admit` refuses a config that asks for them.
 ##
 ## Use: build the backend with the config that `Sim.start` gets. On a device, `new!` in a load
 ## task; with no GPU, `cpu` runs the same graph on the `gpu` CPU executor.
@@ -217,14 +218,14 @@ GpuBack(b, p) :: {
 			wide,
 			s(4),
 			s(4),
-			s(24),
+			s(4 * Layout.event_words.to_u32_wrap()),
 			s(4 * pl.pose_words),
 			s(4),
 			s(4),
 			s(pl.ask_stride),
 			s(pl.ask_stride),
 			s(4 * pl.pose_words),
-			s(24),
+			s(4 * Layout.event_words.to_u32_wrap()),
 			s(Grid.stride(pl.bytes // 4, n)),
 		]
 			.concat(pl.grid_levels.map(|words| s(Grid.stride(words, n))))
@@ -316,7 +317,7 @@ GpuBack(b, p) :: {
 				.concat(events)
 				.concat(answers)
 				.append(pass(k_head, [Params(0), Count(0), Count(1), Fixed(stream_result)], Count(1), 1))
-		event_kernels = Compact.kernels(6).take_first(2)
+		event_kernels = Compact.kernels(Layout.event_words.to_u32_wrap()).take_first(2)
 		pose_kernels = Compact.kernels(pl.pose_words).sublist({ start: 1, len: 1 })
 		{ kernels: own.concat(Grid.kernels).concat(event_kernels).concat(pose_kernels), passes }
 	}
@@ -447,6 +448,7 @@ GpuBack(b, p) :: {
 						Spawn(r) =>
 							if r.slot < n {
 								at = r.spec.at
+								v = Phys.velocity_of(r.spec)
 								(words, big) =
 									if pl.dims3 {
 										rec = shape3_of(r.spec, r.gen, pl.opts.cell)
@@ -459,9 +461,9 @@ GpuBack(b, p) :: {
 								$pen =
 									if pl.dims3 {
 										q = unit_turn(at)
-										st.put($pen, stream_body, r.slot).f32(at.x).f32(at.y).f32(at.z).f32(q.qx).f32(q.qy).f32(q.qz).f32(q.qw).f32(0.0).f32(0.0).f32(0.0).f32(0.0).f32(0.0).f32(0.0).f32(0.0).f32(0.0).f32(0.0).f32(0.0).f32(0.0).f32(0.0)
+										st.put($pen, stream_body, r.slot).f32(at.x).f32(at.y).f32(at.z).f32(q.qx).f32(q.qy).f32(q.qz).f32(q.qw).f32(v.vx).f32(v.vy).f32(v.vz).f32(v.wx).f32(v.wy).f32(v.wz).f32(0.0).f32(0.0).f32(0.0).f32(0.0).f32(0.0).f32(0.0)
 									} else {
-										p1 = st.put($pen, stream_body, r.slot).f32(at.x).f32(at.y).f32(0.0).f32(0.0).f32(at.x).f32(at.y)
+										p1 = st.put($pen, stream_body, r.slot).f32(at.x).f32(at.y).f32(v.vx).f32(v.vy).f32(at.x).f32(at.y)
 										put_look(st, p1, r.slot, at)
 									}
 								$pen = put_shape(st, $pen, $shapes, r.slot, sw)
@@ -783,10 +785,12 @@ make = |st, compiled, pl, readback_bytes| {
 		compiled,
 		caps: {
 			name: "phys-gpu",
-			version: 1,
+			version: 2,
 			determinism: Device,
 			dims3: pl.dims3,
 			shapes: [Sphere, Box],
+			joints: [],
+			geometry: [],
 			character: Bool.False,
 			bullet: Bool.False,
 			history: 0,
@@ -1087,6 +1091,16 @@ expect {
 	close(va.vx, 1.0, 0.001) and vk.vy == 0.0 and pose_of(s, k).y == 2.0 and close(vq.vy, 1.0, 0.001)
 }
 
+# The velocity of a spawn acts from the first step.
+expect {
+	c = { ..flat(4), gravity: { x: 0.0, y: 0.0, z: 0.0 }, out: { poses: All, velocities: Bool.True } }
+	(r0, a) = add(begin(c, opts), { ..ball(2.0, 2.0, 0.5), velocity: { ..Phys.still, vx: 1.0, vy: -2.0 } })
+	s = view(ticks(r0, 1))
+	p = pose_of(s, a)
+	v = s.velocity(a) ?? Phys.still
+	close(p.x, 2.01, 0.0001) and close(p.y, 1.98, 0.0001) and close(v.vx, 1.0, 0.001) and close(v.vy, -2.0, 0.001)
+}
+
 # Drives of one step add up (Push, Kick); a drive lasts one step.
 expect {
 	c = { ..flat(4), gravity: { x: 0.0, y: 0.0, z: 0.0 }, out: { poses: All, velocities: Bool.True } }
@@ -1241,6 +1255,16 @@ expect {
 	s.pose(a) == Err(NotInView) and s.pose(b).is_ok() and none_seen.pose(d) == Err(NotInView) and none_seen.view_step() == 1
 }
 
+# Two events of one step: each has its own record, in slot order.
+expect {
+	c = { ..flat(8), gravity: { x: 0.0, y: 0.0, z: 0.0 } }
+	(r0, a) = add(begin(c, opts), { ..ball(2.0, 2.0, 0.5), kind: Kinematic, report: Bool.True })
+	(r1, b) = add(r0, { ..ball(8.0, 8.0, 0.5), kind: Kinematic, report: Bool.True })
+	(r2, near_a) = add(r1, { ..ball(2.9, 2.0, 0.5), kind: Kinematic })
+	(r3, near_b) = add(r2, { ..ball(8.9, 8.0, 0.5), kind: Kinematic })
+	events_of(view(ticks(r3, 1))) == [Begin({ a, b: near_a }), Begin({ a: b, b: near_b })]
+}
+
 # Events above events_cap: the first ones in slot order are kept.
 expect {
 	c = { ..flat(8), gravity: { x: 0.0, y: 0.0, z: 0.0 }, events_cap: 1 }
@@ -1313,6 +1337,14 @@ expect {
 
 # The kernels: one entry per twin, and every binding a slot of phys.wgsl.
 expect Kernels.all.map(|k| k.gpu.entry) == ["integrate", "cell_keys", "solve", "finish", "contacts", "pose_flags", "answer", "result_head"]
+
+# The WGSL has the magic and the event size of the wire. The twins take them from `Wire` and
+# `Layout`, and only a GPU runs the WGSL.
+expect Kernels.all.concat(Kernels3.all).all(
+	|k|
+		k.gpu.source.contains("const RESULT_MAGIC : u32 = 0x324F4850u;") and k.gpu.source.contains("const EVENT_WORDS : u32 = ${Layout.event_words.to_str()}u;"),
+)
+expect Wire.result_magic == 0x324F4850
 
 # Contacts across the edge of the wrapped grid (a negative cell is cell w - 1).
 expect {
@@ -1520,6 +1552,44 @@ expect {
 	r2 = tick(r1, |s| s)
 	r3 = tick(r2, |s| s.drive(b, Place(at3(1.0, 1.0, 3.0))))
 	events_of(view(r2)) == [Begin({ a, b })] and events_of(view(r3)) == [End({ a, b })]
+}
+
+# Two events of one step in 3D: each has its own record, in slot order.
+expect {
+	c = { ..solid(4), gravity: { x: 0.0, y: 0.0, z: 0.0 } }
+	(r0, a) = add(begin(c, opts3), { ..ball3(1.0, 1.0, 1.0, 0.5), kind: Kinematic, report: Bool.True })
+	(r1, b) = add(r0, { ..ball3(8.0, 8.0, 8.0, 0.5), kind: Kinematic, report: Bool.True })
+	(r2, near_a) = add(r1, { ..ball3(1.0, 1.0, 1.9, 0.5), kind: Kinematic })
+	(r3, near_b) = add(r2, { ..ball3(8.0, 8.0, 8.9, 0.5), kind: Kinematic })
+	events_of(view(ticks(r3, 1))) == [Begin({ a, b: near_a }), Begin({ a: b, b: near_b })]
+}
+
+# The velocity of a spawn acts from the first step, in 3D with its turn.
+expect {
+	(r0, a) = add(begin(no_gravity, opts3), { ..ball3(1.0, 1.0, 1.0, 0.5), velocity: { vx: 1.0, vy: 2.0, vz: 3.0, wx: 0.5, wy: 0.0, wz: -0.5 } })
+	s = view(ticks(r0, 1))
+	p = pose_of(s, a)
+	v = s.velocity(a) ?? still
+	close(p.x, 1.01, 0.0001) and close(p.y, 1.02, 0.0001) and close(p.z, 1.03, 0.0001) and close(v.vx, 1.0, 0.001) and close(v.vy, 2.0, 0.001) and close(v.vz, 3.0, 0.001) and close(v.wx, 0.5, 0.001) and close(v.wy, 0.0, 0.001) and close(v.wz, -0.5, 0.001)
+}
+
+# Joints and geometry of a step are `Unsupported`: the calls refuse them, and `Sim.start` refuses
+# a config with room for them.
+expect {
+	(r0, a) = add(begin(solid(4), opts3), ball3(1.0, 1.0, 1.0, 0.5))
+	(r1, b) = add(r0, ball3(3.0, 1.0, 1.0, 0.5))
+	rope = { a, b: To(b), on_a: Phys.identity, on_b: Phys.identity, kind: Rope({ min: 0.0, max: 2.0, spring: Hard }), collide: Bool.True, break_at: Never }
+	(_, joined) = r1.sim.join(rope)
+	(_, loaded) = r1.sim.load(Triangles(List.repeat(0, 36)))
+	joined == Err(Unsupported("joint")) and loaded == Err(Unsupported("geometry"))
+}
+
+expect {
+	refusal = |c| match Sim.start(c, (GpuBack.cpu(c, opts3) ?? crash "cpu").back) {
+		Ok(_) => []
+		Err(Refused(reasons)) => reasons
+	}
+	refusal({ ..solid(4), joints_cap: 1, geometry_cap: 1 }) == ["joints: the backend has none", "geometry: the backend loads none in a step"]
 }
 
 # A box weighs as its volume.
@@ -1781,8 +1851,8 @@ drawn = |poses, dims|
 	GpuBack.plan({ ..Phys.config(96), dims, events_cap: 64, asks_cap: 4, out: { poses, velocities: Bool.False } }, GpuBack.options) ?? crash "plan"
 
 # The bytes of one result: with `NoPoses` no pose is copied or read back.
-expect drawn(All, D3).bytes == 5120
-expect drawn(NoPoses, D3).bytes == 2048 and drawn(NoPoses, D3).pose_cap == 0
+expect drawn(All, D3).bytes == 6656
+expect drawn(NoPoses, D3).bytes == 3584 and drawn(NoPoses, D3).pose_cap == 0
 
 # The pose passes (flags, scan, scatter) are not in the graph without poses.
 expect GpuBack.graph(drawn(NoPoses, D3)).passes.len() < GpuBack.graph(drawn(All, D3)).passes.len()
@@ -1799,6 +1869,7 @@ expect GpuBack.body_layout(drawn(All, D2)).position == Xy(0)
 expect {
 	config = { ..Phys.config(8), dims: D2, events_cap: 8, asks_cap: 4, out: { poses: NoPoses, velocities: Bool.False } }
 	r = GpuBack.cpu(config, GpuBack.options) ?? crash "cpu"
+	spec : Phys.Kind, Phys.Shape, F32 -> Phys.Spec
 	spec = |kind, shape, y| { kind, shape, material: 0, layer: 1, mask: 1, report: Bool.True, bullet: Bool.False, at: { ..Phys.identity, y } }
 	(s1, _) = (Sim.start(config, r.back) ?? crash "start").add(spec(Static, Box({ hx: 2.0, hy: 0.5, hz: 1.0 }), 0.0))
 	(s2, dropped) = s1.add(spec(Dynamic, Sphere({ r: 0.25 }), 0.9))

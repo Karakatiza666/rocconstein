@@ -73,6 +73,39 @@ floor = {
 	triangles: [0, 2, 1, 0, 3, 2],
 }
 
+## A config with room for the joints and the loaded ground of `play`.
+rigged : Phys.Config
+rigged = { ..conf, capacity: 12, joints_cap: 2, geometry_cap: 1 }
+
+## Loaded ground of 4 m by 4 m, a ball and a character that fall on it, and two balls on ropes
+## from the world: one holds, and one breaks at its first pull.
+rig : Sim(b) -> Sim(b)
+rig = |s| {
+	flat = Heights({ side: 3, step: 2.0, data: List.repeat(0, 36) })
+	(s1, loaded) = s.load(flat)
+	match loaded {
+		Ok(geometry) => {
+			(s2, _) = s1.add({ ..slab, shape: Loaded(geometry), at: { ..Phys.identity, x: 20.0 } })
+			(s3, _) = s2.add({ ..ball, at: { ..Phys.identity, x: 21.0, y: 0.7, z: 1.0 }, velocity: { ..Phys.still, vx: 0.5 } })
+			(s4, _) = s3.add({ ..ball, kind: Character, shape: Capsule({ r: 0.4, half: 0.5 }), at: { ..Phys.identity, x: 22.5, y: 1.1, z: 2.5 } })
+			hang(hang(s4, 30.0, Never), 34.0, Impulse(0.001))
+		}
+		Err(_) => s1
+	}
+}
+
+hang : Sim(b), F32, [Never, Impulse(F32)] -> Sim(b)
+hang = |s, x, break_at| {
+	(s1, added) = s.add({ ..ball, at: { ..Phys.identity, x, y: 4.0 } })
+	match added {
+		Ok(body) => {
+			(s2, _) = s1.join({ a: body, b: World, on_a: Phys.identity, on_b: { ..Phys.identity, x, y: 5.0 }, kind: Rope({ min: 0.0, max: 1.0, spring: Hard }), collide: False, break_at })
+			s2
+		}
+		Err(_) => s1
+	}
+}
+
 ## The script of a game, by gameplay step only. `ground` is the static body of step 1.
 play : Sim(b), Phys.Shape -> Sim(b)
 play = |s, ground| {
@@ -82,6 +115,8 @@ play = |s, ground| {
 		(s2, _) = s1.add(ball)
 		(s3, _) = s2.add({ ..ball, at: { ..Phys.identity, x: 0.3, y: 3.5 } })
 		s3
+	} else if step == 3 {
+		rig(s)
 	} else if step == 6 {
 		s.drive(Phys.Body.make(1, 0), Kick({ ix: 1.0, iy: 4.0, iz: 0.5 }))
 	} else if step == 9 {
@@ -109,7 +144,8 @@ event_words = |l, e|
 	match e {
 		Begin(p) => l.append(1).append(body_word(p.a)).append(body_word(p.b))
 		End(p) => l.append(2).append(body_word(p.a)).append(body_word(p.b))
-		Hit(p) => floats(l.append(3).append(body_word(p.a)).append(body_word(p.b)), [p.impulse])
+		Hit(p) => floats(l.append(3).append(body_word(p.a)).append(body_word(p.b)), [p.impulse, p.at.x, p.at.y, p.at.z, p.normal.x, p.normal.y, p.normal.z])
+		Broke(j) => l.append(4).append(j.slot().to_u64()).append(j.gen().to_u64())
 	}
 
 answer_words : List(U64), [Pending, Ready(Phys.Answer), Gone] -> List(U64)
@@ -129,7 +165,8 @@ view_words = |s| {
 		head,
 		|l, body, p| {
 			v = s.velocity(body) ?? { vx: 0.0, vy: 0.0, vz: 0.0, wx: 0.0, wy: 0.0, wz: 0.0 }
-			floats(l.append(body_word(body)), [p.x, p.y, p.z, p.qx, p.qy, p.qz, p.qw, v.vx, v.vy, v.vz, v.wx, v.wy, v.wz])
+			ground = if (s.grounded(body) ?? False) 1 else 0
+			floats(l.append(body_word(body)).append(ground), [p.x, p.y, p.z, p.qx, p.qy, p.qz, p.qw, v.vx, v.vy, v.vz, v.wx, v.wy, v.wz])
 		},
 	)
 	s.fold_events(posed, event_words) |> answer_words(s.answer(0)) |> answer_words(s.answer(1))
@@ -272,6 +309,32 @@ expect {
 
 # A mesh reaches the service in its start bytes.
 expect ported(conf, Mesh(3), 1).log == reference(conf, Mesh(3))
+
+# Joints, loaded geometry and a character in the service: the bits of `Inline`, also in parts.
+# The reference has a `Broke` event (4) and a body on the ground.
+expect {
+	want = reference(rigged, box)
+	parts = run_all(opened_forked(rigged, 5, split_all(5)), box, 1)
+	ported(rigged, box, 1).log == want and parts.log == want and rig_seen(Sim.start(rigged, Inline.new([floor])) ?? crash "refused") == { broke: 1, grounded: True }
+}
+
+rig_seen : Sim(Inline) -> { broke : U64, grounded : Bool }
+rig_seen = |sim| {
+	var $s = sim
+	var $broke = 0.U64
+	var $grounded = False
+	while $s.now() <= steps {
+		(s1, _) = $s.turn(Vsync).take({}).gate()
+		$broke = s1.fold_events($broke, |n, e| match e {
+			Broke(_) => n + 1
+			_ => n
+		})
+		$grounded = s1.fold_bodies(False, |any, body, _| any or (s1.grounded(body) ?? False))
+		(s2, _) = play(s1, box).seal({})
+		$s = s2.take({})
+	}
+	{ broke: $broke, grounded: $grounded }
+}
 
 # The mail of another port is not read, also when it comes first with the same stamp.
 expect {

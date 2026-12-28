@@ -195,6 +195,7 @@ pile_batch = |n|
 		var $i = 0.U64
 		while $i < 36 {
 			col = $i // 3
+			spec : Phys.Spec
 			spec = { kind: Dynamic, shape: Box({ hx: 0.5, hy: 0.5, hz: 0.5 }), material: 0, layer: 1, mask: 1, report: $i % 5 == 0, bullet: False, at: at((col % 4).to_f32() * 1.3 - 2.0, 0.5 + ($i % 3).to_f32(), (col // 4).to_f32() * 1.3 - 2.0) }
 			$b = Wire.put_spawn($b, ($i + 1).to_u32_wrap(), 0, spec)
 			$i = $i + 1

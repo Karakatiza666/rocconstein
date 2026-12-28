@@ -90,10 +90,10 @@ Choose :: [].{
 # Tests.
 
 cpu_caps : Phys.Caps
-cpu_caps = { name: "cpu", version: 1, determinism: Exact, dims3: True, shapes: [Sphere, Box, Capsule, Hull, Mesh], character: True, bullet: True, history: 64, min_latency: 1, capacity: 4096, restore: True, readback_bytes: 0 }
+cpu_caps = { name: "cpu", version: 1, determinism: Exact, dims3: True, shapes: [Sphere, Box, Capsule, Hull, Mesh], joints: [Ball, Hinge, Rope, Motor, Spring], geometry: [Triangles, Heights], character: True, bullet: True, history: 64, min_latency: 1, capacity: 4096, restore: True, readback_bytes: 0 }
 
 gpu_caps : Phys.Caps
-gpu_caps = { ..cpu_caps, name: "gpu", determinism: Device, dims3: False, shapes: [Sphere, Box], character: False, bullet: False, history: 0, capacity: 200000, readback_bytes: 4194304 }
+gpu_caps = { ..cpu_caps, name: "gpu", determinism: Device, dims3: False, shapes: [Sphere, Box], joints: [], geometry: [], character: False, bullet: False, history: 0, capacity: 200000, readback_bytes: 4194304 }
 
 flat : Phys.Config
 flat = { ..Phys.config(64), dims: D2 }
@@ -149,6 +149,13 @@ expect Choose.pick({ config: { ..flat, latency: Fixed(3) }, bodies: [ball] }, We
 expect Choose.pick({ config: { ..flat, capacity: 5000 }, bodies: [] }, Web, all_up) == Ok(OnGpu)
 expect Choose.pick({ config: { ..flat, capacity: 5000 }, bodies: [] }, Web, only_main) == Err(Refused(["capacity: 0 or above the backend's limit"]))
 expect Choose.pick({ config: flat, bodies: [capsule] }, Web, only_main) == Ok(OnMain)
+# A world with joints or loaded geometry stays on the CPU world, also a big one.
+expect [{ ..big.config, joints_cap: 1 }, { ..big.config, geometry_cap: 1 }].all(
+	|config| {
+		need = { config, bodies: [ball] }
+		Choose.pick(need, Web, all_up) == Ok(OnWorker) and Choose.pick(need, Web, no_port) == Ok(OnMain)
+	},
+)
 expect Choose.reasons(one, gpu_caps) == []
 expect Choose.reasons({ config: flat, bodies: [capsule] }, gpu_caps) == ["body: shape"]
 expect Choose.reasons({ config: { ..flat, dims: D3 }, bodies: [] }, gpu_caps) == ["dims: the backend is 2D only"]

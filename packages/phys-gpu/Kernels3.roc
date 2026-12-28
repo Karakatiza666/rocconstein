@@ -1,5 +1,7 @@
 import rbgpu.Rg
 import rbgpu.Words
+import rbphys.Layout
+import rbphys.Wire
 import "phys3.wgsl" as source : Str
 
 ## The kernels of the step of a 3D world (`phys3.wgsl`) and their Roc twins for the CPU executor.
@@ -13,7 +15,7 @@ import "phys3.wgsl" as source : Str
 ## | drive | flags (1 push, 2 kick, 4 aim, 8 place), force (3), impulse (3), aim velocity (3), aim force, place position (3), place rotation (4); `drive` clears it, but keeps the pose of a kinematic body at the end of the step (its place) for `finish` |
 ## | manifold | `manifold_points` entries of: the partner slot + 1 (0: the end of the list), the point on this body in its frame (3), the point on the partner in its frame (3), the normal from this body to the partner (3) |
 ## | touch | the partner slot + 1 (0: none), its generation |
-## | event | kind (0: none, 1 Begin, 2 End), slot a, gen a, slot b, gen b, impulse |
+## | event | the event record of `Layout`: kind (0: none, 1 Begin, 2 End), slot a, gen a, slot b, gen b, then 0 (impulse, point, normal: those of a `Hit`) |
 ## | ask | id, kind (1 ray, 2 overlap), dx, dy, dz, len or radius, from x, y, z, mask |
 ##
 ## The step: `drive` (drives and `Place`), `cell_keys`, the grid, `manifold` (the contact points
@@ -755,6 +757,12 @@ boxes = |ba, ha, bb, hb, gap| {
 
 # ------------------------------------------------------------------ records
 
+vec_at : List(U8), U64 -> V
+vec_at = |bytes, at| v3(Words.get_f32(bytes, at), Words.get_f32(bytes, at + 4), Words.get_f32(bytes, at + 8))
+
+quat_at : List(U8), U64 -> Q
+quat_at = |bytes, at| { x: Words.get_f32(bytes, at), y: Words.get_f32(bytes, at + 4), z: Words.get_f32(bytes, at + 8), w: Words.get_f32(bytes, at + 12) }
+
 put_words : List(U8), U64, List(U32) -> List(U8)
 put_words = |bytes, at, ws| {
 	var $out = bytes
@@ -828,12 +836,12 @@ drive_twin = |_, w| {
 	while $i < p.n.to_u64() {
 		b = Kernels3.body_at(cur, $i)
 		s = Kernels3.shape_at(shapes, $i)
-		dg = |k| Words.get_f32($drive, 72 * $i + 4 * k)
-		dflags = Words.get($drive, 72 * $i)
+		d = 72 * $i
+		dflags = Words.get($drive, d)
 		place = dflags.bitwise_and(8) != 0
 		aim = dflags.bitwise_and(4) != 0
-		px = v3(dg(11), dg(12), dg(13))
-		pq = { x: dg(14), y: dg(15), z: dg(16), w: dg(17) }
+		px = vec_at($drive, d + 44)
+		pq = quat_at($drive, d + 56)
 		moved =
 			if s.kind == 1 {
 				(x, q) = if (place) (px, pq) else (b.x, b.q)
@@ -852,14 +860,14 @@ drive_twin = |_, w| {
 				m = s.inv_mass
 				# The velocity at the end of the step with gravity; the substeps add gravity.
 				v1 = v3(
-					v0.x + (p.gx + dg(1) * m) * dt + dg(4) * m,
-					v0.y + (p.gy + dg(2) * m) * dt + dg(5) * m,
-					v0.z + (p.gz + dg(3) * m) * dt + dg(6) * m,
+					v0.x + (p.gx + Words.get_f32($drive, d + 4) * m) * dt + Words.get_f32($drive, d + 16) * m,
+					v0.y + (p.gy + Words.get_f32($drive, d + 8) * m) * dt + Words.get_f32($drive, d + 20) * m,
+					v0.z + (p.gz + Words.get_f32($drive, d + 12) * m) * dt + Words.get_f32($drive, d + 24) * m,
 				)
 				v2 =
 					if aim {
-						dv = v3(dg(7) - v1.x, dg(8) - v1.y, dg(9) - v1.z)
-						amax = dg(10)
+						dv = v3(Words.get_f32($drive, d + 28) - v1.x, Words.get_f32($drive, d + 32) - v1.y, Words.get_f32($drive, d + 36) - v1.z)
+						amax = Words.get_f32($drive, d + 40)
 						lim = amax * m * dt
 						len = dot(dv, dv).sqrt()
 						e = if (amax > 0.0 and len > lim) scale(dv, lim / len) else dv
@@ -881,7 +889,7 @@ drive_twin = |_, w| {
 			} else {
 				List.repeat(0, 18)
 			}
-		$drive = put_words($drive, 72 * $i, kept)
+		$drive = put_words($drive, d, kept)
 		$i = $i + 1
 	}
 	[pw, cur, $next, shapes, $drive]
@@ -1379,8 +1387,7 @@ finish_twin = |_, w| {
 		b =
 			if s.kind == 2 {
 				# A kinematic body ends the step at its place, with no error of the sum of the moves.
-				dg = |k| Words.get_f32(drive, 72 * $i + 4 * k)
-				{ ..b1, x: v3(dg(11), dg(12), dg(13)), q: { x: dg(14), y: dg(15), z: dg(16), w: dg(17) }, d: zero, t: zero }
+				{ ..b1, x: vec_at(drive, 72 * $i + 44), q: quat_at(drive, 72 * $i + 56), d: zero, t: zero }
 			} else {
 				{ ..b1, x: add(b1.x, b1.d), d: zero, t: zero }
 			}
@@ -1408,9 +1415,9 @@ contacts_twin = |_, w| {
 	while $i < p.n.to_u64() {
 		i = $i.to_u32_wrap()
 		s = Kernels3.shape_at(shapes, $i)
-		e = 24 * $i
+		e = 4 * Layout.event_words * $i
 		if s.kind == 0 {
-			$events = put_words($events, e, [0, 0, 0, 0, 0, 0])
+			$events = put_words($events, e, List.repeat(0, Layout.event_words))
 			$contact = put_words($contact, 8 * $i, [0, 0])
 		} else {
 			b = Kernels3.body_at(cur, $i)
@@ -1456,7 +1463,7 @@ contacts_twin = |_, w| {
 						(0, 0, 0)
 					}
 				}
-			$events = put_words($events, e, [kind, i, s.gen, other, other_gen, 0])
+			$events = put_words($events, e, [kind, i, s.gen, other, other_gen].concat(List.repeat(0, Layout.event_words - 5)))
 		}
 		$i = $i + 1
 	}
@@ -1626,7 +1633,7 @@ head_twin = |_, w| {
 	evs = win(w, 2)
 	p = Kernels3.params_of(pw)
 	words = [
-		0x314F4850,
+		Wire.result_magic,
 		p.step_lo,
 		p.step_hi,
 		p.epoch,

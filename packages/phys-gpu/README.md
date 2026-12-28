@@ -9,12 +9,12 @@ The GPU backend of `phys`: a 2D world of circles and boxes, or a 3D world of sph
 | Bodies | `max_capacity` is 131,072; with `out.poses` `All` or `Reporting`, the readback limit of a frame refuses a smaller world first (about 32,000 at `max_steps` 4) |
 | Contacts | 3D: at most 8 points per body, 4 per box pair |
 | Events | at most one per slot and step; no `Hit` events; a removed body gives no `End` |
-| Not supported | capsules, hulls, meshes, state hash, snapshots, `correct` |
+| Not supported | capsules, hulls, meshes, characters, bullets, joints, `Sim.load`, state hash, snapshots, `correct` |
 | 2D turn | bodies do not turn |
 | Large bodies | a body larger than half a cell is in no cell; every other body tests it |
 | Grid | wraps; at least 3 cells each way |
 | 3D gyroscopic term | none |
-| `Aim` on kinematic bodies | does not move them |
+| `Aim` and a spawn `velocity` on kinematic bodies | do not move them |
 
 ## Read back less and draw from the GPU
 

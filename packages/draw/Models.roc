@@ -633,7 +633,7 @@ draw_panes = |stage, glass, rows, room, set, i|
 test_library : {} -> Library
 test_library = |{}| {
 	part = |len| { file: 0, at: 0, len, size: len, codec: Raw }
-	model = { cx: 0, cy: 0, cz: 0, radius: 1, extent: 2, kind: 0, sheet: no_sheet, first_vertex: 0, skinned: Bool.False, casts: Bool.True, first_material: 2, first_joint: 0, joints: 0, lods: [{ first_index: 0, index_count: 30, error: 0 }] }
+	model = { cx: 0, cy: 0, cz: 0, radius: 1, extent: 2, kind: 0, sheet: no_sheet, first_vertex: 0, skinned: Bool.False, casts: Bool.True, first_material: 2, first_joint: 0, joints: 0, lods: [{ first_index: 0, index_count: 30, error: 0 }], sockets: [] }
 	sheet = { width: 4, height: 4, layers: 1, variants: [{ variant: Plain, format: Rgba8Srgb, levels: 1, layers: [part(64)] }] }
 	models = [
 		{ ..model, lods: [{ first_index: 0, index_count: 30, error: 0 }, { first_index: 30, index_count: 21, error: 0.1 }, { first_index: 51, index_count: 12, error: 0.4 }] },

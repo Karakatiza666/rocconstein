@@ -24,7 +24,7 @@ main = App.{ cases: 2, init, turn }
 entry : Str, U64 -> Pack.Entry
 entry = |name, n| {
 	raw = |at, len| { file: 0, at, len, size: len, codec: Raw }
-	model = { cx: 0, cy: 0, cz: 0, radius: 1, extent: 1, kind: 0, sheet: 0, first_vertex: 0, skinned: False, casts: True, first_material: 0, first_joint: 0, joints: 0, lods: [{ first_index: 0, index_count: 3, error: 0 }] }
+	model = { cx: 0, cy: 0, cz: 0, radius: 1, extent: 1, kind: 0, sheet: 0, first_vertex: 0, skinned: False, casts: True, first_material: 0, first_joint: 0, joints: 0, lods: [{ first_index: 0, index_count: 3, error: 0 }], sockets: [] }
 	{
 		name,
 		ids: 0,
@@ -36,7 +36,7 @@ entry = |name, n| {
 		images: List.repeat({ sheet: 0, layer: 0, x: 0, y: 0, width: 4, height: 4 }, n),
 		sounds: [{ section: raw(2112, 8), ns: 1000, mode: Memory }],
 		fonts: [],
-		clips: List.repeat({ seconds: 1, loops: True, joints: 1, keys_per_second: 30, first_key: 0, samples: 1 }, n),
+		clips: List.repeat({ seconds: 1, loops: True, joints: 1, keys_per_second: 30, first_key: 0, samples: 1, extent: 1, markers: [] }, n),
 		data: [],
 	}
 }

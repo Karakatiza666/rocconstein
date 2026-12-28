@@ -73,7 +73,7 @@ loaded : {} -> Library
 loaded = |{}| {
 	part = |len| { file: 0, at: 0, len, size: len, codec: Raw }
 	lod = |k| { first_index: 100 * k, index_count: 90 // (k + 1), error: 0.02 * k.to_f32() }
-	model = |kind, sheet| { cx: 0, cy: 0, cz: 0, radius: 1, extent: 1, kind, sheet, first_vertex: 0, skinned: Bool.False, casts: Bool.True, first_material: 0, first_joint: 0, joints: 0, lods: [lod(0), lod(1), lod(2)] }
+	model = |kind, sheet| { cx: 0, cy: 0, cz: 0, radius: 1, extent: 1, kind, sheet, first_vertex: 0, skinned: Bool.False, casts: Bool.True, first_material: 0, first_joint: 0, joints: 0, lods: [lod(0), lod(1), lod(2)], sockets: [] }
 	sheet = { width: 4, height: 4, layers: 1, variants: [{ variant: Plain, format: Rgba8Srgb, levels: 1, layers: [part(64)] }] }
 	pack = {
 		name: "props",

@@ -88,7 +88,8 @@ Library :: {
 	Image : { sheet : U32, layer : U32, x : U32, y : U32, width : U32, height : U32, page_width : U32, page_height : U32 }
 
 	## The poses of a clip in the `Keys` buffer: `samples` times `joints` keys from `first_key`.
-	Clip : { first_key : U32, samples : U32, joints : U32, keys_per_second : F32 }
+	## `extent` is the scale of the translations.
+	Clip : { first_key : U32, samples : U32, joints : U32, keys_per_second : F32, extent : F32 }
 
 	Status : [Absent, Loading, Ready, Failed(Str)]
 
@@ -375,6 +376,16 @@ Library :: {
 		Err(_) => Err(Absent)
 	}
 
+	## The joint of a socket, and its place in the space of the model in its rest pose.
+	socket : Library, Handle.Socket -> Try(Pack.Socket, [Absent])
+	socket = |l, h| {
+		s = ready_pack(l, h.model)?
+		match s.entry.models.get(h.model.bitwise_and(0xFFFF).to_u64()) {
+			Ok(m) => m.sockets.get(h.index.to_u64()).map_err(|_| Absent)
+			Err(_) => Err(Absent)
+		}
+	}
+
 	## Bytes of a loaded pack, such as a level or a collision mesh.
 	data : Library, Handle.Data -> Try(List(U8), [NotReady])
 	data = |l, h|
@@ -632,7 +643,7 @@ place_clips = |rows, first, s, i|
 	match s.entry.clips.get(i) {
 		Ok(c) => {
 			first_key = nth(s.taken.firsts, Pack.pool_number(Keys).to_u64()) + c.first_key
-			place_clips(rows.set(first + i, { first_key, samples: c.samples, joints: c.joints, keys_per_second: c.keys_per_second }) ?? [], first, s, i + 1)
+			place_clips(rows.set(first + i, { first_key, samples: c.samples, joints: c.joints, keys_per_second: c.keys_per_second, extent: c.extent }) ?? [], first, s, i + 1)
 		}
 		Err(_) => rows
 	}
@@ -722,7 +733,7 @@ adopt = |lib, index, new_hash| {
 				$models = $models.concat(List.repeat(dead_model, s.entry.models.len()))
 				$sounds = $sounds.concat(List.repeat({ clip: 0, ns: 0 }, s.entry.sounds.len()))
 				$images = $images.concat(List.repeat({ sheet: 0, layer: 0, x: 0, y: 0, width: 0, height: 0, page_width: 0, page_height: 0 }, s.entry.images.len()))
-				$clips = $clips.concat(List.repeat({ first_key: 0, samples: 0, joints: 0, keys_per_second: 0 }, s.entry.clips.len()))
+				$clips = $clips.concat(List.repeat({ first_key: 0, samples: 0, joints: 0, keys_per_second: 0, extent: 0 }, s.entry.clips.len()))
 			}
 			Err(_) => {}
 		}
@@ -1089,11 +1100,11 @@ test_entry = |name, ids, needs| {
 		files: [{ variant: Any, path: "${name}.pack", size: 3000 }, { variant: Plain, path: "${name}.plain", size: 500 }],
 		blocks: [{ pool: Vertices, count: 100, section: raw(0, 0, 2000) }, { pool: Indices, count: 60, section: raw(0, 2000, 240) }, { pool: Keys, count: 2, section: raw(0, 2344, 32) }],
 		sheets: [{ width: 64, height: 64, layers: 1, variants: [{ variant: Plain, format: Rgba8Srgb, levels: 1, layers: [{ file: 1, at: 0, len: 500, size: 16384, codec: Picture }] }] }],
-		models: [{ cx: 0, cy: 1, cz: 0, radius: 2, extent: 1, kind: 0, sheet: 0, first_vertex: 10, skinned: False, casts: True, first_material: 0, first_joint: 0, joints: 0, lods: [{ first_index: 0, index_count: 45, error: 0 }, { first_index: 45, index_count: 15, error: 0.5 }] }],
+		models: [{ cx: 0, cy: 1, cz: 0, radius: 2, extent: 1, kind: 0, sheet: 0, first_vertex: 10, skinned: False, casts: True, first_material: 0, first_joint: 0, joints: 0, lods: [{ first_index: 0, index_count: 45, error: 0 }, { first_index: 45, index_count: 15, error: 0.5 }], sockets: [] }],
 		images: [{ sheet: 0, layer: 0, x: 8, y: 0, width: 8, height: 16 }],
 		sounds: [{ section: raw(0, 2240, 100), ns: 7000, mode: Memory }],
 		fonts: [],
-		clips: [{ seconds: 1, loops: True, joints: 1, keys_per_second: 30, first_key: 0, samples: 2 }],
+		clips: [{ seconds: 1, loops: True, joints: 1, keys_per_second: 30, first_key: 0, samples: 2, extent: 1, markers: [] }],
 		data: [raw(0, 2340, 4)],
 	}
 }
@@ -1199,6 +1210,18 @@ expect {
 	l = load_one(test_library(1)->want_of(1, pack_a, 1)->want_of(2, pack_a, 1), 7).release(1)->want_of(3, pack_b, 1)
 	after = load_one(l, 8)
 	after.state(pack_a) == Ready and after.state(pack_b) != Ready
+}
+
+# The sockets of a model are there while its pack is loaded.
+expect {
+	entry = test_entry("a", 11, [])
+	blocks = entry.blocks.append({ pool: Joints, count: 1, section: { file: 0, at: 0, len: 64, size: 64, codec: Raw } })
+	hand = { joint: 0, x: 1, y: 0, z: 0, qx: 0, qy: 0, qz: 0, qw: 1 }
+	bytes = test_bytes([{ ..entry, blocks, models: entry.models.map(|m| { ..m, joints: 1, sockets: [hand] }) }])
+	start = Library.new(Library.defaults).indexed(bytes) ?? test_library(1)
+	loaded = load_one(start.want({ owner: 1, pack: pack_a, priority: 0 }), 7)
+	at = |l, model, index| l.socket({ model, index })
+	at(start, model_a, 0) == Err(Absent) and at(loaded, model_a, 0) == Ok(hand) and at(loaded, model_a, 1) == Err(Absent) and at(loaded, model_a + 1, 0) == Err(Absent)
 }
 
 # With room for one pack, a released pack is evicted, its clips are freed, and it loads again

@@ -66,6 +66,7 @@ Pack :: [].{
 		first_joint : U32,
 		joints : U32,
 		lods : List(Pack.Lod),
+		sockets : List(Pack.Socket),
 	}
 
 	## A rectangle of one layer of a sheet of the pack.
@@ -74,8 +75,16 @@ Pack :: [].{
 	## `ns`: the length in nanoseconds.
 	Sound : { section : Pack.Section, ns : U64, mode : Pack.Mode }
 
-	## `samples` poses of `joints` joints, so `samples * joints` elements of `Keys`.
-	Clip : { seconds : F32, loops : Bool, joints : U32, keys_per_second : F32, first_key : U32, samples : U32 }
+	## `samples` poses of `joints` joints, so `samples * joints` elements of `Keys`. `extent` is
+	## the scale of the translations. `markers` are in the order of their times.
+	Clip : { seconds : F32, loops : Bool, joints : U32, keys_per_second : F32, first_key : U32, samples : U32, extent : F32, markers : List(Pack.Marker) }
+
+	## A named moment of a clip, such as a footstep. `at` is in seconds.
+	Marker : { name : Str, at : F32 }
+
+	## A place on a joint of a model where a game attaches another model, such as a hand. The
+	## position and the rotation are in the space of the model in its rest pose.
+	Socket : { joint : U32, x : F32, y : F32, z : F32, qx : F32, qy : F32, qz : F32, qw : F32 }
 
 	## `ids`: `ids_hash` of the asset names. `needs`: numbers of the packs that load with this one.
 	Entry : {
@@ -257,7 +266,8 @@ put_model = |b, m| {
 	b1 = putf(putf(putf(putf(putf(b, m.cx), m.cy), m.cz), m.radius), m.extent)
 	b2 = put(put(put(b1, m.kind), m.sheet), m.first_vertex)
 	b3 = put_flag(put_flag(b2, m.skinned), m.casts)
-	put_counted(put(put(put(b3, m.first_material), m.first_joint), m.joints), m.lods, put_lod)
+	b4 = put_counted(put(put(put(b3, m.first_material), m.first_joint), m.joints), m.lods, put_lod)
+	put_counted(b4, m.sockets, put_socket)
 }
 
 put_lod : List(U8), Pack.Lod -> List(U8)
@@ -272,7 +282,17 @@ put_sound = |b, s| put(put64(put_section(b, s.section), s.ns), if (s.mode == Str
 put_clip : List(U8), Pack.Clip -> List(U8)
 put_clip = |b, c| {
 	b1 = put(put_flag(putf(b, c.seconds), c.loops), c.joints)
-	put(put(putf(b1, c.keys_per_second), c.first_key), c.samples)
+	b2 = putf(put(put(putf(b1, c.keys_per_second), c.first_key), c.samples), c.extent)
+	put_counted(b2, c.markers, put_marker)
+}
+
+put_marker : List(U8), Pack.Marker -> List(U8)
+put_marker = |b, m| putf(put_str(b, m.name), m.at)
+
+put_socket : List(U8), Pack.Socket -> List(U8)
+put_socket = |b, s| {
+	b1 = putf(putf(putf(put(b, s.joint), s.x), s.y), s.z)
+	putf(putf(putf(putf(b1, s.qx), s.qy), s.qz), s.qw)
 }
 
 variant_code : Pack.Variant -> U32
@@ -392,11 +412,11 @@ entry = |c| {
 	(files, c4) = counted(c3, 16, file)?
 	(blocks, c5) = counted(c4, 40, block)?
 	(sheets, c6) = counted(c5, 16, sheet)?
-	(models, c7) = counted(c6, 56, model)?
+	(models, c7) = counted(c6, 60, model)?
 	(images, c8) = counted(c7, 24, image)?
 	(sounds, c9) = counted(c8, 44, sound)?
 	(fonts, c10) = counted(c9, 32, section)?
-	(clips, c11) = counted(c10, 24, clip)?
+	(clips, c11) = counted(c10, 32, clip)?
 	(data, c12) = counted(c11, 32, section)?
 	Ok(({ name, ids, needs, files, blocks, sheets, models, images, sounds, fonts, clips, data }, c12))
 }
@@ -497,7 +517,8 @@ model = |c| {
 	(first_joint, c12) = u32(c11)?
 	(joints, c13) = u32(c12)?
 	(lods, c14) = counted(c13, 12, lod)?
-	Ok(({ cx, cy, cz, radius, extent, kind, sheet: sheet_at, first_vertex, skinned, casts, first_material, first_joint, joints, lods }, c14))
+	(sockets, c15) = counted(c14, 32, socket)?
+	Ok(({ cx, cy, cz, radius, extent, kind, sheet: sheet_at, first_vertex, skinned, casts, first_material, first_joint, joints, lods, sockets }, c15))
 }
 
 lod : Cursor -> Try((Pack.Lod, Cursor), [BadIndex(Str)])
@@ -535,7 +556,29 @@ clip = |c| {
 	(keys_per_second, c4) = f32(c3)?
 	(first_key, c5) = u32(c4)?
 	(samples, c6) = u32(c5)?
-	Ok(({ seconds, loops, joints, keys_per_second, first_key, samples }, c6))
+	(extent, c7) = f32(c6)?
+	(markers, c8) = counted(c7, 8, marker)?
+	Ok(({ seconds, loops, joints, keys_per_second, first_key, samples, extent, markers }, c8))
+}
+
+marker : Cursor -> Try((Pack.Marker, Cursor), [BadIndex(Str)])
+marker = |c| {
+	(name, c1) = str(c)?
+	(at, c2) = f32(c1)?
+	Ok(({ name, at }, c2))
+}
+
+socket : Cursor -> Try((Pack.Socket, Cursor), [BadIndex(Str)])
+socket = |c| {
+	(joint, c1) = u32(c)?
+	(x, c2) = f32(c1)?
+	(y, c3) = f32(c2)?
+	(z, c4) = f32(c3)?
+	(qx, c5) = f32(c4)?
+	(qy, c6) = f32(c5)?
+	(qz, c7) = f32(c6)?
+	(qw, c8) = f32(c7)?
+	Ok(({ joint, x, y, z, qx, qy, qz, qw }, c8))
 }
 
 # Limits. `write_index` and `read_index` run the same checks, so the bake reports what a game
@@ -594,6 +637,11 @@ check_entry = |e, number, pack_count| {
 		require(m.first_vertex <= vertex_count and m.first_vertex <= 0x7FFF_FFFF, "a model starts behind its vertices")?
 		require(m.first_material <= count_of(Materials), "a model starts behind its materials")?
 		require(inside(m.first_joint, m.joints, count_of(Joints)), "a model reads joints outside the pack")?
+		require(m.joints <= 256, "a model has more than 256 joints")?
+		require(m.sockets.len() <= 64, "a model has more than 64 sockets")?
+		for s in m.sockets {
+			require(s.joint < m.joints, "a socket names a missing joint")?
+		}
 		for l in m.lods {
 			require(inside(l.first_index, l.index_count, count_of(Indices)), "a level of detail reads indices outside the pack")?
 		}
@@ -620,6 +668,20 @@ check_entry = |e, number, pack_count| {
 		keys = count_of(Keys).to_u64()
 		len = c.samples.to_u64() * c.joints.to_u64()
 		require(len <= keys and c.first_key.to_u64() <= keys - len, "a clip reads keys outside the pack")?
+		require(c.samples >= 1 and c.joints >= 1, "a clip has no pose")?
+		check_markers(c)?
+	}
+	Ok({})
+}
+
+check_markers : Pack.Clip -> Try({}, [BadIndex(Str)])
+check_markers = |c| {
+	require(c.markers.len() <= 256, "a clip has more than 256 markers")?
+	var $last = 0.F32
+	for m in c.markers {
+		require(m.name.to_utf8().len() <= 1024, "a name has more than 1024 bytes")?
+		require(m.at >= $last and m.at <= c.seconds, "the markers of a clip are not in the order of their times, or lie outside of it")?
+		$last = m.at
 	}
 	Ok({})
 }
@@ -689,11 +751,11 @@ test_pack = {
 	files: [{ variant: Any, path: "hero.0a.pack", size: 4096 }, { variant: Bc, path: "hero.0b.bc", size: 4096 }, { variant: Plain, path: "hero.0c.plain", size: 4096 }],
 	blocks: [{ pool: Skinned, count: 3, section: { file: 0, at: 0, len: 84, size: 84, codec: Raw } }, { pool: Indices, count: 3, section: { file: 0, at: 84, len: 9, size: 12, codec: Deflate } }, { pool: Joints, count: 1, section: { file: 0, at: 96, len: 64, size: 64, codec: Raw } }, { pool: Keys, count: 2, section: { file: 0, at: 160, len: 32, size: 32, codec: Raw } }],
 	sheets: [{ width: 8, height: 8, layers: 1, variants: [{ variant: Bc, format: Bc7Srgb, levels: 2, layers: [{ file: 1, at: 0, len: 80, size: 80, codec: Raw }] }, { variant: Plain, format: Rgba8Srgb, levels: 4, layers: [{ file: 2, at: 0, len: 99, size: 256, codec: Picture }] }] }],
-	models: [{ cx: 0.5, cy: -1, cz: 0, radius: 2, extent: 1.5, kind: 1, sheet: 0, first_vertex: 0, skinned: True, casts: False, first_material: 0, first_joint: 0, joints: 1, lods: [{ first_index: 0, index_count: 3, error: 0.25 }] }],
+	models: [{ cx: 0.5, cy: -1, cz: 0, radius: 2, extent: 1.5, kind: 1, sheet: 0, first_vertex: 0, skinned: True, casts: False, first_material: 0, first_joint: 0, joints: 1, lods: [{ first_index: 0, index_count: 3, error: 0.25 }], sockets: [{ joint: 0, x: 1, y: 2, z: 3, qx: 0.1, qy: 0.2, qz: 0.3, qw: 0.4 }] }],
 	images: [{ sheet: 0, layer: 0, x: 0, y: 0, width: 8, height: 8 }],
 	sounds: [{ section: { file: 0, at: 200, len: 10, size: 10, codec: Raw }, ns: 5_000_000_000, mode: Stream }],
 	fonts: [{ file: 0, at: 0, len: 4, size: 4, codec: Raw }],
-	clips: [{ seconds: 1.5, loops: True, joints: 1, keys_per_second: 30, first_key: 1, samples: 1 }],
+	clips: [{ seconds: 1.5, loops: True, joints: 1, keys_per_second: 30, first_key: 1, samples: 1, extent: 0.75, markers: [{ name: "left", at: 0 }, { name: "right", at: 1.5 }] }],
 	data: [{ file: 0, at: 4092, len: 4, size: 4, codec: Raw }],
 }
 
@@ -767,8 +829,25 @@ expect {
 		and refused(with_model(|m| { ..m, first_material: 1 }))
 		and refused({ ..test_pack, images: [{ sheet: 0, layer: 0, x: 1, y: 0, width: 8, height: 8 }] })
 		and refused({ ..test_pack, clips: test_pack.clips.map(|c| { ..c, first_key: 2 }) })
+		and refused({ ..test_pack, clips: test_pack.clips.map(|c| { ..c, samples: 0 }) })
+		and refused(with_model(|m| { ..m, sockets: m.sockets.map(|s| { ..s, joint: 1 }) }))
 		and refused({ ..test_pack, needs: [1] })
 		and refused({ ..test_pack, needs: [2] })
+}
+
+# The markers lie inside of the clip, in the order of their times.
+expect {
+	at = |times| refused({ ..test_pack, clips: test_pack.clips.map(|c| { ..c, markers: times.map(|t| { name: "m", at: t }) }) })
+	at([1, 0.5]) and at([1.75]) and at([-0.5]) and !at([0.5, 0.5]) and !at([])
+}
+
+# A skeleton has at most 256 joints.
+expect {
+	with_joints = |n| {
+		blocks = test_pack.blocks.map(|b| if (b.pool == Joints) { ..b, count: n, section: { file: 0, at: 0, len: 64, size: 64 * n.to_u64(), codec: Deflate } } else b)
+		refused({ ..test_pack, blocks, models: test_pack.models.map(|m| { ..m, joints: n }) })
+	}
+	!with_joints(256) and with_joints(257)
 }
 
 # The hash of the asset names tells names apart that only differ in where one ends.

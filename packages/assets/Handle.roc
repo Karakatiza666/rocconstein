@@ -14,7 +14,18 @@ Handle :: [].{
 	Data := { id : U32 }
 
 	## A step reads the length and the loop flag from the constant, never from `Library`,
-	## because a `Library` differs between machines while packs load. The bake writes the
-	## markers of a clip as constants next to it.
+	## because a `Library` differs between machines while packs load.
 	Clip := { id : U32, seconds : F32, loops : Bool }
+
+	## A marker of one name, such as a footstep, in all clips of a pack that have it. `clip` is
+	## the id of a clip and `at` a time in it, in seconds.
+	Marker := { marks : List({ clip : U32, at : F32 }) }
+
+	## A place on the skeleton of a model where another model can be attached, such as a hand.
+	## `model` is the id of the model and `index` counts its sockets.
+	Socket := { model : U32, index : U32 }
+
+	## A part of a skeleton, such as the upper body: the joints that have one of these bits in
+	## the field `groups` of their row.
+	Mask := { groups : U32 }
 }

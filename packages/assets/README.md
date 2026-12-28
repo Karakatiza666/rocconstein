@@ -4,7 +4,7 @@ Handles of packed assets, what an entity looks like, and the residency of asset 
 
 | Module | Content |
 | --- | --- |
-| `Handle` | Constants that the bake writes: `Pack`, `Model`, `Image`, `Sound`, `Font`, `Data`, `Clip` |
+| `Handle` | Constants that the bake writes: `Pack`, `Model`, `Image`, `Sound`, `Font`, `Data`, `Clip`, `Marker`, `Socket`, `Mask` |
 | `Look` | Model, colour and three scales of an entity |
 | `Library` | Which packs are wanted and loaded, the ranges of the GPU buffers, and the load jobs |
 | `Pack` | Reader and writer of the pack index |
@@ -24,7 +24,7 @@ row = library2.row_of(look.model)        # 0, a box, while the pack is not loade
 
 A handle id is `pack * 65536 + index`, where `index` counts the assets of one kind in the pack. Pack 0 is built into the engine and has the models 0 to 4. Packs of the app are numbered from 1 in the order of their sorted names.
 
-A simulation step must not read a `Library`, because load times differ between machines. `Handle.Clip` holds the length and the loop flag of a clip for that reason.
+A simulation step must not read a `Library`, because load times differ between machines. For that reason, `Handle.Clip` holds the length and the loop flag of a clip, and `Handle.Marker` the times of a marker.
 
 ### Loaders
 
@@ -128,6 +128,8 @@ The position of an asset in its list is the `index` of its handle id.
 
 `ids` is FNV-1a 32 (offset `0x811C9DC5`, prime `0x01000193`) over the UTF-8 bytes of each asset name in index order, with a 0 byte after each name. `Pack.ids_hash` computes it. The bake writes it into the record and into the `Handle.Pack` constant.
 
+The order of the kinds in the hash is models, images, sounds, fonts, clips, data. The names of the sockets of a model come after the name of the model. After the names, the bake adds one string for each value of a constant that is not an id: the length and the loop flag of each clip, the time of each mark of a marker, and the bits of each mask. So an app that was built with other values gets `Stale`. Only the bake reads these strings, and their form is free.
+
 ### File, 16 bytes or more
 
 | Field | Type | Meaning |
@@ -164,8 +166,8 @@ Only a plain sheet layer can be a `Picture`. A section of a file of another vari
 | `Skinned` | 1 | 28 | a vertex, then joints 4 x U8 and weights 4 x unorm8 |
 | `Indices` | 2 | 4 | U32, counted from the first vertex of the model |
 | `Materials` | 3 | 48 | a material row. `draw` defines the fields |
-| `Joints` | 4 | 64 | a joint of a skeleton. `anim` defines the fields |
-| `Keys` | 5 | 16 | one joint of one pose: rotation 4 x snorm16, translation 3 x snorm16, scale U16 |
+| `Joints` | 4 | 64 | a joint of a skeleton. The README of `anim` has the fields |
+| `Keys` | 5 | 16 | one joint of one pose. The README of `anim` has the fields |
 
 The package reads only the stride of an element.
 
@@ -189,7 +191,7 @@ SheetVariant:
 
 A layer section holds all levels, the largest first, with no padding between rows. A `Picture` holds level 0, and the host makes the other levels.
 
-### Model, 56 bytes plus 12 per level of detail
+### Model, 60 bytes plus 12 per level of detail and 32 per socket
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -203,8 +205,9 @@ A layer section holds all levels, the largest first, with no padding between row
 | casts | `flag` | Casts a shadow |
 | first_material | `u32` | In the `Materials` block. A vertex slot counts from it |
 | first_joint | `u32` | In the `Joints` block |
-| joints | `u32` | Joints of the skeleton, 0 without one |
+| joints | `u32` | Joints of the skeleton, 0 without one, at most 256 |
 | lods | list of Lod | 1 to 4, the finest first |
+| sockets | list of Socket | At most 64 |
 
 Lod is `first_index` (`u32`, in the `Indices` block), `index_count` (`u32`) and `error` (`f32`, the size of the largest detail that the level removes).
 
@@ -220,7 +223,7 @@ Lod is `first_index` (`u32`, in the `Indices` block), `index_count` (`u32`) and 
 | ns | `u64` | Length in nanoseconds |
 | streamed | `flag` | 0: decoded into memory, 1: streamed |
 
-### Clip, 24 bytes
+### Clip, 32 bytes or more
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -229,10 +232,28 @@ Lod is `first_index` (`u32`, in the `Indices` block), `index_count` (`u32`) and 
 | joints | `u32` | Joints per pose |
 | keys_per_second | `f32` | |
 | first_key | `u32` | In the `Keys` block |
-| samples | `u32` | Poses. `samples * joints` keys from `first_key` lie in the block |
+| samples | `u32` | Poses, at least 1. `samples * joints` keys from `first_key` lie in the block |
+| extent | `f32` | Scale of the snorm16 translations of the keys |
+| markers | list of Marker | At most 256, in the order of their times |
+
+Marker is `name` (`string`) and `at` (`f32`, seconds from 0 to the length of the clip). Two markers can have one name, such as the steps of both feet.
+
+The app gets the same times from its `Handle.Marker` constants, one for each name in a pack. The list in the index is for tools, and it puts the markers into `Library.hash`.
+
+### Socket, 32 bytes
+
+A socket is a place on a joint where a game attaches another model, such as a hand.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| joint | `u32` | Joint in the skeleton of the model |
+| x, y, z | 3 x `f32` | Position in the space of the model, in its rest pose |
+| qx, qy, qz, qw | 4 x `f32` | Rotation in the space of the model, in its rest pose. Unit length |
+
+Another model with the same skeleton can use the socket too, because only the number of the joint and the place count.
 
 ## Not in this version
 
-- Markers and root tracks of clips. Markers are constants of the generated module.
+- The motion of the root of a clip as a track for the simulation.
 - Hot reload that keeps the old data of a changed pack until the new data is loaded.
 - Buffers that grow.

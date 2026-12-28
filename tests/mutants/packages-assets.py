@@ -27,4 +27,12 @@ MUTANTS = [
      "s.at <= f.size - s.len", "s.at <= f.size"),
     ("a path may leave the assets folder", "Pack.roc",
      'and part != ".."', ""),
+    ("a socket on a joint that the model lacks", "Pack.roc",
+     "require(s.joint < m.joints,", "require(s.joint <= m.joints,"),
+    ("markers in any order", "Pack.roc",
+     "m.at >= $last and m.at <= c.seconds", "m.at >= 0 and m.at <= c.seconds"),
+    ("a marker behind the end of its clip", "Pack.roc",
+     "m.at >= $last and m.at <= c.seconds", "m.at >= $last"),
+    ("a clip with no pose", "Pack.roc",
+     "require(c.samples >= 1 and c.joints >= 1,", "require(c.joints >= 1,"),
 ]

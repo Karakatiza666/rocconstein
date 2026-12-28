@@ -5,6 +5,7 @@
 package
 	[Draw, Gizmo, Models, Pen, Streams]
 	{
+		anim: "../anim/main.roc",
 		assets: "../assets/main.roc",
 		gpu: "../gpu/main.roc",
 		math: "../math/main.roc",

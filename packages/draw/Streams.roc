@@ -81,9 +81,8 @@ Streams :: [].{
 		if config.picture == Flat {
 			Gfx.no_kit
 		} else {
-			records = Stage.fit_of(config, Opaque, Replace)
 			shape = Models.shape(config, Opaque, Replace, { vertex: "vertex", fragment: "fragment", cull: Back, buffers: [Models.mesh_buffer(20), { stride: 4, step: PerInstance, attributes: [{ location: 4, format: U32, offset: 0 }] }] })
-			{ ..Gfx.no_kit, shapes: [{ ..shape, groups: [records.group0, shape.groups.get(1) ?? [], records.records] }], groups: [{ shape: 0, group: 2, entries: [OldBuf(buffer)] }] }
+			{ ..Gfx.no_kit, shapes: [shape], groups: [{ shape: 0, group: 2, entries: [OldBuf(buffer)] }] }
 		}
 
 	## Draw `count` records from byte `offset` of a buffer. `look` gives the model, the colour and
@@ -162,6 +161,7 @@ Streams :: [].{
 						d
 							.group(1, if (row.sheet == 0xFFFF_FFFF) models.plain else models.sheets.get(row.sheet.to_u64()) ?? models.plain)
 							.group(2, s.group)
+							.group(3, models.posed)
 							.vertices(0, { buffer: if (row.skinned) models.skinned else models.vertices, offset: 0 })
 							.vertices(1, s.slots)
 							.indices({ buffer: models.indices, offset: 0 }, Index32)
@@ -283,6 +283,11 @@ test_models = {
 	skinned: 21,
 	indices: 22,
 	materials: 23,
+	joints: 27,
+	keys: 28,
+	poses: 29,
+	pose: 70,
+	posed: 52,
 	sampler: 24,
 	blank: 25,
 	records: 26,
@@ -393,7 +398,7 @@ expect {
 
 # A list draws with the pipelines, the sheet and the vertices of its model.
 expect {
-	common = [0x0004_0104, 2, 74, 0, 0x0005_0105, 0, 20, 0, 0, 0x0005_0105, 1, 75, 256, 0, 0x0005_0106, 22, 32, 0, 0, 0x0004_010C, 76, 20, 0]
+	common = [0x0004_0104, 2, 74, 0, 0x0004_0104, 3, 52, 0, 0x0005_0105, 0, 20, 0, 0, 0x0005_0105, 1, 75, 256, 0, 0x0005_0106, 22, 32, 0, 0, 0x0004_010C, 76, 20, 0]
 	drawn = |model, casts| frame(|s| Streams.listed(s, test_models, test_library, { model, group: 74, slots: { buffer: 75, offset: 256 }, args: { buffer: 76, offset: 20 }, casts }))
 	(ball, cutout) = (drawn(1, Bool.True), drawn(3, Bool.False))
 	places(ball, [0x0002_0103, 30, 0x0004_0104, 1, 51, 0].concat(common)) == 1

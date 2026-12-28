@@ -8,3 +8,4 @@ glass 0 0 0
 missing 0 0 0
 streams 0 0 0
 gizmo 0 0 0
+actors 0 0 0

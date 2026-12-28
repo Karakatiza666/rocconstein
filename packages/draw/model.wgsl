@@ -2,7 +2,8 @@
 //
 // | Entry | Instances |
 // | --- | --- |
-// | `vertex` | 48-byte records that a list of slots names (Models.record) |
+// | `vertex` | 48-byte records that a list of slots names (Models.record). One on a joint has a second record behind it (Models.attach) |
+// | `vertex_skinned` | the same records, for a mesh whose vertices follow the joints of a skeleton |
 // | `vertex_flow` | records of any layout in a buffer that a kernel writes (Streams.stream) |
 // | `vertex_cloth` | none: a kernel writes the positions and normals of one mesh (Streams.mesh) |
 
@@ -32,11 +33,15 @@ const HAS_ORM = 0x40000u;
 // The same bindings as `records`, as words.
 @group(2) @binding(0) var<storage, read> words : array<u32>;
 @group(3) @binding(0) var<storage, read> normal_words : array<u32>;
+// The three rows of a matrix for each joint of each actor, which the kernel of `anim` writes.
+// Positions before and after are parts of the extent of the model.
+@group(3) @binding(0) var<storage, read> poses : array<mat3x4<f32>>;
 
 // The first material of a model that has none.
 const NO_MATERIAL = 0xffffu;
 
-// Bits of the high half of `extra`.
+// Bits of the high half of `extra` in a `Flow`. In a record the high half is 0, CAPSULE, or the
+// number of a matrix of `poses`.
 const CAPSULE = 1u;
 const FLAT = 2u;
 
@@ -75,16 +80,32 @@ fn unfold(e : vec2<f32>) -> vec3<f32> {
   return normalize(vec3<f32>(e - select(vec2<f32>(-t), vec2<f32>(t), e >= vec2<f32>(0.0)), z));
 }
 
-fn place(mesh : Vertex, at : vec3<f32>, turn : vec4<f32>, scale : vec3<f32>, colour : u32, extra : u32) -> Out {
-  let normal = unfold(mesh.normal);
-  var local = mesh.at.xyz * scale;
+struct Point {
+  at : vec3<f32>,
+  normal : vec3<f32>,
+};
+
+fn point_of(mesh : Vertex) -> Point {
+  return Point(mesh.at.xyz, unfold(mesh.normal));
+}
+
+// The normal turns by the cofactors of the matrix, which works for a scale along each axis too.
+fn moved(p : Point, m : mat3x4<f32>) -> Point {
+  let a = m[0].xyz;
+  let b = m[1].xyz;
+  let c = m[2].xyz;
+  return Point(vec4<f32>(p.at, 1.0) * m, p.normal * mat3x3<f32>(cross(b, c), cross(c, a), cross(a, b)));
+}
+
+fn place(mesh : Vertex, point : Point, at : vec3<f32>, turn : vec4<f32>, scale : vec3<f32>, colour : u32, extra : u32, capsule : bool) -> Out {
+  var local = point.at * scale;
   // The normal by the cofactors of the scale: along normal / scale, with no division by 0.
-  var n = normal * scale.yzx * scale.zxy;
-  if (((extra >> 16u) & CAPSULE) != 0u) {
+  var n = point.normal * scale.yzx * scale.zxy;
+  if (capsule) {
     // The mesh has radius 1 and half balls around y = -1 and y = 1, so its extent is 2.
-    let p = mesh.at.xyz * 2.0;
+    let p = point.at * 2.0;
     local = vec3<f32>(p.x * scale.x, sign(p.y) * (scale.y + (abs(p.y) - 1.0) * scale.x), p.z * scale.x);
-    n = normal;
+    n = point.normal;
   }
   let own = unpack4x8unorm(colour);
   let first = extra & 0xffffu;
@@ -103,7 +124,26 @@ fn place(mesh : Vertex, at : vec3<f32>, turn : vec4<f32>, scale : vec3<f32>, col
 fn vertex(mesh : Vertex, @location(4) slot : u32) -> Out {
   let a = records[slot - 1u];
   let c = records[slot + 1u];
-  return place(mesh, bitcast<vec3<f32>>(a.xyz), bitcast<vec4<f32>>(records[slot]), bitcast<vec3<f32>>(c.xyz), a.w, c.w);
+  let joint = c.w >> 16u;
+  var point = point_of(mesh);
+  if (joint > CAPSULE) {
+    let own = mat3x4<f32>(bitcast<vec4<f32>>(records[slot + 2u]), bitcast<vec4<f32>>(records[slot + 3u]), bitcast<vec4<f32>>(records[slot + 4u]));
+    point = moved(moved(point, own), poses[joint]);
+  }
+  return place(mesh, point, bitcast<vec3<f32>>(a.xyz), bitcast<vec4<f32>>(records[slot]), bitcast<vec3<f32>>(c.xyz), a.w, c.w, joint == CAPSULE);
+}
+
+@vertex
+fn vertex_skinned(mesh : Vertex, @location(4) slot : u32, @location(5) joints : vec4<u32>, @location(6) weights : vec4<f32>) -> Out {
+  let a = records[slot - 1u];
+  let c = records[slot + 1u];
+  let first = c.w >> 16u;
+  var point = point_of(mesh);
+  if (first != 0u) {
+    let i = joints + first;
+    point = moved(point, poses[i.x] * weights.x + poses[i.y] * weights.y + poses[i.z] * weights.z + poses[i.w] * weights.w);
+  }
+  return place(mesh, point, bitcast<vec3<f32>>(a.xyz), bitcast<vec4<f32>>(records[slot]), bitcast<vec3<f32>>(c.xyz), a.w, c.w, false);
 }
 
 fn float_at(i : u32) -> f32 {
@@ -124,7 +164,7 @@ fn vertex_flow(mesh : Vertex, flow : Flow, @builtin(instance_index) i : u32) -> 
     let q = record + field.z;
     turn = vec4<f32>(float_at(q), float_at(q + 1u), float_at(q + 2u), float_at(q + 3u));
   }
-  var out = place(mesh, at, turn, flow.scale, flow.colour, flow.extra);
+  var out = place(mesh, point_of(mesh), at, turn, flow.scale, flow.colour, flow.extra, ((flow.extra >> 16u) & CAPSULE) != 0u);
   if (field.w != 255u && words[record + field.w] >= flow.other) {
     // All corners at one point: no triangle is drawn.
     out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);

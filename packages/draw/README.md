@@ -52,7 +52,8 @@ The shader multiplies the texels of a picture by their alpha before it mixes the
 
 ```roc
 # In a load task, after `Stage.parts`
-handles = Models.handles(parts, RoccoGpu.make!(gpu, Models.kit(config, Library.defaults))?)
+pose = gpu.pipeline!(Models.pose_kernel)?
+handles = Models.handles(parts, RoccoGpu.make!(gpu, Models.kit(config, Library.defaults))?, pose.id)
 library = Library.new(Library.defaults).builtin(Models.built_in({}))
 
 # In one turn after that, between `turn` and `finish`
@@ -100,13 +101,37 @@ An instance record has 48 bytes. `Models.record` writes it.
 | 12 | 4 x unorm8 | colour, sRGB |
 | 16 | 4 x f32 | rotation: quaternion x, y, z, w |
 | 32 | 3 x f32 | scale x `extent`. For the built-in capsule: radius, half length, radius |
-| 44 | u32 | low half: first material, 0xFFFF for none. High half: 1 for the built-in capsule, else 0 |
+| 44 | u32 | low half: first material, 0xFFFF for none. High half: 1 for the built-in capsule, the number of a matrix for an actor or an attached model, else 0 |
 
 A slot is the `U32` that a draw reads for each instance: 1 + the place of a record in its buffer / 16. In a buffer that has only records, record `i` has slot `1 + 3 * i`. Slot 0 stands for no record. A list for a draw must not have it.
 
 ### Models with a skeleton
 
-They have their own vertex buffer (`Handles.skinned`) and pipelines (`Handles.skinned_kinds`), and stand in their rest pose. The high half of the last word of their records is free for the place of their joints, where 0 is the rest pose. The pipelines do not read the 8 bytes for joints and weights.
+`Models.actors` draws a store whose entities have an `Anim` of the package `anim`. A compute kernel, `Models.pose_kernel`, computes the joints on the GPU before the passes of the stage. `batch` draws the same models in their rest pose.
+
+```roc
+(models, s2) = m.models.begin(library, s1.eye_of())
+	.batch(w.props, alpha)
+	.actors_with(w.heroes, alpha, |now, hero, actor| now.attach(actor, Hero.right_hand, hero.weapon()))
+	.draw(s1, handles)
+```
+
+- An actor needs a clip with as many joints as its model. While no such clip is loaded, it stands in its rest pose. In a fade to a clip that is not loaded, the old clip goes on.
+- `attach` draws a model at a socket of the actor. The model has no skeleton of its own. A built-in capsule on a joint has ends that are not round when it is long.
+- An actor that is not in the picture and casts no shadow costs no work on the GPU.
+- The joints of all actors in a frame fit into 8,190 blocks of 8. The actors after that stand in their rest pose, and `Models.unposed` counts them.
+- With `Library.Config.joints` 0 there is no room for joints on the GPU. Then the packs have no skeletons.
+
+The 8 last bytes of a vertex:
+
+| Byte | Format | Content |
+| --- | --- | --- |
+| 20 | 4 x uint8 | joints |
+| 24 | 4 x unorm8 | their weights, with the sum 255 |
+
+`Handles.joints` and `Handles.keys` have the rows of the pools `Joints` and `Keys`, which the README of `anim` defines. `Handles.poses` has the matrices of a frame: three rows of 4 x f32 for each joint, for positions that are parts of `extent`. The first 16 matrices are identities that `Models.fill` writes. All pipelines of `Models` read this buffer as group 3, binding 0.
+
+An attached model has a second record of 48 bytes behind its own: the three rows of the matrix from its mesh to the rest pose of the actor. It has the position, rotation and scale of the actor in its first record.
 
 ## Streams
 
@@ -148,6 +173,7 @@ The vertex stage reads the buffers as storage buffers: one for `stream` and `lis
 | Pictures | no mip levels: below half of their size they flicker |
 | Sprites in 3D | they face the camera and do not turn |
 | Rotation of a sprite | in steps of 1 / 65,536 of a turn |
+| Actors in a frame | 65,520 joints, in whole blocks of 8 for each actor |
 | `Models` | 32,767 materials in a model, and `Library.Config.materials` below 65,535 |
 | Fields of `Streams.Layout` | multiples of 4, less than 1,020 bytes |
 | Blended models | one draw each, no order between their own triangles |

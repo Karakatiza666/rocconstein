@@ -1,8 +1,13 @@
 import Meshes
+import anim.Anim
+import anim.Pose
+import anim.PoseGpu
+import assets.Handle
 import assets.Library
 import assets.Look
 import assets.Pack
 import gpu.Gfx
+import gpu.Rg
 import math.Math
 import math.Vec3
 import rb.Store
@@ -35,19 +40,46 @@ Models :: {
 	# For the sort. `counts` has a 0 for each bucket between frames.
 	counts : List(U32),
 	order : List(U32),
+	poses : Models.Poses,
 }.{
+
+	# The skeletons that move in this frame, and the number of an actor for each block of
+	# matrices. `unposed` counts the actors that found no room. `post` is the dispatch.
+	Poses : { actors : List(Pose.Actor), owners : List(U32), unposed : U32, post : List(U8) }
+
+	## An actor of this frame, to attach models to it.
+	Actor : {
+		at : Store.Pose3,
+		scale : Vec3.Vec3,
+		extent : F32,
+		seen : Bool,
+		casts : Bool,
+		distance2 : F32,
+
+		## The matrix of its first joint, 0 in the rest pose.
+		matrix0 : U32,
+		joints : U32,
+	}
 
 	## The pipelines of a material kind: for the main picture and for the shadows.
 	Pair : { main : U64, cast : U64 }
 
 	## The GPU objects, by their handles. `Library` allocates the ranges of the buffers
-	## `vertices` (`Pack.Pool` `Vertices`), `skinned`, `indices` and `materials`, and its loader
-	## writes into them.
+	## `vertices` (`Pack.Pool` `Vertices`), `skinned`, `indices`, `materials`, `joints` and
+	## `keys`, and its loader writes into them.
 	Handles : {
 		vertices : U64,
 		skinned : U64,
 		indices : U64,
 		materials : U64,
+		joints : U64,
+		keys : U64,
+
+		## The matrices of the joints of a frame, the pipeline of `pose_kernel`, which writes
+		## them, and group 3 of all pipelines, which reads them.
+		poses : U64,
+		pose : U64,
+		posed : U64,
 		sampler : U64,
 
 		## An array texture with one white texel, for the maps that a sheet does not have.
@@ -59,7 +91,7 @@ Models :: {
 		## The pipelines by `Library.Model.kind`: opaque, cutout, blend.
 		kinds : List(Models.Pair),
 
-		## The same for models with a skeleton, which are drawn in their rest pose.
+		## The same for models with a skeleton.
 		skinned_kinds : List(Models.Pair),
 
 		## Group 1 of models without textures, and group 1 of each sheet slot of the library.
@@ -85,6 +117,7 @@ Models :: {
 		glass: List.with_capacity(64),
 		counts: [],
 		order: List.with_capacity(instances),
+		poses: { actors: List.with_capacity(64), owners: List.with_capacity(512), unposed: 0, post: List.with_capacity(128) },
 	}
 
 	## The rows of the built-in models for `Library.builtin`. Their meshes come from `fill`.
@@ -138,7 +171,12 @@ Models :: {
 		stage
 			.write({ buffer: set.vertices, offset: 0 }, |b| b.list(made.vertices))
 			.write({ buffer: set.indices, offset: 0 }, |b| b.list(made.indices))
+			.write({ buffer: set.poses, offset: 0 }, |b| put_identities(b, still_matrices))
 	}
+
+	## The kernel that computes the joints of the actors. The app makes its compute pipeline.
+	pose_kernel : Rg.GpuKernel
+	pose_kernel = PoseGpu.pose.gpu
 
 	## The GPU objects, with the buffer sizes of the library. Give what the adapter makes of them
 	## to `handles`.
@@ -147,7 +185,7 @@ Models :: {
 		buffer = |elements, stride, usage| { size: elements.max(1).to_u64() * stride, usage: [usage, CopyDst], data: [] }
 		base = {
 			..Gfx.no_kit,
-			buffers: [buffer(sizes.vertices, 20, Vertex), buffer(sizes.skinned, 28, Vertex), buffer(sizes.indices, 4, Index), buffer(sizes.materials, 48, Storage)],
+			buffers: [buffer(sizes.vertices, 20, Vertex), buffer(sizes.skinned, 28, Vertex), buffer(sizes.indices, 4, Index), buffer(sizes.materials, 48, Storage), buffer(sizes.joints, 64, Storage), buffer(sizes.keys, 16, Storage), buffer(if (sizes.joints == 0) still_matrices else still_matrices + most_items, 48, Storage)],
 			textures: [{ size: Fixed({ width: 1, height: 1 }), layers: 1, mips: 1, samples: 1, format: Rgba8, usage: [Sampled, CopyDst], data: [255, 255, 255, 255] }],
 			samplers: [{ filter: Linear, wrap: Repeat, compare: NoCompare, anisotropy: 4 }],
 		}
@@ -157,13 +195,14 @@ Models :: {
 			{
 				..base,
 				shapes: shapes_of(stage, 20).concat(shapes_of(stage, 28)),
-				groups: [{ shape: 0, group: 1, entries: [Buf(3), Samp(0), Tex(0), Tex(0), Tex(0)] }],
+				groups: [{ shape: 0, group: 1, entries: [Buf(3), Samp(0), Tex(0), Tex(0), Tex(0)] }, { shape: 0, group: 3, entries: [Buf(6)] }],
 			}
 		}
 	}
 
-	handles : Stage.Parts, Gfx.Made -> Models.Handles
-	handles = |parts, made| {
+	## `pose` is the handle of the compute pipeline of `pose_kernel`.
+	handles : Stage.Parts, Gfx.Made, U64 -> Models.Handles
+	handles = |parts, made, pose| {
 		at = |list, i| list.get(i) ?? 0
 		pairs = |first|
 			if made.pipelines.is_empty() {
@@ -177,6 +216,11 @@ Models :: {
 			skinned: at(made.buffers, 1),
 			indices: at(made.buffers, 2),
 			materials: at(made.buffers, 3),
+			joints: at(made.buffers, 4),
+			keys: at(made.buffers, 5),
+			poses: at(made.buffers, 6),
+			pose,
+			posed: at(made.groups, 1),
 			sampler: at(made.samplers, 0),
 			blank: at(made.textures, 0),
 			records: parts.records,
@@ -220,7 +264,7 @@ Models :: {
 	## Start the instances of a frame, for the camera of `Stage.eye_of`.
 	begin : Models, Library, Stage.View -> Models
 	begin = |m, library, view| {
-		{ table: _, view: _, records, main, cast, glass, counts, order } = m
+		{ table: _, view: _, records, main, cast, glass, counts, order, poses } = m
 		buckets = 4 * Library.models_of(library).len()
 		{
 			table: Rows(library),
@@ -231,6 +275,7 @@ Models :: {
 			glass: glass.clear(),
 			counts: zeros_to(counts, buckets),
 			order,
+			poses: { actors: poses.actors.clear(), owners: poses.owners.clear(), unposed: 0, post: poses.post },
 		}
 	}
 
@@ -241,9 +286,9 @@ Models :: {
 		match m.table {
 			NoLibrary => m
 			Rows(library) => {
-				{ table, view, records, main, cast, glass, counts, order } = m
+				{ table, view, records, main, cast, glass, counts, order, poses } = m
 				got = store.fold_drawn3(alpha, { records, main, cast, glass }, |acc, _, item, at| put(acc, library, view, item.look(), at))
-				{ table, view, records: got.records, main: got.main, cast: got.cast, glass: got.glass, counts, order }
+				{ table, view, records: got.records, main: got.main, cast: got.cast, glass: got.glass, counts, order, poses }
 			}
 		}
 
@@ -253,35 +298,118 @@ Models :: {
 		match m.table {
 			NoLibrary => m
 			Rows(library) => {
-				{ table, view, records, main, cast, glass, counts, order } = m
+				{ table, view, records, main, cast, glass, counts, order, poses } = m
 				got = put({ records, main, cast, glass }, library, view, look, at)
-				{ table, view, records: got.records, main: got.main, cast: got.cast, glass: got.glass, counts, order }
+				{ table, view, records: got.records, main: got.main, cast: got.cast, glass: got.glass, counts, order, poses }
 			}
 		}
+
+	## Add the animated entities of a store. The kernel computes their joints on the GPU. Each
+	## model needs a clip with as many joints as its skeleton, and stands in its rest pose while
+	## the pack of the clip is not loaded. An entity whose model has no skeleton is drawn as in
+	## `batch`.
+	actors : Models, Store(e), F32 -> Models where [e.pose3 : e -> Store.Pose3, e.look : e -> Look, e.anim : e -> Anim]
+	actors = |m, store, alpha| store.fold_drawn3(alpha, m, |now, _, item, at| now.actor(item.look(), item.anim().shown(alpha), at).0)
+
+	## `actors`, with a function that attaches models to each entity. Its last argument is the
+	## entity for `attach`. A function that captures values allocates.
+	actors_with : Models, Store(e), F32, (Models, e, Models.Actor -> Models) -> Models where [e.pose3 : e -> Store.Pose3, e.look : e -> Look, e.anim : e -> Anim]
+	actors_with = |m, store, alpha, dress|
+		store.fold_drawn3(
+			alpha,
+			m,
+			|now, _, item, at| {
+				(next, made) = now.actor(item.look(), item.anim().shown(alpha), at)
+				dress(next, item, made)
+			},
+		)
+
+	## Add one animated instance that is in no store.
+	actor : Models, Look, Anim.Shown, Store.Pose3 -> (Models, Models.Actor)
+	actor = |m, look, shown, at|
+		match m.table {
+			NoLibrary => (m, no_actor(at))
+			Rows(library) => {
+				{ table, view, records, main, cast, glass, counts, order, poses } = m
+				number = library.row_of(look.model)
+				match Library.models_of(library).get(number.to_u64()) {
+					Ok(row) if row.live => {
+						sight = sight_of(row, number, view, look, at)
+						if sight.main == no_bucket and sight.cast == no_bucket {
+							({ table, view, records, main, cast, glass, counts, order, poses }, no_actor(at))
+						} else {
+							(posed, matrix0) = pose_in(poses, library, row, shown)
+							scale = scale_of(row, number, look)
+							got = add({ records, main, cast, glass }, sight, look.colour, at, scale, extra_of(row, number) + matrix0.shl_wrap(16))
+							one_actor = { at, scale, extent: row.extent, seen: sight.main != no_bucket, casts: sight.cast != no_bucket, distance2: sight.distance2, matrix0, joints: row.joints }
+							({ table, view, records: got.records, main: got.main, cast: got.cast, glass: got.glass, counts, order, poses: posed }, one_actor)
+						}
+					}
+					_ => ({ table, view, records, main, cast, glass, counts, order, poses }, no_actor(at))
+				}
+			}
+		}
+
+	## Draw a model at a socket of an actor, such as a sword in a hand. It has the sizes of its
+	## look, in units of the model of the actor. The actor gives its own scale to it, and decides
+	## whether it is in the picture. A model with a skeleton of its own cannot be attached.
+	attach : Models, Models.Actor, Handle.Socket, Look -> Models
+	attach = |m, to, socket, look|
+		match m.table {
+			Rows(library) if to.seen or to.casts => {
+				{ table, view, records, main, cast, glass, counts, order, poses } = m
+				number = library.row_of(look.model)
+				got = match (Library.models_of(library).get(number.to_u64()), library.socket(socket)) {
+					(Ok(row), Ok(place)) if row.live and !row.skinned => {
+						size = look.sx.max(look.sy).max(look.sz) * to.scale.x.max(to.scale.y).max(to.scale.z) / to.extent
+						bucket = 4 * number + level_of(row, size * view.pixels, row.radius * size, to.distance2, view.deep)
+						sight = { main: if (to.seen) bucket else no_bucket, cast: if (to.casts and row.casts) bucket else no_bucket, is_glass: row.kind == blend_kind, distance2: to.distance2 }
+						# The first block of matrices has identities, for an actor in its rest pose.
+						matrix = if (to.matrix0 == 0 or place.joint >= to.joints) 2 else to.matrix0 + place.joint
+						put_place(add({ records, main, cast, glass }, sight, look.colour, to.at, to.scale, row.material0.bitwise_and(0xFFFF) + matrix.shl_wrap(16)), place, attached_scale(row, number, look), 1 / to.extent)
+					}
+					_ => { records, main, cast, glass }
+				}
+				{ table, view, records: got.records, main: got.main, cast: got.cast, glass: got.glass, counts, order, poses }
+			}
+			_ => m
+		}
+
+	## The actors of the frame that stand in their rest pose because the buffer of the joints
+	## is full. It holds 65,520 joints, and the joints of an actor fill whole blocks of 8.
+	unposed : Models -> U32
+	unposed = |m| m.poses.unposed
 
 	## Write the instances to the frame buffer and draw them. Further instances need a `begin`.
 	draw : Models, Stage, Models.Handles -> (Models, Stage)
 	draw = |m, stage, set| {
-		{ table, view, records, main, cast, glass, counts, order } = m
+		{ table, view, records, main, cast, glass, counts, order, poses } = m
 		match table {
 			Rows(library) if !set.kinds.is_empty() and !main.is_empty() => {
-				(s1, room) = stage.room(16, |b| b.list(records))
-				if room.bytes == 0 {
-					({ table: NoLibrary, view, records, main, cast, glass, counts, order }, s1)
+				# One room, so the matrices and the records that name them come together.
+				(s1, room) = if poses.actors.is_empty() {
+					stage.room(16, |b| b.list(records))
 				} else {
+					stage.room(256, |b| put_frame(b, records, poses.actors, poses.owners))
+				}
+				if room.bytes == 0 {
+					({ table: NoLibrary, view, records, main, cast, glass, counts, order, poses }, s1)
+				} else {
+					(s2, posed) = post_poses(s1, room, records.len(), poses, set)
 					first = (room.offset // 16).to_u32_wrap() + 1
 					rows = Library.models_of(library)
-					a = draw_sorted(counts, order, main, rows, first, s1, Bool.False, set)
+					a = draw_sorted(counts, order, main, rows, first, s2, Bool.False, set)
 					b = draw_sorted(a.counts, a.order, cast, rows, first, a.stage, Bool.True, set)
-					s2 = draw_glass(b.stage, glass, rows, first, set)
-					({ table: NoLibrary, view, records, main, cast, glass, counts: b.counts, order: b.order }, s2)
+					s3 = draw_glass(b.stage, glass, rows, first, set)
+					({ table: NoLibrary, view, records, main, cast, glass, counts: b.counts, order: b.order, poses: posed }, s3)
 				}
 			}
-			_ => ({ table: NoLibrary, view, records, main, cast, glass, counts, order }, stage)
+			_ => ({ table: NoLibrary, view, records, main, cast, glass, counts, order, poses }, stage)
 		}
 	}
 
-	## The instances of the frame that are in the picture or cast a shadow.
+	## The instances of the frame that are in the picture or cast a shadow. An attached one
+	## counts twice.
 	count : Models -> U64
 	count = |m| m.main.len()
 
@@ -292,7 +420,7 @@ Models :: {
 	record = |list, library, look, at| {
 		number = library.row_of(look.model)
 		match Library.models_of(library).get(number.to_u64()) {
-			Ok(row) => put_record(list, look, at, scale_of(row, number, look), extra_of(row, number))
+			Ok(row) => put_record(list, look.colour, at, scale_of(row, number, look), extra_of(row, number))
 			Err(_) => list
 		}
 	}
@@ -305,14 +433,14 @@ Models :: {
 	## the package only.
 	mesh_buffer : U32 -> Gfx.VertexBuffer
 	mesh_buffer = |stride| {
-		stride,
-		step: PerVertex,
-		attributes: [
+		plain = [
 			{ location: 0, format: I16x4Norm, offset: 0 },
 			{ location: 1, format: I16x2Norm, offset: 8 },
 			{ location: 2, format: U16x2Norm, offset: 12 },
 			{ location: 3, format: U8x4Norm, offset: 16 },
-		],
+		]
+		bones = [{ location: 5, format: U8x4, offset: 20 }, { location: 6, format: U8x4Norm, offset: 24 }]
+		{ stride, step: PerVertex, attributes: if (stride == 28) plain.concat(bones) else plain }
 	}
 
 	## A pipeline of model.wgsl. For the package only.
@@ -325,7 +453,7 @@ Models :: {
 			vertex: s.vertex,
 			fragment: s.fragment,
 			buffers: s.buffers,
-			groups: [fit.group0, sheet_slots, fit.records],
+			groups: [fit.group0, sheet_slots, fit.records, pose_slots],
 			topology: Triangles,
 			cull: s.cull,
 			depth: fit.depth,
@@ -361,12 +489,33 @@ sheet_slots = [
 	{ binding: 4, stages: FragmentStage, kind: Texture2dArray },
 ]
 
+pose_slots : List(Gfx.Slot)
+pose_slots = [{ binding: 0, stages: VertexStage, kind: Storage({ stride: 48 }) }]
+
+# The matrices at the start of their buffer that the kernel does not write. They are identities.
+# An offset of 16 * 48 bytes is a multiple of 256, as a binding needs. The high half of the last
+# word of a record has a number from 2 to 65,535 for a matrix.
+still_matrices : U32
+still_matrices = 16
+
+most_items : U32
+most_items = 65520
+
+put_identities : Stage.Bytes, U32 -> Stage.Bytes
+put_identities = |b, n|
+	if n == 0 {
+		b
+	} else {
+		row = |c, x, y, z| c.f32(x).f32(y).f32(z).f32(0)
+		put_identities(b |> row(1, 0, 0) |> row(0, 1, 0) |> row(0, 0, 1), n - 1)
+	}
+
 # The pipelines for vertices of `stride` bytes: opaque, cutout, blend, and the shadows of solid
 # and of cutout materials. `Models.handles` names them by their places.
 shapes_of : Stage.Config, U32 -> List(Gfx.Shape)
 shapes_of = |config, stride| {
 	buffers = [Models.mesh_buffer(stride), { stride: 4, step: PerInstance, attributes: [{ location: 4, format: U32, offset: 0 }] }]
-	shape = |phase, blend, fragment, cull| Models.shape(config, phase, blend, { vertex: "vertex", fragment, cull, buffers })
+	shape = |phase, blend, fragment, cull| Models.shape(config, phase, blend, { vertex: if (stride == 28) "vertex_skinned" else "vertex", fragment, cull, buffers })
 	[
 		shape(Opaque, Replace, "fragment", Back),
 		shape(Opaque, Replace, "fragment_cutout", None),
@@ -388,39 +537,201 @@ zeros_to = |counts, buckets| if (counts.len() < buckets) List.repeat(0, buckets)
 
 Acc : { records : List(U8), main : List(U32), cast : List(U32), glass : List(Models.Glass) }
 
+# Where an instance is drawn: its buckets, or `no_bucket`.
+Sight : { main : U32, cast : U32, is_glass : Bool, distance2 : F32 }
+
+sight_of : Library.Model, U32, Stage.View, Look, Store.Pose3 -> Sight
+sight_of = |row, number, view, look, at| {
+	size = look.sx.max(look.sy).max(look.sz)
+	radius = row.radius * size
+	here = { x: at.x, y: at.y, z: at.z }
+	away = Vec3.sub(here, view.eye)
+	distance2 = Vec3.dot(away, away)
+	seen = Stage.sees(view, here, radius)
+	reach = view.shadow_far + radius
+	casts = row.casts and view.shadow_far > 0 and distance2 < reach * reach
+	bucket = if (seen or casts) 4 * number + level_of(row, size * view.pixels, radius, distance2, view.deep) else no_bucket
+	{ main: if (seen) bucket else no_bucket, cast: if (casts) bucket else no_bucket, is_glass: row.kind == blend_kind, distance2 }
+}
+
 # Add an instance, if the picture or a shadow needs it.
 put : Acc, Library, Stage.View, Look, Store.Pose3 -> Acc
 put = |acc, library, view, look, at| {
 	number = library.row_of(look.model)
 	match Library.models_of(library).get(number.to_u64()) {
 		Ok(row) if row.live => {
-			size = look.sx.max(look.sy).max(look.sz)
-			radius = row.radius * size
-			here = { x: at.x, y: at.y, z: at.z }
-			away = Vec3.sub(here, view.eye)
-			distance2 = Vec3.dot(away, away)
-			seen = Stage.sees(view, here, radius)
-			reach = view.shadow_far + radius
-			casts = row.casts and view.shadow_far > 0 and distance2 < reach * reach
-			if seen or casts {
-				bucket = 4 * number + level_of(row, size * view.pixels, radius, distance2, view.deep)
-				is_glass = row.kind == blend_kind
-				{ records, main, cast, glass } = acc
-				# A use of `main` after its append would copy the list.
-				slot = 3 * main.len().to_u32_wrap()
-				{
-					records: put_record(records, look, at, scale_of(row, number, look), extra_of(row, number)),
-					main: main.append(if (seen and !is_glass) bucket else no_bucket),
-					cast: cast.append(if (casts) bucket else no_bucket),
-					glass: if (seen and is_glass) glass.append({ slot, bucket, distance: Math.sqrt(distance2) }) else glass,
-				}
-			} else {
+			sight = sight_of(row, number, view, look, at)
+			if sight.main == no_bucket and sight.cast == no_bucket {
 				acc
+			} else {
+				add(acc, sight, look.colour, at, scale_of(row, number, look), extra_of(row, number))
 			}
 		}
 		_ => acc
 	}
 }
+
+add : Acc, Sight, U32, Store.Pose3, Vec3.Vec3, U32 -> Acc
+add = |acc, sight, colour, at, scale, extra| {
+	{ records, main, cast, glass } = acc
+	# A use of `main` after its append would copy the list.
+	slot = 3 * main.len().to_u32_wrap()
+	is_pane = sight.is_glass and sight.main != no_bucket
+	{
+		records: put_record(records, colour, at, scale, extra),
+		main: main.append(if (sight.is_glass) no_bucket else sight.main),
+		cast: cast.append(sight.cast),
+		glass: if (is_pane) glass.append({ slot, bucket: sight.main, distance: Math.sqrt(sight.distance2) }) else glass,
+	}
+}
+
+# The second record of an attached instance: the three rows of the matrix from its mesh to the
+# rest pose of the actor, where positions are parts of the extent of the actor. No list names it.
+put_place : Acc, Pack.Socket, Vec3.Vec3, F32 -> Acc
+put_place = |acc, p, scale, shrink| {
+	{ records, main, cast, glass } = acc
+	row = |list, x, y, z, at| list |> floats(x * scale.x * shrink, y * scale.y * shrink) |> floats(z * scale.z * shrink, at * shrink)
+	{
+		records: records
+			|> row(1 - 2 * (p.qy * p.qy + p.qz * p.qz), 2 * (p.qx * p.qy - p.qw * p.qz), 2 * (p.qx * p.qz + p.qw * p.qy), p.x)
+			|> row(2 * (p.qx * p.qy + p.qw * p.qz), 1 - 2 * (p.qx * p.qx + p.qz * p.qz), 2 * (p.qy * p.qz - p.qw * p.qx), p.y)
+			|> row(2 * (p.qx * p.qz - p.qw * p.qy), 2 * (p.qy * p.qz + p.qw * p.qx), 1 - 2 * (p.qx * p.qx + p.qy * p.qy), p.z),
+		main: main.append(no_bucket),
+		cast: cast.append(no_bucket),
+		glass,
+	}
+}
+
+# A capsule on a joint is its mesh with a scale for each axis, so its ends are not round when
+# its length changes. The mesh has the radius 1, the half length 2 with its ends, and extent 2.
+attached_scale : Library.Model, U32, Look -> Vec3.Vec3
+attached_scale = |row, number, look|
+	if (number == capsule_row) { x: 2 * look.sx, y: look.sy + look.sx, z: 2 * look.sx } else scale_of(row, number, look)
+
+no_actor : Store.Pose3 -> Models.Actor
+no_actor = |at| { at, scale: { x: 1, y: 1, z: 1 }, extent: 1, seen: Bool.False, casts: Bool.False, distance2: 0, matrix0: 0, joints: 0 }
+
+# Take matrices for the joints of an actor. Gives the number of the first one, or 0 when the
+# actor stands in its rest pose.
+pose_in : Models.Poses, Library, Library.Model, Anim.Shown -> (Models.Poses, U32)
+pose_in = |{ actors, owners, unposed, post }, library, row, shown| {
+	own = sample_of(library, row.joints, shown.base)
+	from = sample_of(library, row.joints, shown.from)
+	# While the pack of the new clip loads, the old one goes on.
+	base = if (own.weight > 0) own else from
+	if !row.skinned or base.weight <= 0 {
+		({ actors, owners, unposed, post }, 0)
+	} else {
+		first = Pose.block * owners.len().to_u32_wrap()
+		blocks = (row.joints + Pose.block - 1) // Pose.block
+		if first + blocks * Pose.block > most_items {
+			({ actors, owners, unposed: unposed + 1, post }, 0)
+		} else {
+			over = sample_of(library, row.joints, shown.over)
+			number = actors.len().to_u32_wrap()
+			one = {
+				base_a: base.a,
+				base_b: base.b,
+				base_t: base.t,
+				base_extent: base.extent,
+				from_a: from.a,
+				from_b: from.b,
+				from_t: from.t,
+				from_extent: from.extent,
+				from_weight: from.weight,
+				over_a: over.a,
+				over_b: over.b,
+				over_t: over.t,
+				over_extent: over.extent,
+				over_weight: over.weight,
+				mask: shown.mask,
+				first,
+				first_joint: row.joint0,
+				joints: row.joints,
+				shrink: if (row.extent > 0) 1 / row.extent else 0,
+			}
+			({ actors: actors.append(one), owners: repeat_onto(owners, number, blocks), unposed, post }, still_matrices + first)
+		}
+	}
+}
+
+repeat_onto : List(U32), U32, U32 -> List(U32)
+repeat_onto = |list, x, n| if (n == 0) list else repeat_onto(list.append(x), x, n - 1)
+
+# The two poses around the time of a sample. The weight is 0 when the clip is not loaded or
+# belongs to another skeleton.
+sample_of : Library, U32, Anim.Sample -> { a : U32, b : U32, t : F32, extent : F32, weight : F32 }
+sample_of = |library, joints, s|
+	if s.weight <= 0 {
+		no_sample
+	} else {
+		match library.clip({ id: s.clip, seconds: 0, loops: Bool.False }) {
+			Ok(clip) if clip.joints == joints => {
+				last = clip.samples.max(1) - 1
+				place = (s.time * clip.keys_per_second).max(0).min(last.to_f32())
+				pose = place.to_u32_wrap()
+				{ a: clip.first_key + pose * joints, b: clip.first_key + (pose + 1).min(last) * joints, t: place - pose.to_f32(), extent: clip.extent, weight: s.weight }
+			}
+			_ => no_sample
+		}
+	}
+
+no_sample : { a : U32, b : U32, t : F32, extent : F32, weight : F32 }
+no_sample = { a: 0, b: 0, t: 0, extent: 0, weight: 0 }
+
+# The records, then the actors and the owners of the blocks, each at a multiple of 256.
+put_frame : Stage.Bytes, List(U8), List(Pose.Actor), List(U32) -> Stage.Bytes
+put_frame = |b, records, actors, owners| {
+	b1 = zeros(b.list(records), to_256(records.len()) - records.len())
+	size = PoseGpu.actor_bytes * actors.len()
+	put_slots(zeros(put_actors(b1, actors, 0), to_256(size) - size), owners, 0, owners.len())
+}
+
+put_actors : Stage.Bytes, List(Pose.Actor), U64 -> Stage.Bytes
+put_actors = |b, actors, i|
+	match actors.get(i) {
+		Ok(actor) => put_actors(PoseGpu.actor_pen(b, actor), actors, i + 1)
+		Err(_) => b
+	}
+
+zeros : Stage.Bytes, U64 -> Stage.Bytes
+zeros = |b, n| if (n == 0) b else zeros(b.u32(0), n - 4)
+
+to_256 : U64 -> U64
+to_256 = |n| (n + 255) // 256 * 256
+
+# Dispatch the kernel over the actors of `room`, before all passes.
+post_poses : Stage, Stage.Room, U64, Models.Poses, Models.Handles -> (Stage, Models.Poses)
+post_poses = |stage, room, records_len, { actors, owners, unposed, post }, set| {
+	if owners.is_empty() {
+		(stage, { actors, owners, unposed, post })
+	} else {
+		items = Pose.block.to_u64() * owners.len()
+		actors_at = room.offset + to_256(records_len)
+		actors_len = PoseGpu.actor_bytes * actors.len()
+		# `DispatchGroups` of `core.Encoder` with 5 entries, behind the contract word that
+		# `Stage.records` leaves out.
+		list = post.clear()
+			|> words(1, 0x001F_0205)
+			|> words(set.pose.to_u32_wrap(), ((items + 63) // 64).to_u32_wrap())
+			|> words(1, 1)
+			|> word(5)
+			|> binding(room.buffer, actors_at, actors_len)
+			|> binding(set.joints, 0, 0)
+			|> binding(set.keys, 0, 0)
+			|> binding(room.buffer, actors_at + to_256(actors_len), 4 * owners.len())
+			|> binding(set.poses, 48 * still_matrices.to_u64(), 48 * items)
+		(stage.records(list), { actors, owners, unposed, post: list })
+	}
+}
+
+# A buffer, an offset and a size, of a group entry. The size 0 is the rest of the buffer.
+binding : List(U8), U64, U64, U64 -> List(U8)
+binding = |list, buffer, offset, size|
+	list |> word(buffer.to_u32_wrap()) |> words(offset.to_u32_wrap(), 0) |> words(size.to_u32_wrap(), 0)
+
+word : List(U8), U32 -> List(U8)
+word = |list, x| x.to_u64().append_le_bytes_to(list, 4) ?? crash "draw: 4 bytes of a word"
 
 # The coarsest level whose error is smaller than a pixel at the nearest point of the sphere.
 # `scale` is the pixels of a unit of the model, at distance 1 in a perspective view.
@@ -444,16 +755,16 @@ scale_of = |row, number, look|
 		{ x: look.sx * row.extent, y: look.sy * row.extent, z: look.sz * row.extent }
 	}
 
-# The first material in the low half. The high half is 1 for a capsule. For a skinned model it is
-# free for the joints: 0 is the rest pose.
+# The first material in the low half. The high half is 1 for a capsule. An actor adds the number
+# of its first matrix.
 extra_of : Library.Model, U32 -> U32
 extra_of = |row, number| row.material0.bitwise_and(0xFFFF) + (if (number == capsule_row) 0x1_0000 else 0)
 
-put_record : List(U8), Look, Store.Pose3, Vec3.Vec3, U32 -> List(U8)
-put_record = |list, look, at, scale, extra|
+put_record : List(U8), U32, Store.Pose3, Vec3.Vec3, U32 -> List(U8)
+put_record = |list, colour, at, scale, extra|
 	list
 		|> floats(at.x, at.y)
-		|> words(at.z.to_bits(), look.colour)
+		|> words(at.z.to_bits(), colour)
 		|> floats(at.qx, at.qy)
 		|> floats(at.qz, at.qw)
 		|> floats(scale.x, scale.y)
@@ -482,7 +793,7 @@ draw_sorted = |counts, order, buckets, rows, first, stage, is_caster, set| {
 		s2 = if room.bytes == 0 {
 			s1
 		} else {
-			start = |d| d.vertices(1, { buffer: room.buffer, offset: room.offset }).indices({ buffer: set.indices, offset: 0 }, Index32).group(2, set.records)
+			start = |d| d.vertices(1, { buffer: room.buffer, offset: room.offset }).indices({ buffer: set.indices, offset: 0 }, Index32).group(2, set.records).group(3, set.posed)
 			s1.draw(if (is_caster) Casters else Opaque, |d| draw_buckets(start(d), sorted.counts, rows, set, is_caster, 0, 0, nothing_bound))
 		}
 		{ counts: clear(sorted.counts, 0, total), order: sorted.order, stage: s2 }
@@ -618,6 +929,7 @@ draw_panes = |stage, glass, rows, room, set, i|
 							.vertices(1, { buffer: room.buffer, offset: room.offset })
 							.indices({ buffer: set.indices, offset: 0 }, Index32)
 							.group(2, set.records)
+							.group(3, set.posed)
 							|> bind(nothing_bound, needs(set, row, Bool.False))
 							|> draw_level(row, g.bucket % 4, i.to_u32_wrap(), 1),
 				)
@@ -629,7 +941,8 @@ draw_panes = |stage, glass, rows, room, set, i|
 # ---- Tests
 
 # Pack 1 has four models: 0 opaque with three levels, 1 cutout with textures, 2 blend, 3 with a
-# skeleton. Their materials start at 2, 3, 4 and 5. Pack 2 is not loaded.
+# skeleton of 9 joints. Their materials start at 2, 3, 4 and 5. Clip 0 has 5 poses in a second,
+# clip 1 has 2, and clip 2 is for another skeleton. Pack 2 is not loaded.
 test_library : {} -> Library
 test_library = |{}| {
 	part = |len| { file: 0, at: 0, len, size: len, codec: Raw }
@@ -639,20 +952,21 @@ test_library = |{}| {
 		{ ..model, lods: [{ first_index: 0, index_count: 30, error: 0 }, { first_index: 30, index_count: 21, error: 0.1 }, { first_index: 51, index_count: 12, error: 0.4 }] },
 		{ ..model, kind: 1, sheet: 0, first_material: 3 },
 		{ ..model, kind: 2, first_material: 4, casts: Bool.False },
-		{ ..model, skinned: Bool.True, first_material: 5 },
+		{ ..model, skinned: Bool.True, first_material: 5, first_joint: 3, joints: 9, sockets: [{ joint: 8, x: 1, y: 2, z: 3, qx: 0, qy: 0, qz: 0.6, qw: 0.8 }] },
 	]
+	clip = { seconds: 1, loops: Bool.True, joints: 9, keys_per_second: 4, first_key: 10, samples: 5, extent: 6, markers: [] }
 	pack = {
 		name: "test",
 		ids: 0,
 		needs: [],
 		files: [{ variant: Any, path: "test", size: 4096 }],
-		blocks: [{ pool: Vertices, count: 100, section: part(2000) }, { pool: Skinned, count: 10, section: part(280) }, { pool: Indices, count: 63, section: part(252) }, { pool: Materials, count: 6, section: part(288) }],
+		blocks: [{ pool: Vertices, count: 100, section: part(2000) }, { pool: Skinned, count: 10, section: part(280) }, { pool: Indices, count: 63, section: part(252) }, { pool: Materials, count: 6, section: part(288) }, { pool: Joints, count: 12, section: part(768) }, { pool: Keys, count: 100, section: part(1600) }],
 		sheets: [sheet],
 		models,
 		images: [],
 		sounds: [],
 		fonts: [],
-		clips: [],
+		clips: [clip, { ..clip, first_key: 55, samples: 2, keys_per_second: 1 }, { ..clip, joints: 8 }],
 		data: [],
 	}
 	bytes = Pack.write_index({ packs: [pack, { ..pack, name: "test2" }] }) ?? []
@@ -667,6 +981,11 @@ test_handles = {
 	skinned: 21,
 	indices: 22,
 	materials: 23,
+	joints: 27,
+	keys: 28,
+	poses: 29,
+	pose: 70,
+	posed: 52,
 	sampler: 24,
 	blank: 25,
 	records: 26,
@@ -879,7 +1198,7 @@ expect {
 expect {
 	kit = Models.kit(test_config, Library.defaults)
 	from = |base, n| List.repeat(0.U64, n).map_with_index(|_, i| base + i)
-	set = Models.handles({ ..Stage.no_parts, records: 9 }, { pipelines: from(100, kit.shapes.len()), buffers: from(200, 4), textures: [300], samplers: [400], groups: [500] })
+	set = Models.handles({ ..Stage.no_parts, records: 9 }, { pipelines: from(100, kit.shapes.len()), buffers: from(200, 7), textures: [300], samplers: [400], groups: [500, 501] }, 600)
 	shape_at = |pipeline| kit.shapes.get(pipeline - 100) ?? {
 		crash "a pipeline"
 	}
@@ -890,16 +1209,17 @@ expect {
 		and set.skinned_kinds.map(entry) == expected
 		and strides(set.kinds) == List.repeat([20, 4], 3)
 		and strides(set.skinned_kinds) == List.repeat([28, 4], 3)
-		and kit.buffers.map(|b| b.size) == [262144 * 20, 65536 * 28, 1048576 * 4, 4096 * 48]
+		and kit.buffers.map(|b| b.size) == [262144 * 20, 65536 * 28, 1048576 * 4, 4096 * 48, 4096 * 64, 262144 * 16, 65536 * 48]
 		and (set.vertices, set.skinned, set.indices, set.materials) == (200, 201, 202, 203)
-		and (set.blank, set.sampler, set.plain, set.records) == (300, 400, 500, 9)
+		and (set.joints, set.keys, set.poses) == (204, 205, 206)
+		and (set.blank, set.sampler, set.plain, set.records, set.posed, set.pose) == (300, 400, 500, 9, 501, 600)
 }
 
 # `Flat` has no pipelines, and then nothing is drawn.
 expect {
 	flat = { ..test_config, picture: Flat }
 	kit = Models.kit(flat, Library.defaults)
-	set = Models.handles(Stage.no_parts, { pipelines: [], buffers: [1, 2, 3, 4], textures: [5], samplers: [6], groups: [] })
+	set = Models.handles(Stage.no_parts, { pipelines: [], buffers: [1, 2, 3, 4], textures: [5], samplers: [6], groups: [] }, 0)
 	s1 = test_stage(flat)
 	(_, s2) = Models.new(1).begin(test_library({}), s1.eye_of()).one(Look.box(1, 1, 1, 0), still(0, 0, 0)).draw(s1, set)
 	kit.shapes.is_empty() and kit.groups.is_empty() and s2.finish().stats().items == 0
@@ -934,3 +1254,210 @@ expect {
 		and (word_at(list, 12), word_at(list, 24)) == (20, built.vertices * 20)
 		and (word_at(list, second + 8), word_at(list, second + 20)) == (22, built.indices * 4)
 }
+
+# ---- Tests of the actors
+
+clip_of : U32 -> Handle.Clip
+clip_of = |i| { id: 65536 + i, seconds: 1, loops: Bool.True }
+
+hand : Handle.Socket
+hand = { model: 65539, index: 0 }
+
+# A frame that `f` fills.
+acted : (Models -> Models) -> { models : Models, list : List(U8) }
+acted = |f| {
+	s1 = test_stage(test_config)
+	(models, s2) = f(Models.new(1).begin(test_library({}), s1.eye_of())).draw(s1, test_handles)
+	{ models, list: s2.finish().commands() }
+}
+
+# An actor of model `i` at x = 0.
+act : Models, U32, Anim -> (Models, Models.Actor)
+act = |m, i, anim| m.actor(pack_model(i), anim.shown(1), still(0, 0, 0))
+
+dispatches : List(U8) -> List(List(U32))
+dispatches = |list| {
+	var $at = 4.U64
+	var $out = []
+	while $at < list.len() {
+		head = word_at(list, $at)
+		size = if (head < 65536) word_at(list, $at + 4) else head.shr_zf_wrap(16)
+		start = $at
+		if head.bitwise_and(0xFFFF) == 0x0205 {
+			$out = $out.append(List.repeat(0.U32, size.to_u64() - 1).map_with_index(|_, i| word_at(list, start + 4 + 4 * i)))
+		}
+		$at = $at + 4 * size.max(1).to_u64()
+	}
+	$out
+}
+
+# The last word of record `i`: the number of a matrix, and the material.
+extra_at : List(U8), U64 -> (U32, U32)
+extra_at = |list, i| {
+	word_there = word_at(list, 28 + 512 + 48 * i + 44)
+	(word_there.shr_zf_wrap(16), word_there.bitwise_and(0xFFFF))
+}
+
+# Two actors of 9 joints take two blocks of 8 matrices each, after the 16 that stay. The kernel
+# reads the actors behind the records, and the owners of the blocks behind the actors.
+expect {
+	{ models, list } = acted(
+		|m| {
+			(m1, _) = act(m, 3, Anim.start(clip_of(0)))
+			act(m1, 3, Anim.start(clip_of(1)).advance(0.25)).0
+		},
+	)
+	actor_at = |i| PoseGpu.actor_at(list, 28 + 512 + 256 + PoseGpu.actor_bytes * i)
+	(one, two) = (actor_at(0), actor_at(1))
+	owners = [0.U64, 1, 2, 3].map(|i| word_at(list, 28 + 512 + 512 + 4 * i))
+	dispatches(list) == [[70, 1, 1, 1, 5, 0, 768, 0, 152, 0, 27, 0, 0, 0, 0, 28, 0, 0, 0, 0, 0, 1024, 0, 16, 0, 29, 768, 0, 1536, 0]]
+		and (extra_at(list, 0), extra_at(list, 1)) == ((16, 5), (32, 5)) and owners == [0, 0, 1, 1]
+		and (one.first, one.first_joint, one.joints, one.shrink, one.base_a, one.base_b) == (0, 3, 9, 0.5, 10, 19)
+		and (two.first, two.base_a, two.base_b, two.base_t, two.base_extent) == (16, 55, 64, 0.25, 6)
+		and (one.from_weight, one.over_weight, models.unposed()) == (0, 0, 0)
+		and only(pass_of(list, 1), 0x0104).keep_if(|r| r.first() == Ok(3)) == [[3, 52, 0]]
+		and only(pass_of(list, 1), 0x0103) == [[40]]
+}
+
+# The two poses around a time. The last pose of a clip has no next one.
+expect {
+	at = |time| {
+		s = sample_of(test_library({}), 9, { clip: 65536, time, weight: 1 })
+		(s.a, s.b, s.t)
+	}
+	at(0) == (10, 19, 0) and at(0.375) == (19, 28, 0.5) and at(1) == (46, 46, 0) and at(7) == (46, 46, 0) and at(-1) == (10, 19, 0)
+}
+
+# A fade and an overlay come from their own clips.
+expect {
+	anim = Anim.start(clip_of(0)).play(clip_of(1), 1).overlay(clip_of(0), { mask: { groups: 4 }, fade: 0.5 }).advance(0.25)
+	{ list, .. } = acted(|m| act(m, 3, anim).0)
+	one = PoseGpu.actor_at(list, 28 + 512 + 256)
+	(one.base_a, one.from_a, one.from_weight, one.over_a, one.over_weight, one.mask, one.over_extent) == (55, 19, 0.75, 19, 0.5, 4, 6)
+}
+
+# The rest pose: a clip that is not loaded, one for another skeleton, and a model without a
+# skeleton. The old clip goes on while the new one is not loaded.
+expect {
+	far = { id: 2 * 65536, seconds: 1, loops: Bool.True }
+	matrix_of = |i, anim| {
+		{ list, .. } = acted(|m| act(m, i, anim).0)
+		(extra_at(list, 0).0, dispatches(list).len())
+	}
+	matrix_of(3, Anim.start(far)) == (0, 0) and matrix_of(3, Anim.start(clip_of(2))) == (0, 0) and matrix_of(0, Anim.start(clip_of(0))) == (0, 0)
+		and matrix_of(3, Anim.start(clip_of(0)).play(far, 1)) == (16, 1)
+}
+
+# An actor that is not in the picture and casts no shadow has no matrices.
+expect {
+	{ models, list } = acted(|m| m.actor(pack_model(3), Anim.start(clip_of(0)).shown(1), still(0, 0, -80)).0)
+	models.count() == 0 and dispatches(list).is_empty()
+}
+
+# The buffer has room for 65520 joints, so 4095 actors of two blocks. The next ones stand in
+# their rest pose and are counted, and a new frame starts at 0.
+expect {
+	library = test_library({})
+	row = Library.models_of(library).get(8) ?? {
+		crash "the row"
+	}
+	shown = Anim.start(clip_of(0)).shown(1)
+	fill_up = |poses, n| if (n == 0) (poses, 0) else {
+		(next, first) = pose_in(poses, library, row, shown)
+		if (n == 1) (next, first) else fill_up(next, n - 1)
+	}
+	(full, last) = fill_up(Models.new(1).poses, 4095)
+	(over, none) = pose_in(full, library, row, shown)
+	(over2, _) = pose_in(over, library, row, shown)
+	m = { ..Models.new(1), poses: over2 }
+	(last, full.unposed, none, over2.actors.len()) == (16 + 4094 * 16, 0, 0, 4095) and m.unposed() == 2
+		and m.begin(library, test_stage(test_config).eye_of()).unposed() == 0
+}
+
+# An attached model has the place of the actor, the matrix of its joint, its own colour and
+# material, and a second record. Its item draws one instance.
+expect {
+	{ models, list } = acted(
+		|m| {
+			(m1, to) = m.actor(pack_model(3).scale(3), Anim.start(clip_of(0)).shown(1), still(1, 0, 0))
+			m1.attach(to, hand, pack_model(0).tint(0x1234_5678).scale(0.5))
+		},
+	)
+	rows = [0.U64, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(|i| F32.from_bits(word_at(list, 28 + 512 + 96 + 4 * i)))
+	# The turn of 2 * atan(3 / 4) about z has the cosine 0.28 and the sine 0.96. The mesh has
+	# the extent 2 and the scale 0.5, and the positions are parts of the extent 2.
+	expected = [0.14, -0.48, 0, 0.5, 0.48, 0.14, 0, 1, 0, 0, 0.5, 1.5]
+	same = rows.map2(expected, |a, b| (a - b).abs() < 0.0001).fold(True, |ok, one| ok and one)
+	same and extra_at(list, 1) == (24, 2) and word_at(list, 28 + 512 + 48 + 12) == 0x1234_5678
+		and word_at(list, 28 + 512 + 48) == (1.F32).to_bits() and word_at(list, 28 + 512 + 48 + 32) == (6.F32).to_bits()
+		and models.count() == 3 and draws_of(list, 1).map(|d| d.get(1)) == [Ok(1), Ok(1)] and draws_of(list, 0).len() == 2
+}
+
+# Behind an attached model the records go on at their own places.
+expect {
+	{ list, .. } = acted(
+		|m| {
+			(m1, to) = act(m, 3, Anim.start(clip_of(0)))
+			m1.attach(to, hand, pack_model(0)).one(Look.box(1, 1, 1, 0), still(1, 0, 0))
+		},
+	)
+	(order_of(list, 1, 3), order_of(list, 0, 3)) == ([3, 1, 0], [3, 1, 0])
+}
+
+# In the rest pose the identities take the place of the joints. Nothing hangs on an actor
+# that is not drawn, on an unknown socket, and nothing with a skeleton hangs on a joint.
+expect {
+	count_of = |to_z, socket, look| {
+		{ models, list } = acted(
+			|m| {
+				(m1, to) = m.actor(pack_model(3), Anim.start(clip_of(2)).shown(1), still(0, 0, to_z))
+				m1.attach(to, socket, look)
+			},
+		)
+		(models.count(), extra_at(list, 1).0)
+	}
+	count_of(0, hand, pack_model(0)) == (3, 2) and count_of(-80, hand, pack_model(0)).0 == 0 and count_of(0, { ..hand, index: 1 }, pack_model(0)).0 == 1 and count_of(0, hand, pack_model(3)).0 == 1
+}
+
+# A capsule on a joint keeps its radius and its half length.
+expect {
+	{ list, .. } = acted(
+		|m| {
+			(m1, to) = act(m, 3, Anim.start(clip_of(0)))
+			m1.attach(to, hand, Look.capsule(0.5, 3, 0))
+		},
+	)
+	at = |i| F32.from_bits(word_at(list, 28 + 512 + 96 + 4 * i))
+	extra_at(list, 1).0 == 24 and (at(0) - 0.28 / 2).abs() < 0.0001 and (at(1) + 0.96 * 3.5 / 2).abs() < 0.0001 and at(10) == 0.5
+}
+
+# A store of actors, each with a model in its hand.
+TestActor := { x : F32, anim : Anim }.{
+	pose3 : TestActor -> Store.Pose3
+	pose3 = |p| still(p.x, 0, 0)
+
+	look : TestActor -> Look
+	look = |_| pack_model(3)
+
+	anim : TestActor -> Anim
+	anim = |p| p.anim
+}
+
+expect {
+	store = Store.with_capacity3(2).spawn3(TestActor.({ x: 1, anim: Anim.start(clip_of(0)).advance(0.5) })).0.spawn3(TestActor.({ x: 2, anim: Anim.start(clip_of(0)) })).0
+	plain = acted(|m| m.actors(store, 0.5))
+	dressed = acted(|m| m.actors_with(store, 0.5, |now, _, to| now.attach(to, hand, pack_model(0))))
+	first = |list, count| PoseGpu.actor_at(list, 28 + 512 + count * 256).base_a
+	plain.models.count() == 2 and first(plain.list, 1) == 19 and dressed.models.count() == 6 and extra_at(dressed.list, 1).0 == 24 and extra_at(dressed.list, 4).0 == 40
+}
+
+# The first 16 matrices are identities.
+expect {
+	list = Models.fill(Stage.new(test_config).turn(), test_handles).finish().commands()
+	tail = list.len() - 16 * 48
+	m = PoseGpu.matrix_at(list, tail + 15 * 48)
+	(m.m00, m.m01, m.m03, m.m11, m.m22, m.m23) == (1, 0, 0, 1, 1, 0) and word_at(list, tail - 16) == 29 and word_at(list, tail - 4) == 768
+}
+
+# A library without joints has a small buffer for the matrices.
+expect Models.kit(test_config, { ..Library.defaults, joints: 0 }).buffers.get(6).map_ok(|b| b.size) == Ok(768)

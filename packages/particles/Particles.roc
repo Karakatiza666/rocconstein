@@ -31,9 +31,13 @@ import "draw.wgsl" as draw_source : Str
 ## stage2 = Particles.draw(stage1, art, fx2, Blend(0)).records(pen2.bytes())
 ## ```
 Particles(b, p) :: {
+	# The fields that a turn does not write, in a box, so that a turn does not copy their
+	# bytes into the new model.
+	fixed : Box({
+		compiled : Rg.Compiled(p),
+		cfg : Particles.Config,
+	}),
 	store : Rg.Store(b),
-	compiled : Rg.Compiled(p),
-	cfg : Particles.Config,
 	cursor : U64,
 	mirrors : List(Steps.Mirror),
 }.{
@@ -198,7 +202,7 @@ Particles(b, p) :: {
 
 	## A population on a store and graph made elsewhere.
 	from : Particles.Config, Rg.Store(b), Rg.Compiled(p) -> Particles(b, p)
-	from = |cfg, store, compiled| { store, compiled, cfg, cursor: 0, mirrors: List.with_capacity(Particles.mirror_limit(cfg).to_u64()) }
+	from = |cfg, store, compiled| { store, fixed: Box.box({ compiled, cfg }), cursor: 0, mirrors: List.with_capacity(Particles.mirror_limit(cfg).to_u64()) }
 
 	## Load task: the buffers (owner `App`) and pipelines of a population. `maker` has
 	## `core.GpuDevice.buffer!`, `compiler` is `core.Gpu`, `id` gives the handle of a buffer.
@@ -232,7 +236,8 @@ Particles(b, p) :: {
 	## Write the particles of a burst into the ring, at most `capacity` of them.
 	emit : Particles(b, p), e, Particles.Burst -> (Particles(b, p), e) where [e.write_header : e, b, U64, U32 -> e, e.u32 : e, U32 -> e]
 	emit = |fx, pen, burst| {
-		{ store, compiled, cfg, cursor: at, mirrors } = fx
+		{ store, fixed, cursor: at, mirrors } = fx
+		{ cfg, .. } = Box.unbox(fixed)
 		cap = cfg.capacity.to_u64()
 		count = burst.count.to_u64().min(cap)
 		head = count.min(cap - at)
@@ -241,23 +246,24 @@ Particles(b, p) :: {
 		rest = count - head
 		written = if (rest == 0) first else write_burst(store.put_range(first, 0, 0, rest.to_u32_wrap()), burst, aim, at + head, rest)
 		next = if (cap == 0) 0 else (at + count) % cap
-		({ store, compiled, cfg, cursor: next, mirrors }, written)
+		({ store, fixed, cursor: next, mirrors }, written)
 	}
 
 	## Forget the mirrors. They stay for every step until this.
 	clear_mirrors : Particles(b, p) -> Particles(b, p)
 	clear_mirrors = |fx| {
-		{ store, compiled, cfg, cursor: at, mirrors } = fx
-		{ store, compiled, cfg, cursor: at, mirrors: mirrors.clear() }
+		{ store, fixed, cursor: at, mirrors } = fx
+		{ store, fixed, cursor: at, mirrors: mirrors.clear() }
 	}
 
 	## A ball that particles bounce off, in units of the particles. Past `mirror_limit` it is
 	## left out.
 	mirror_at : Particles(b, p), Steps.Mirror -> Particles(b, p)
 	mirror_at = |fx, m| {
-		{ store, compiled, cfg, cursor: at, mirrors } = fx
+		{ store, fixed, cursor: at, mirrors } = fx
+		{ cfg, .. } = Box.unbox(fixed)
 		kept = if (mirrors.len() < Particles.mirror_limit(cfg).to_u64()) mirrors.append(m) else mirrors
-		{ store, compiled, cfg, cursor: at, mirrors: kept }
+		{ store, fixed, cursor: at, mirrors: kept }
 	}
 
 	## The mirror of a body of a physics world, as a ball of `radius` in world units, at its pose
@@ -271,7 +277,7 @@ Particles(b, p) :: {
 				Err(_) => return fx
 			}
 		v = world.velocity(body) ?? Phys.still
-		{ scale, offset } = fx.cfg.sim
+		{ scale, offset } = Box.unbox(fx.fixed).cfg.sim
 		fx.mirror_at({
 			x: offset.x + scale.x * at.x,
 			y: offset.y + scale.y * at.y,
@@ -286,7 +292,8 @@ Particles(b, p) :: {
 	## One step of `dt` seconds: the params and mirrors, then the passes.
 	step : Particles(b, p), e, F32 -> (Particles(b, p), e) where [e.write_header : e, b, U64, U32 -> e, e.u32 : e, U32 -> e, e.Rg.GpuPen(b, p)]
 	step = |fx, pen, dt| {
-		{ store, compiled, cfg, cursor: at, mirrors } = fx
+		{ store, fixed, cursor: at, mirrors } = fx
+		{ compiled, cfg, .. } = Box.unbox(fixed)
 		g = Particles.grid(cfg)
 		count = mirrors.len().to_u32_wrap()
 		box = match cfg.walls {
@@ -322,7 +329,7 @@ Particles(b, p) :: {
 		p2 = if (styles == 0) p1 else write_classes(store.params(p1, 2, (StepsGpu.class_bytes * styles).to_u32_wrap()), cfg.styles, 0, styles)
 		p3 = if (count == 0) p2 else write_mirrors(store.put_range(p2, 1, 0, count), mirrors, 0)
 		(stepped, p4) = store.step(compiled, p3)
-		({ store: stepped, compiled, cfg, cursor: at, mirrors }, p4)
+		({ store: stepped, fixed, cursor: at, mirrors }, p4)
 	}
 
 	## For a CPU population: a `WriteBuffer` of its particles into `buffer` (`capacity` records
@@ -330,7 +337,7 @@ Particles(b, p) :: {
 	upload : Particles(Cpu.Buf, U32), Cpu, e, b -> e where [e.write_header : e, b, U64, U32 -> e, e.u32 : e, U32 -> e]
 	upload = |fx, cpu, pen, buffer|
 		match fx.store.current(0) {
-			Ok(c) => write_bytes(pen.write_header(buffer, 0, 32 * fx.cfg.capacity), cpu.bytes_of(c.buf), 0)
+			Ok(c) => write_bytes(pen.write_header(buffer, 0, 32 * Box.unbox(fx.fixed).cfg.capacity), cpu.bytes_of(c.buf), 0)
 			Err(_) => pen
 		}
 
@@ -379,7 +386,7 @@ Particles(b, p) :: {
 				Err(_) => 0
 			}
 			own = if (now == fx.ids().a) h.a else h.b
-			count = fx.cfg.capacity
+			count = Box.unbox(fx.fixed).cfg.capacity
 			stage.draw(phase, |d| d.pipeline(pipeline).group(1, h.pages).group(2, h.records).group(3, own).draw({ vertices: 4, instances: count, first_vertex: 0, first_instance: 0 }))
 		}
 	}

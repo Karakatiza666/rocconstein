@@ -22,11 +22,15 @@ import SmokeKernels
 ##
 ## `on_cpu` runs the same graph on the CPU executor of `gpu`, which is the oracle of the tests.
 Smoke(b, p) :: {
+	# The fields that a turn does not write, in a box, so that a turn does not copy their
+	# bytes into the new model.
+	fixed : Box({
+		compiled : Rg.Compiled(p),
+		cfg : Smoke.Config,
+		buffers : { a : { buf : b, id : U64 }, b : { buf : b, id : U64 } },
+		params : b,
+	}),
 	store : Rg.Store(b),
-	compiled : Rg.Compiled(p),
-	cfg : Smoke.Config,
-	buffers : { a : { buf : b, id : U64 }, b : { buf : b, id : U64 } },
-	params : b,
 	splats : U32,
 	sent : { dt : F32, splats : U32 },
 }.{
@@ -97,7 +101,7 @@ Smoke(b, p) :: {
 	## A fluid on a store and graph made elsewhere. `buffers`: the two dye buffers. `params`:
 	## the params buffer of the store.
 	from : Smoke.Config, Rg.Store(b), Rg.Compiled(p), { a : { buf : b, id : U64 }, b : { buf : b, id : U64 } }, b -> Smoke(b, p)
-	from = |cfg, store, compiled, pair, params| { store, compiled, cfg, buffers: pair, params, splats: 0, sent: { dt: 0, splats: unsent } }
+	from = |cfg, store, compiled, pair, params| { store, fixed: Box.box({ compiled, cfg, buffers: pair, params }), splats: 0, sent: { dt: 0, splats: unsent } }
 
 	## Load task: the buffers (owner `App`) and pipelines of a fluid. `maker` has
 	## `core.GpuDevice.buffer!`, `compiler` is `core.Gpu`, `id` gives a buffer's handle.
@@ -146,25 +150,26 @@ Smoke(b, p) :: {
 
 	## The two dye buffers, for the bind groups of a draw.
 	buffers : Smoke(b, p) -> { a : { buf : b, id : U64 }, b : { buf : b, id : U64 } }
-	buffers = |fx| fx.buffers
+	buffers = |fx| Box.unbox(fx.fixed).buffers
 
 	## The buffer that holds the dye after the last step (`A` or `B` of `buffers`).
 	side : Smoke(b, p) -> [A, B]
 	side = |fx|
 		match fx.store.current(0) {
-			Ok(c) => if (c.id == fx.buffers.a.id) A else B
+			Ok(c) => if (c.id == Box.unbox(fx.fixed).buffers.a.id) A else B
 			Err(_) => A
 		}
 
 	## The columns and rows of the grid.
 	grid : Smoke(b, p) -> { cols : U32, rows : U32 }
-	grid = |fx| { cols: fx.cfg.width, rows: fx.cfg.height }
+	grid = |fx| { cols: Box.unbox(fx.fixed).cfg.width, rows: Box.unbox(fx.fixed).cfg.height }
 
 	## Add an input to the next step: it writes it into `pen`. Past `max_splats` of one step it
 	## is left out. It makes no allocation.
 	splat : Smoke(b, p), e, Smoke.Splat -> (Smoke(b, p), e) where [e.write_header : e, b, U64, U32 -> e, e.u32 : e, U32 -> e]
 	splat = |fx, pen, s| {
-		{ store, compiled, cfg, buffers: bufs, params, splats, sent } = fx
+		{ store, fixed, splats, sent } = fx
+		{ params, .. } = Box.unbox(fixed)
 		if splats < Smoke.max_splats {
 			written = pen.write_header(params, 256 + 32 * splats.to_u64(), 32)
 				.u32(s.x.to_bits())
@@ -175,9 +180,9 @@ Smoke(b, p) :: {
 				.u32(s.r.to_bits())
 				.u32(s.g.to_bits())
 				.u32(s.b.to_bits())
-			({ store, compiled, cfg, buffers: bufs, params, splats: splats + 1, sent }, written)
+			({ store, fixed, splats: splats + 1, sent }, written)
 		} else {
-			({ store, compiled, cfg, buffers: bufs, params, splats, sent }, pen)
+			({ store, fixed, splats, sent }, pen)
 		}
 	}
 
@@ -196,7 +201,8 @@ Smoke(b, p) :: {
 			e.read_buffer : e, b, U64, U32, { tag : U32, stamp : U64 } -> e,
 		]
 	step = |fx, pen, dt| {
-		{ store, compiled, cfg, buffers: bufs, params, splats, sent } = fx
+		{ store, fixed, splats, sent } = fx
+		{ compiled, cfg, .. } = Box.unbox(fixed)
 		keep = |loss| {
 			part = 1 - loss * dt
 			if (part > 0) part else 0
@@ -216,7 +222,7 @@ Smoke(b, p) :: {
 					.u32(0)
 			}
 		(next, p1) = store.step(compiled, p0)
-		({ store: next, compiled, cfg, buffers: bufs, params, splats: 0, sent: { dt, splats } }, p1)
+		({ store: next, fixed, splats: 0, sent: { dt, splats } }, p1)
 	}
 
 	## For a CPU fluid: a `WriteBuffer` of its dye into `buffer` (`width * height` colours of 16
@@ -224,7 +230,7 @@ Smoke(b, p) :: {
 	upload : Smoke(Cpu.Buf, U32), Cpu, e, b -> e where [e.write_header : e, b, U64, U32 -> e, e.u32 : e, U32 -> e]
 	upload = |fx, cpu, pen, buffer|
 		match fx.store.current(0) {
-			Ok(c) => write_bytes(pen.write_header(buffer, 0, 16 * fx.cfg.width * fx.cfg.height), cpu.bytes_of(c.buf), 0)
+			Ok(c) => write_bytes(pen.write_header(buffer, 0, 16 * Box.unbox(fx.fixed).cfg.width * Box.unbox(fx.fixed).cfg.height), cpu.bytes_of(c.buf), 0)
 			Err(_) => pen
 		}
 }
@@ -293,15 +299,15 @@ bytes_now = |r, stream|
 
 # The velocity of the face of cell (i, j): stream 1.
 u_of : Run, U64, U64 -> F32
-u_of = |r, i, j| Words.get_f32(bytes_now(r, 1), 8 * (j * r.fx.cfg.width.to_u64() + i))
+u_of = |r, i, j| Words.get_f32(bytes_now(r, 1), 8 * (j * Box.unbox(r.fx.fixed).cfg.width.to_u64() + i))
 
 v_of : Run, U64, U64 -> F32
-v_of = |r, i, j| Words.get_f32(bytes_now(r, 1), 8 * (j * r.fx.cfg.width.to_u64() + i) + 4)
+v_of = |r, i, j| Words.get_f32(bytes_now(r, 1), 8 * (j * Box.unbox(r.fx.fixed).cfg.width.to_u64() + i) + 4)
 
 # The red, green and blue of the dye of cell (i, j).
 dye_of : Run, U64, U64 -> (F32, F32, F32)
 dye_of = |r, i, j| {
-	at = 16 * (j * r.fx.cfg.width.to_u64() + i)
+	at = 16 * (j * Box.unbox(r.fx.fixed).cfg.width.to_u64() + i)
 	b = bytes_now(r, 0)
 	(Words.get_f32(b, at), Words.get_f32(b, at + 4), Words.get_f32(b, at + 8))
 }
@@ -321,8 +327,8 @@ close = |a, b| near(a, b, 0.0001)
 # Set the velocity of every cell (`Cur` of stream 1), and a red dye spot at (i, j).
 start : Run, (U32, U32 -> (F32, F32)), U32, U32 -> Run
 start = |r, field, at_i, at_j| {
-	w = r.fx.cfg.width
-	n = w * r.fx.cfg.height
+	w = Box.unbox(r.fx.fixed).cfg.width
+	n = w * Box.unbox(r.fx.fixed).cfg.height
 	var $cpu = r.fx.store.put_range(r.cpu, 1, 0, n)
 	var $c = 0.U32
 	while $c < n {
@@ -337,8 +343,8 @@ start = |r, field, at_i, at_j| {
 # The largest flow out of a cell.
 worst_divergence : Run -> F32
 worst_divergence = |r| {
-	w = r.fx.cfg.width.to_u64()
-	h = r.fx.cfg.height.to_u64()
+	w = Box.unbox(r.fx.fixed).cfg.width.to_u64()
+	h = Box.unbox(r.fx.fixed).cfg.height.to_u64()
 	var $worst = 0.F32
 	var $j = 0.U64
 	while $j < h {

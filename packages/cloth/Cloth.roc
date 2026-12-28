@@ -24,10 +24,14 @@ import Kernels
 ## their speed or a friction to the cloth; a vertex is tested, not the triangles, so a small or
 ## sharp collider can pass between vertices.
 Cloth(b, p) :: {
+	# The fields that a turn does not write, in a box, so that a turn does not copy their
+	# bytes into the new model.
+	fixed : Box({
+		compiled : Rg.Compiled(p),
+		cfg : Cloth.Config,
+		buffers : { a : { buf : b, id : U64 }, b : { buf : b, id : U64 } },
+	}),
 	store : Rg.Store(b),
-	compiled : Rg.Compiled(p),
-	cfg : Cloth.Config,
-	buffers : { a : { buf : b, id : U64 }, b : { buf : b, id : U64 } },
 	wind : Vec3.Vec3,
 	colliders : List(U32),
 	sent : Cloth.Sent,
@@ -197,9 +201,7 @@ Cloth(b, p) :: {
 	from : Cloth.Config, Rg.Store(b), Rg.Compiled(p), { a : { buf : b, id : U64 }, b : { buf : b, id : U64 } } -> Cloth(b, p)
 	from = |cfg, store, compiled, pair| {
 		store,
-		compiled,
-		cfg,
-		buffers: pair,
+		fixed: Box.box({ compiled, cfg, buffers: pair }),
 		wind: cfg.wind,
 		colliders: List.with_capacity(12 * Cloth.collider_limit(cfg).to_u64()),
 		sent: { h: 0, wind: cfg.wind, colliders: List.with_capacity(12 * Cloth.collider_limit(cfg).to_u64()) },
@@ -265,13 +267,13 @@ Cloth(b, p) :: {
 
 	## The two vertex buffers, `a` then `b`, for draws.
 	buffers : Cloth(b, p) -> { a : { buf : b, id : U64 }, b : { buf : b, id : U64 } }
-	buffers = |c| c.buffers
+	buffers = |c| Box.unbox(c.fixed).buffers
 
 	## The buffer that holds the vertices after the last step (`A` or `B` of `buffers`).
 	side : Cloth(b, p) -> [A, B]
 	side = |c|
 		match c.store.current(0) {
-			Ok(now) => if (now.id == c.buffers.a.id) A else B
+			Ok(now) => if (now.id == Box.unbox(c.fixed).buffers.a.id) A else B
 			Err(_) => A
 		}
 
@@ -286,15 +288,15 @@ Cloth(b, p) :: {
 	## Write every vertex at its first place, pins pinned, with no speed. Also a reset.
 	init : Cloth(b, p), e -> e where [e.write_header : e, b, U64, U32 -> e, e.u32 : e, U32 -> e]
 	init = |c, pen| {
-		count = Cloth.vertices(c.cfg)
-		placed = write_grid(c.store.put_range(pen, 0, 0, count), c.cfg, 0)
+		count = Cloth.vertices(Box.unbox(c.fixed).cfg)
+		placed = write_grid(c.store.put_range(pen, 0, 0, count), Box.unbox(c.fixed).cfg, 0)
 		write_zeros(c.store.put_range(placed, 1, 0, count), 4 * count.to_u64())
 	}
 
 	## Pin vertex `v` at `at`. Call it again to move a pinned vertex (a curtain rail).
 	pin : Cloth(b, p), e, U32, Vec3.Vec3 -> e where [e.write_header : e, b, U64, U32 -> e, e.u32 : e, U32 -> e]
 	pin = |c, pen, v, at|
-		if v >= Cloth.vertices(c.cfg) {
+		if v >= Cloth.vertices(Box.unbox(c.fixed).cfg) {
 			pen
 		} else {
 			c.store.put(pen, 0, v).u32(at.x.to_bits()).u32(at.y.to_bits()).u32(at.z.to_bits()).u32(0)
@@ -303,7 +305,7 @@ Cloth(b, p) :: {
 	## Let go of a pinned vertex. It starts at rest where it is.
 	release : Cloth(b, p), e, U32 -> e where [e.write_header : e, b, U64, U32 -> e, e.u32 : e, U32 -> e]
 	release = |c, pen, v|
-		if v >= Cloth.vertices(c.cfg) {
+		if v >= Cloth.vertices(Box.unbox(c.fixed).cfg) {
 			pen
 		} else {
 			match c.store.current(0) {
@@ -315,28 +317,29 @@ Cloth(b, p) :: {
 	## The wind of the next steps, in units per second.
 	set_wind : Cloth(b, p), Vec3.Vec3 -> Cloth(b, p)
 	set_wind = |c, wind| {
-		{ store, compiled, cfg, buffers: bufs, wind: _, colliders, sent } = c
-		{ store, compiled, cfg, buffers: bufs, wind, colliders, sent }
+		{ store, fixed, wind: _, colliders, sent } = c
+		{ store, fixed, wind, colliders, sent }
 	}
 
 	## Forget the colliders. They stay for every step until this.
 	clear_colliders : Cloth(b, p) -> Cloth(b, p)
 	clear_colliders = |c| {
-		{ store, compiled, cfg, buffers: bufs, wind, colliders, sent } = c
-		{ store, compiled, cfg, buffers: bufs, wind, colliders: colliders.clear(), sent }
+		{ store, fixed, wind, colliders, sent } = c
+		{ store, fixed, wind, colliders: colliders.clear(), sent }
 	}
 
 	## A collider for the next steps. Past `collider_limit` it is left out.
 	add_collider : Cloth(b, p), Cloth.Collider -> Cloth(b, p)
 	add_collider = |c, collider| {
-		{ store, compiled, cfg, buffers: bufs, wind, colliders, sent } = c
+		{ store, fixed, wind, colliders, sent } = c
+		{ cfg, .. } = Box.unbox(fixed)
 		kept =
 			if colliders.len() < 12 * Cloth.collider_limit(cfg).to_u64() {
 				append_collider(colliders, collider)
 			} else {
 				colliders
 			}
-		{ store, compiled, cfg, buffers: bufs, wind, colliders: kept, sent }
+		{ store, fixed, wind, colliders: kept, sent }
 	}
 
 	## The collider of a body of a physics world, with the shape that it was made with, at its
@@ -385,7 +388,8 @@ Cloth(b, p) :: {
 		if !(dt > 0) {
 			return (c, pen)
 		}
-		{ store, compiled, cfg, buffers: bufs, wind, colliders, sent } = c
+		{ store, fixed, wind, colliders, sent } = c
+		{ compiled, cfg, .. } = Box.unbox(fixed)
 		h = dt / cfg.substeps.to_f32()
 		inv_h = 1 / h
 		h2 = h * h
@@ -435,7 +439,7 @@ Cloth(b, p) :: {
 		p1 = if (count == 0 or !new_colliders) p0 else write_words(store.put_range(p0, 4, 0, count), colliders, 0)
 		copy = if (new_colliders) copy_words(last.clear(), colliders, 0) else last
 		(stepped, p2) = store.step(compiled, p1)
-		({ store: stepped, compiled, cfg, buffers: bufs, wind, colliders, sent: { h, wind, colliders: copy } }, p2)
+		({ store: stepped, fixed, wind, colliders, sent: { h, wind, colliders: copy } }, p2)
 	}
 }
 
@@ -758,8 +762,9 @@ collided = |cfg, colliders, at| {
 
 with_omega : Cloth(Cpu.Buf, U32), F32 -> Cloth(Cpu.Buf, U32)
 with_omega = |c, omega| {
-	{ store, compiled, cfg, buffers: bufs, wind, colliders, sent } = c
-	{ store, compiled, cfg: { ..cfg, omega }, buffers: bufs, wind, colliders, sent }
+	{ store, fixed, wind, colliders, sent } = c
+	{ compiled, cfg, buffers: bufs } = Box.unbox(fixed)
+	{ store, fixed: Box.box({ compiled, cfg: { ..cfg, omega }, buffers: bufs }), wind, colliders, sent }
 }
 
 thick : Cloth.Config

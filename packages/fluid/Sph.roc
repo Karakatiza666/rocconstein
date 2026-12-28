@@ -27,11 +27,15 @@ import SphKernels
 ## `dims: D2` is a fluid in one plane: every particle stays at half the depth.
 ## `on_cpu` runs the same graph on the CPU executor of `gpu`, which is the oracle of the tests.
 Sph(b, p) :: {
+	# The fields that a turn does not write, in a box, so that a turn does not copy their
+	# bytes into the new model.
+	fixed : Box({
+		compiled : Rg.Compiled(p),
+		cfg : Sph.Config,
+		buffers : { a : { buf : b, id : U64 }, b : { buf : b, id : U64 } },
+		mass : F32,
+	}),
 	store : Rg.Store(b),
-	compiled : Rg.Compiled(p),
-	cfg : Sph.Config,
-	buffers : { a : { buf : b, id : U64 }, b : { buf : b, id : U64 } },
-	mass : F32,
 	cursor : U64,
 	used : U64,
 	colliders : List(F32),
@@ -211,10 +215,7 @@ Sph(b, p) :: {
 	from : Sph.Config, Rg.Store(b), Rg.Compiled(p), { a : { buf : b, id : U64 }, b : { buf : b, id : U64 } } -> Sph(b, p)
 	from = |cfg, store, compiled, pair| {
 		store,
-		compiled,
-		cfg,
-		buffers: pair,
-		mass: Sph.mass_of(cfg),
+		fixed: Box.box({ compiled, cfg, buffers: pair, mass: Sph.mass_of(cfg) }),
 		cursor: 0,
 		used: 0,
 		colliders: List.with_capacity(10 * Sph.collider_limit(cfg).to_u64()),
@@ -266,13 +267,13 @@ Sph(b, p) :: {
 
 	## The two particle buffers, for the bind groups of a draw.
 	buffers : Sph(b, p) -> { a : { buf : b, id : U64 }, b : { buf : b, id : U64 } }
-	buffers = |fx| fx.buffers
+	buffers = |fx| Box.unbox(fx.fixed).buffers
 
 	## The buffer that holds the particles after the last step (`A` or `B` of `buffers`).
 	side : Sph(b, p) -> [A, B]
 	side = |fx|
 		match fx.store.current(0) {
-			Ok(c) => if (c.id == fx.buffers.a.id) A else B
+			Ok(c) => if (c.id == Box.unbox(fx.fixed).buffers.a.id) A else B
 			Err(_) => A
 		}
 
@@ -288,7 +289,8 @@ Sph(b, p) :: {
 	## Write the particles of a block into the ring, at most `capacity` of them.
 	emit : Sph(b, p), e, Sph.Block -> (Sph(b, p), e) where [e.write_header : e, b, U64, U32 -> e, e.u32 : e, U32 -> e]
 	emit = |fx, pen, block| {
-		{ store, compiled, cfg, buffers: bufs, mass, cursor: at, used, colliders, sent } = fx
+		{ store, fixed, cursor: at, used, colliders, sent } = fx
+		{ cfg, .. } = Box.unbox(fixed)
 		cap = cfg.capacity.to_u64()
 		layers = if (cfg.dims == D2) 1 else block.nz
 		count = (block.nx.to_u64() * block.ny.to_u64() * layers.to_u64()).min(cap)
@@ -297,14 +299,14 @@ Sph(b, p) :: {
 		rest = count - head
 		written = if (rest == 0) first else write_block(store.put_range(first, 0, 0, rest.to_u32_wrap()), cfg, block, at, head, rest)
 		next = if (cap == 0) 0 else (at + count) % cap
-		({ store, compiled, cfg, buffers: bufs, mass, cursor: next, used: (used + count).min(cap), colliders, sent }, written)
+		({ store, fixed, cursor: next, used: (used + count).min(cap), colliders, sent }, written)
 	}
 
 	## Forget the colliders. They stay for every step until this.
 	clear_colliders : Sph(b, p) -> Sph(b, p)
 	clear_colliders = |fx| {
-		{ store, compiled, cfg, buffers: bufs, mass, cursor: at, used, colliders, sent } = fx
-		{ store, compiled, cfg, buffers: bufs, mass, cursor: at, used, colliders: colliders.clear(), sent }
+		{ store, fixed, cursor: at, used, colliders, sent } = fx
+		{ store, fixed, cursor: at, used, colliders: colliders.clear(), sent }
 	}
 
 	## A sphere that the fluid flows round, in box coordinates, moving at (vx, vy, vz). Past
@@ -332,9 +334,9 @@ Sph(b, p) :: {
 				Ok(v) => { x: v.vx, y: v.vy, z: v.vz }
 				Err(_) => { x: 0, y: 0, z: 0 }
 			}
-		x = pose.x - fx.cfg.origin.x
-		y = pose.y - fx.cfg.origin.y
-		z = pose.z - fx.cfg.origin.z
+		x = pose.x - Box.unbox(fx.fixed).cfg.origin.x
+		y = pose.y - Box.unbox(fx.fixed).cfg.origin.y
+		z = pose.z - Box.unbox(fx.fixed).cfg.origin.z
 		match shape {
 			Sphere({ r }) => fx.sphere({ x, y, z, r, vx: moving.x, vy: moving.y, vz: moving.z })
 			Box({ hx, hy, hz }) => {
@@ -361,7 +363,8 @@ Sph(b, p) :: {
 			e.read_buffer : e, b, U64, U32, { tag : U32, stamp : U64 } -> e,
 		]
 	step = |fx, pen, dt| {
-		{ store, compiled, cfg, buffers: bufs, mass, cursor: at, used, colliders, sent } = fx
+		{ store, fixed, cursor: at, used, colliders, sent } = fx
+		{ compiled, cfg, mass, .. } = Box.unbox(fixed)
 		g = Sph.grid(cfg)
 		runs = runs_of(cfg)
 		sub_dt = dt / runs.to_f32()
@@ -406,7 +409,7 @@ Sph(b, p) :: {
 		p2 = if (count == 0 or !new_colliders) p1 else write_colliders(store.put_range(p1, 1, 0, count), colliders, 0)
 		copy = if (new_colliders) copy_numbers(last.clear(), colliders, 0) else last
 		(next, p3) = store.step(compiled, p2)
-		({ store: next, compiled, cfg, buffers: bufs, mass, cursor: at, used, colliders, sent: { written: Bool.True, dt: sub_dt, colliders: copy } }, p3)
+		({ store: next, fixed, cursor: at, used, colliders, sent: { written: Bool.True, dt: sub_dt, colliders: copy } }, p3)
 	}
 
 	## For a CPU fluid: a `WriteBuffer` of its particles into `buffer` (`capacity` records of
@@ -414,7 +417,7 @@ Sph(b, p) :: {
 	upload : Sph(Cpu.Buf, U32), Cpu, e, b -> e where [e.write_header : e, b, U64, U32 -> e, e.u32 : e, U32 -> e]
 	upload = |fx, cpu, pen, buffer|
 		match fx.store.current(0) {
-			Ok(c) => write_bytes(pen.write_header(buffer, 0, 32 * fx.cfg.capacity), cpu.bytes_of(c.buf), 0)
+			Ok(c) => write_bytes(pen.write_header(buffer, 0, 32 * Box.unbox(fx.fixed).cfg.capacity), cpu.bytes_of(c.buf), 0)
 			Err(_) => pen
 		}
 }
@@ -457,14 +460,15 @@ Fields : { x : F32, y : F32, z : F32, ex : F32, ey : F32, ez : F32, vx : F32, vy
 # Appends one by one: a list literal would allocate on every step.
 add_collider : Sph(b, p), F32, Fields -> Sph(b, p)
 add_collider = |fx, kind, f| {
-	{ store, compiled, cfg, buffers: bufs, mass, cursor: at, used, colliders, sent } = fx
+	{ store, fixed, cursor: at, used, colliders, sent } = fx
+	{ cfg, .. } = Box.unbox(fixed)
 	kept =
 		if colliders.len() < 10 * Sph.collider_limit(cfg).to_u64() {
 			colliders.append(kind).append(f.x).append(f.y).append(f.z).append(f.ex).append(f.ey).append(f.ez).append(f.vx).append(f.vy).append(f.vz)
 		} else {
 			colliders
 		}
-	{ store, compiled, cfg, buffers: bufs, mass, cursor: at, used, colliders: kept, sent }
+	{ store, fixed, cursor: at, used, colliders: kept, sent }
 }
 
 # The half sizes of the axis aligned box round a turned box.

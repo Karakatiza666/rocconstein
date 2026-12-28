@@ -350,7 +350,7 @@ Rg :: [].{
 	## A graph ready to walk on this store, with one pipeline per kernel (in kernel order).
 	compile : Rg.Store(b), Rg.Graph, Rg.Limits, List(p) -> Try(Rg.Compiled(p), Rg.Problem)
 	compile = |store, graph, limits, pipes| {
-		spec = store.spec
+		spec = Box.unbox(store.fixed).spec
 		check(spec, graph, limits)?
 		if pipes.len() != graph.kernels.len() {
 			return Err(Pipelines)
@@ -366,8 +366,8 @@ Rg :: [].{
 					for role in pass.binds {
 						match window_of(spec, role) {
 							Ok(w) => {
-								ids = store.ids
-								pair = store.streams.get(w.stream) ?? { a: w.buf, b: w.buf, stride: 0, doubled: Bool.False }
+								ids = Box.unbox(store.fixed).ids
+								pair = Box.unbox(store.fixed).streams.get(w.stream) ?? { a: w.buf, b: w.buf, stride: 0, doubled: Bool.False }
 								(a, bb) = if (w.side == fixed_side) (w.buf, w.buf) else (pair.a, pair.b)
 								bit = (1.U64).shl_wrap(w.stream.to_u8_wrap())
 								if w.side == next_side {
@@ -422,7 +422,7 @@ Rg :: [].{
 		size = answer_size(spec)
 		streams = $streams
 		events = $events
-		Ok({
+		fixed = Box.box({
 			spec,
 			bufs: made.map(|m| m.buf),
 			ids: made.map(|m| m.id),
@@ -432,6 +432,9 @@ Rg :: [].{
 			out,
 			sections: sections_of(spec).map(|s| place(s, streams, events)),
 			out_size: size,
+		})
+		Ok({
+			fixed,
 			parity: 0,
 			live: List.repeat(0, spec.capacity.to_u64()),
 			gens: List.repeat(0, spec.capacity.to_u64()),
@@ -480,7 +483,7 @@ Rg :: [].{
 			Ok(l) => l
 			Err(e) => return Err(Failed(e))
 		}
-		match check(store.spec, graph, limits) {
+		match check(Box.unbox(store.fixed).spec, graph, limits) {
 			Ok({}) => {}
 			Err(p) => return Err(Refused(p))
 		}
@@ -512,8 +515,8 @@ Rg :: [].{
 		dispatches = |c| c.plans.fold(0, |n, plan| n + plan.repeat.to_u64())
 	}
 
-	## The buffers, slots, parity and answers of one population.
-	Store(b) :: {
+	## The fields of a store that a turn does not write.
+	Fixed(b) : {
 		spec : Rg.Spec,
 		bufs : List(b),
 		ids : List(U64),
@@ -523,6 +526,12 @@ Rg :: [].{
 		out : U64,
 		sections : List({ events : Bool, side : U8, bit : U64, a : U64, b : U64, src : U64, bytes : U64, at : U64, cap : U64, stride : U64 }),
 		out_size : U64,
+	}
+
+	## The buffers, slots, parity and answers of one population.
+	Store(b) :: {
+		# In a box, so that a turn does not copy these bytes into the new model.
+		fixed : Box(Rg.Fixed(b)),
 		parity : U64,
 		live : List(U8),
 		gens : List(U32),
@@ -542,14 +551,14 @@ Rg :: [].{
 				$i = $i + 1
 			}
 			i = $i
-			{ spec, bufs, ids, streams, params_buf, events, out, sections, out_size, parity, live, gens, low: _, alive, next, late, area, dropped } = store
+			{ fixed, parity, live, gens, low: _, alive, next, late, area, dropped } = store
 			if i >= live.len() {
-				({ spec, bufs, ids, streams, params_buf, events, out, sections, out_size, parity, live, gens, low: i, alive, next, late, area, dropped }, Err(Full))
+				({ fixed, parity, live, gens, low: i, alive, next, late, area, dropped }, Err(Full))
 			} else {
 				gen = (gens.get(i) ?? 0) + 1
 				live2 = poke(live, i, 1)
 				gens2 = poke(gens, i, gen)
-				({ spec, bufs, ids, streams, params_buf, events, out, sections, out_size, parity, live: live2, gens: gens2, low: i + 1, alive: alive + 1, next, late, area, dropped }, Ok({ slot: i.to_u32_wrap(), gen }))
+				({ fixed, parity, live: live2, gens: gens2, low: i + 1, alive: alive + 1, next, late, area, dropped }, Ok({ slot: i.to_u32_wrap(), gen }))
 			}
 		}
 
@@ -558,9 +567,9 @@ Rg :: [].{
 		remove = |store, s| {
 			i = s.slot.to_u64()
 			if store.is_live(s) {
-				{ spec, bufs, ids, streams, params_buf, events, out, sections, out_size, parity, live, gens, low, alive, next, late, area, dropped } = store
+				{ fixed, parity, live, gens, low, alive, next, late, area, dropped } = store
 				live2 = poke(live, i, 0)
-				{ spec, bufs, ids, streams, params_buf, events, out, sections, out_size, parity, live: live2, gens, low: if (i < low) i else low, alive: alive - 1, next, late, area, dropped }
+				{ fixed, parity, live: live2, gens, low: if (i < low) i else low, alive: alive - 1, next, late, area, dropped }
 			} else {
 				store
 			}
@@ -586,7 +595,7 @@ Rg :: [].{
 		current : Rg.Store(b), U32 -> Try({ buf : b, id : U64 }, [NoStream])
 		current = |store, stream| {
 			index = store.cur_index(stream.to_u64())
-			match (store.bufs.get(index), store.ids.get(index)) {
+			match (Box.unbox(store.fixed).bufs.get(index), Box.unbox(store.fixed).ids.get(index)) {
 				(Ok(buf), Ok(id)) => Ok({ buf, id })
 				_ => Err(NoStream)
 			}
@@ -594,7 +603,7 @@ Rg :: [].{
 
 		## The handles of every buffer, in the order of `layout`.
 		handles : Rg.Store(b) -> List(U64)
-		handles = |store| store.ids
+		handles = |store| Box.unbox(store.fixed).ids
 
 		## A `WriteBuffer` header for the record of `slot` in stream i (in its `Cur` buffer). The
 		## caller appends `stride` bytes. A stream or slot that does not exist gives no header.
@@ -605,12 +614,12 @@ Rg :: [].{
 		put_range : Rg.Store(b), e, U32, U32, U32 -> e where [e.GpuWriter(b)]
 		put_range = |store, pen, stream, first, count| {
 			i = stream.to_u64()
-			match store.streams.get(i) {
+			match Box.unbox(store.fixed).streams.get(i) {
 				Ok(s) =>
-					if count == 0 or first.to_u64() + count.to_u64() > store.spec.capacity.to_u64() {
+					if count == 0 or first.to_u64() + count.to_u64() > Box.unbox(store.fixed).spec.capacity.to_u64() {
 						pen
 					} else {
-						match store.bufs.get(store.cur_index(i)) {
+						match Box.unbox(store.fixed).bufs.get(store.cur_index(i)) {
 							Ok(buf) => pen.write_header(buf, first.to_u64() * s.stride, (count.to_u64() * s.stride).to_u32_wrap())
 							Err(_) => pen
 						}
@@ -622,10 +631,10 @@ Rg :: [].{
 		## A `WriteBuffer` header for `count` bytes (at most 256) at the start of params window w.
 		params : Rg.Store(b), e, U32, U32 -> e where [e.GpuWriter(b)]
 		params = |store, pen, window, count|
-			if window >= store.spec.params_windows {
+			if window >= Box.unbox(store.fixed).spec.params_windows {
 				pen
 			} else {
-				match store.bufs.get(store.params_buf) {
+				match Box.unbox(store.fixed).bufs.get(Box.unbox(store.fixed).params_buf) {
 					Ok(buf) => pen.write_header(buf, 256 * window.to_u64(), count.min(256))
 					Err(_) => pen
 				}
@@ -636,10 +645,10 @@ Rg :: [].{
 		## the start of the window. Write it in each step, before `step`.
 		groups : Rg.Store(b), e, U32, { count : U32, most : U32, workgroup : U32 } -> e where [e.write_header : e, b, U64, U32 -> e, e.u32 : e, U32 -> e]
 		groups = |store, pen, window, g|
-			if window >= store.spec.params_windows {
+			if window >= Box.unbox(store.fixed).spec.params_windows {
 				pen
 			} else {
-				match store.bufs.get(store.params_buf) {
+				match Box.unbox(store.fixed).bufs.get(Box.unbox(store.fixed).params_buf) {
 					Ok(buf) => pen.write_header(buf, 256 * window.to_u64(), 12).u32(groups_for(g.count.min(g.most), g.workgroup)).u32(1).u32(1)
 					Err(_) => pen
 				}
@@ -652,15 +661,15 @@ Rg :: [].{
 		step : Rg.Store(b), Rg.Compiled(p), e -> (Rg.Store(b), e) where [e.GpuPen(b, p)]
 		step = |store, compiled, pen| {
 			var $pen = pen
-			for ev in store.events {
+			for ev in Box.unbox(store.fixed).events {
 				$pen =
-					match store.bufs.get(ev.buf) {
+					match Box.unbox(store.fixed).bufs.get(ev.buf) {
 						Ok(buf) => $pen.clear_buffer(buf, 0, 4)
 						Err(_) => $pen
 					}
 			}
 			var $parity = store.parity
-			args_buf = store.bufs.get(store.params_buf)
+			args_buf = Box.unbox(store.fixed).bufs.get(Box.unbox(store.fixed).params_buf)
 			for plan in compiled.plans {
 				var $r = 0
 				while $r < plan.repeat {
@@ -687,9 +696,10 @@ Rg :: [].{
 					$r = $r + 1
 				}
 			}
-			{ spec, bufs, ids, streams, params_buf, events, out, sections, out_size, parity: _, live, gens, low, alive, next: stamp, late, area, dropped } = store
+			{ fixed, parity: _, live, gens, low, alive, next: stamp, late, area, dropped } = store
+			{ spec, bufs, out, sections, out_size, .. } = Box.unbox(fixed)
 			if sections.is_empty() {
-				({ spec, bufs, ids, streams, params_buf, events, out, sections, out_size, parity: $parity, live, gens, low, alive, next: stamp + 1, late, area, dropped }, $pen)
+				({ fixed, parity: $parity, live, gens, low, alive, next: stamp + 1, late, area, dropped }, $pen)
 			} else {
 				match late.ask(stamp) {
 					Ok(late2) => {
@@ -707,9 +717,9 @@ Rg :: [].{
 							}
 							Err(_) => {}
 						}
-						({ spec, bufs, ids, streams, params_buf, events, out, sections, out_size, parity: $parity, live, gens, low, alive, next: stamp + 1, late: late2, area, dropped }, $pen)
+						({ fixed, parity: $parity, live, gens, low, alive, next: stamp + 1, late: late2, area, dropped }, $pen)
 					}
-					Err(_) => ({ spec, bufs, ids, streams, params_buf, events, out, sections, out_size, parity: $parity, live, gens, low, alive, next: stamp + 1, late, area, dropped: dropped + 1 }, $pen)
+					Err(_) => ({ fixed, parity: $parity, live, gens, low, alive, next: stamp + 1, late, area, dropped: dropped + 1 }, $pen)
 				}
 			}
 		}
@@ -721,29 +731,30 @@ Rg :: [].{
 		## Start a turn of the frame loop (`Late.turn`).
 		turn : Rg.Store(b), [Vsync, Arrival] -> Rg.Store(b)
 		turn = |store, kind| {
-			{ spec, bufs, ids, streams, params_buf, events, out, sections, out_size, parity, live, gens, low, alive, next, late, area, dropped } = store
-			{ spec, bufs, ids, streams, params_buf, events, out, sections, out_size, parity, live, gens, low, alive, next, late: late.turn(kind), area, dropped }
+			{ fixed, parity, live, gens, low, alive, next, late, area, dropped } = store
+			{ fixed, parity, live, gens, low, alive, next, late: late.turn(kind), area, dropped }
 		}
 
 		## Copy the answers of this store (its tag) into their areas, in place. A record of
 		## another length than the answer is a loss.
 		take : Rg.Store(b), r -> Rg.Store(b) where [r.GpuArrivals(Rg.Store(b))]
 		take = |store, arrivals|
-			if store.sections.is_empty() {
+			if Box.unbox(store.fixed).sections.is_empty() {
 				store
 			} else {
 				arrivals.fold(
 					store,
 					|st, a| {
-						{ spec, bufs, ids, streams, params_buf, events, out, sections, out_size, parity, live, gens, low, alive, next, late, area, dropped } = st
+						{ fixed, parity, live, gens, low, alive, next, late, area, dropped } = st
+						{ spec, out_size, .. } = Box.unbox(fixed)
 						if a.tag != spec.tag {
-							{ spec, bufs, ids, streams, params_buf, events, out, sections, out_size, parity, live, gens, low, alive, next, late, area, dropped }
+							{ fixed, parity, live, gens, low, alive, next, late, area, dropped }
 						} else {
 							status = if (a.status == Late.status_done and a.len.to_u64() != out_size) 0 else a.status
 							(late2, kept) = late.arrive(a.stamp, status)
 							match kept {
-								Keep(slot) => { spec, bufs, ids, streams, params_buf, events, out, sections, out_size, parity, live, gens, low, alive, next, late: late2, area: arrivals.copy_into(a.at, a.len, area, slot * out_size), dropped }
-								Drop => { spec, bufs, ids, streams, params_buf, events, out, sections, out_size, parity, live, gens, low, alive, next, late: late2, area, dropped }
+								Keep(slot) => { fixed, parity, live, gens, low, alive, next, late: late2, area: arrivals.copy_into(a.at, a.len, area, slot * out_size), dropped }
+								Drop => { fixed, parity, live, gens, low, alive, next, late: late2, area, dropped }
 							}
 						}
 					},
@@ -752,17 +763,17 @@ Rg :: [].{
 
 		## True when `gate` does not hold. Changes nothing. A store with no reads never holds.
 		can_run : Rg.Store(b) -> Bool
-		can_run = |store| store.sections.is_empty() or store.late.can_run(store.next)
+		can_run = |store| Box.unbox(store.fixed).sections.is_empty() or store.late.can_run(store.next)
 
 		## The gate of the next step (`Late.gate`). A store with no reads is always `Ready`.
 		gate : Rg.Store(b) -> (Rg.Store(b), Late.Gate)
 		gate = |store|
-			if store.sections.is_empty() {
+			if Box.unbox(store.fixed).sections.is_empty() {
 				(store, Ready({ view: 0, from: 1, to: 0 }))
 			} else {
-				{ spec, bufs, ids, streams, params_buf, events, out, sections, out_size, parity, live, gens, low, alive, next, late, area, dropped } = store
+				{ fixed, parity, live, gens, low, alive, next, late, area, dropped } = store
 				(late2, g) = late.gate(next)
-				({ spec, bufs, ids, streams, params_buf, events, out, sections, out_size, parity, live, gens, low, alive, next, late: late2, area, dropped }, g)
+				({ fixed, parity, live, gens, low, alive, next, late: late2, area, dropped }, g)
 			}
 
 		## A step held in this turn: set `Frame.Out.on_arrival`.
@@ -779,13 +790,13 @@ Rg :: [].{
 
 		## True when the answer of `step` is in its area.
 		arrived : Rg.Store(b), U64 -> Bool
-		arrived = |store, s| !store.sections.is_empty() and store.late.arrived(s)
+		arrived = |store, s| !Box.unbox(store.fixed).sections.is_empty() and store.late.arrived(s)
 
 		## The byte of read r of the answer of `step` (for `u32_at`, `f32_at`).
 		at_of : Rg.Store(b), U64, U32 -> Try(U64, [Missing])
 		at_of = |store, s, read|
-			match store.sections.get(read.to_u64()) {
-				Ok(sec) => if (store.arrived(s)) Ok(store.late.slot_of(s) * store.out_size + sec.at) else Err(Missing)
+			match Box.unbox(store.fixed).sections.get(read.to_u64()) {
+				Ok(sec) => if (store.arrived(s)) Ok(store.late.slot_of(s) * Box.unbox(store.fixed).out_size + sec.at) else Err(Missing)
 				Err(_) => Err(Missing)
 			}
 
@@ -801,7 +812,7 @@ Rg :: [].{
 		## step order, then item order. Use the `from` and `to` of the gate.
 		fold_events : Rg.Store(b), U32, U64, U64, a, (a, Rg.Event -> a) -> a
 		fold_events = |store, read, from, to, init, f|
-			match store.sections.get(read.to_u64()) {
+			match Box.unbox(store.fixed).sections.get(read.to_u64()) {
 				Ok(sec) =>
 					if !sec.events {
 						init
@@ -810,7 +821,7 @@ Rg :: [].{
 						var $s = from
 						while $s <= to {
 							if store.arrived($s) {
-								base = store.late.slot_of($s) * store.out_size + sec.at
+								base = store.late.slot_of($s) * Box.unbox(store.fixed).out_size + sec.at
 								count = Words.get(store.area, base)
 								n = if (count.to_u64() > sec.cap) sec.cap else count.to_u64()
 								if count.to_u64() > sec.cap {
@@ -832,9 +843,9 @@ Rg :: [].{
 		# The index in `bufs` of the `Cur` buffer of stream i.
 		cur_index : Rg.Store(b), U64 -> U64
 		cur_index = |store, i|
-			match store.streams.get(i) {
+			match Box.unbox(store.fixed).streams.get(i) {
 				Ok(s) => if (s.doubled and store.parity.bitwise_and((1.U64).shl_wrap(i.to_u8_wrap())) != 0) s.b else s.a
-				Err(_) => store.bufs.len()
+				Err(_) => Box.unbox(store.fixed).bufs.len()
 			}
 	}
 }

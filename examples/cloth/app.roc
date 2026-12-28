@@ -112,7 +112,10 @@ Fx : Cloth(GpuDevice.Buffer, Encoder.Pipeline)
 # compiler keeps the lists of the cloth shared, and each step allocates.
 Drape : [Loading, On(Curtain)]
 
-Curtain : { fx : Fx, handles : Models.Handles, streams : Streams.Handles, a : { positions : U64, normals : U64 }, b : { positions : U64, normals : U64 }, indices : U64, count : U32, placed : Bool }
+Curtain : { fx : Fx, set : Box(Set), placed : Bool }
+
+# What draws the curtain. It is in a box, so that a turn does not copy it into the new model.
+Set : { handles : Models.Handles, streams : Streams.Handles, a : { positions : U64, normals : U64 }, b : { positions : U64, normals : U64 }, indices : U64, count : U32 }
 
 Play : {
 	stage : Stage,
@@ -215,14 +218,15 @@ frame_step = |play, input| {
 		Loading => {
 			{ stage: begun.finish(), models, library, list: empty, drape: Loading, world: next, bodies, floor, ball: moved, tick: tick + 1 }
 		}
-		On({ fx, handles, streams, a, b, indices, count, placed }) => {
+		On({ fx, set, placed }) => {
+			{ handles, streams, a, b, indices, count } = Box.unbox(set)
 			# The first positions, once. `init` writes into the pen and keeps the cloth.
 			first = if (placed) empty else fx.init(empty)
 			(stepped, computed) = fx.mirror_all(next, bodies).set_wind(wind_at(tick)).step(first, step_dt)
 			(drawn, solids) = models.begin(library, begun.eye_of()).batch(floor, 1).batch(moved, 1).draw(begun, handles)
 			groups = if (stepped.side() == A) a else b
 			done = draw_curtain(solids, streams, handles, groups, indices, count).records(computed.bytes()).finish()
-			drape2 = On({ fx: stepped, handles, streams, a, b, indices, count, placed: True })
+			drape2 = On({ fx: stepped, set, placed: True })
 			{ stage: done, models: drawn, library, list: computed, drape: drape2, world: next, bodies, floor, ball: moved, tick: tick + 1 }
 		}
 	}
@@ -273,7 +277,7 @@ load! = |io| {
 	group_a = RoccoGpu.make!(screen, Streams.mesh_groups(config, { positions: pair.a.id, normals }))?
 	group_b = RoccoGpu.make!(screen, Streams.mesh_groups(config, { positions: pair.b.id, normals }))?
 	two = |made| { positions: made.groups.get(0) ?? 0, normals: made.groups.get(1) ?? 0 }
-	curtain = { fx, handles, streams, a: two(group_a), b: two(group_b), indices: indices.id, count: Cloth.index_count(cloth_config), placed: False }
+	curtain = { fx, set: Box.box({ handles, streams, a: two(group_a), b: two(group_b), indices: indices.id, count: Cloth.index_count(cloth_config) }), placed: False }
 	io.write!(|m| { ..m, play: { ..m.play, stage: Stage.new(config).install(parts), drape: On(curtain) } })
 	Ok({})
 }

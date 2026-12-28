@@ -172,8 +172,12 @@ Stage :: {
 		bloom : List(Stage.Step),
 	}
 
+	## The part of a stage that a turn does not write. It is in a box, so that a turn does not
+	## copy its bytes into the new model.
+	Base : { cfg : Stage.Config, parts : Stage.Parts }
+
 	## The values of one frame. For the package only.
-	Now : { cfg : Stage.Config, parts : Stage.Parts, ready : Bool, live : Bool, sun : Lit.Sun, sky : Lit.Sky, view : Stage.View, dropped : U32 }
+	Now : { base : Box(Stage.Base), ready : Bool, live : Bool, sun : Lit.Sun, sky : Lit.Sky, view : Stage.View, dropped : U32 }
 
 	## 2D.
 	flat : Stage.Config
@@ -388,8 +392,7 @@ Stage :: {
 		cfg = Stage.fit(raw, raw.caps)
 		{
 			now: {
-				cfg,
-				parts: Stage.no_parts,
+				base: Box.box({ cfg, parts: Stage.no_parts }),
 				ready: Bool.False,
 				live: Bool.False,
 				sun: no_sun,
@@ -410,13 +413,13 @@ Stage :: {
 	install : Stage, Stage.Parts -> Stage
 	install = |s, made| {
 		{ now, out, side, draws, keys, spans, lamps } = s
-		{ now: { ..now, parts: made, ready: Bool.True }, out, side, draws, keys, spans, lamps }
+		{ now: { ..now, base: Box.box({ cfg: Box.unbox(now.base).cfg, parts: made }), ready: Bool.True }, out, side, draws, keys, spans, lamps }
 	}
 
 	## The parts of the last `install`, for GPU objects that are made after the load, such as
 	## those of `particles`. `no_parts` before it.
 	installed : Stage -> Stage.Parts
-	installed = |s| s.now.parts
+	installed = |s| Box.unbox(s.now.base).parts
 
 	## Start a turn, also one that draws nothing. The lights of the last frame are gone.
 	turn : Stage -> Stage
@@ -441,10 +444,10 @@ Stage :: {
 		if now.live {
 			{ now, out, side, draws, keys, spans, lamps }
 		} else {
-			view = view_of(eye, size, now.cfg.shadows)
+			view = view_of(eye, size, Box.unbox(now.base).cfg.shadows)
 			next = { ..now, view, live: now.ready }
 			head = if now.ready {
-				write_head(out, now.parts.frame, 0)
+				write_head(out, Box.unbox(now.base).parts.frame, 0)
 					|> put_view(view, size, 0, 0)
 					|> put_view(flat_view(Vec3.zero, size, size.scale), size, -1, 1)
 			} else {
@@ -497,7 +500,7 @@ Stage :: {
 
 	## The bytes that the rooms of this frame can still take, 0 outside of a picture.
 	left : Stage -> U64
-	left = |s| if (s.now.live) room_end(s.now.cfg).minus_saturated(s.out.len() - head_bytes) else 0
+	left = |s| if (s.now.live) room_end(Box.unbox(s.now.base).cfg).minus_saturated(s.out.len() - head_bytes) else 0
 
 	## Append the bytes that `f` writes to the frame buffer, at a multiple of `align`. If they do
 	## not fit, the whole room is dropped and counted in `stats`.
@@ -510,8 +513,8 @@ Stage :: {
 			offset = start.len() - head_bytes
 			done = f(RoomBytes.on(start)).done()
 			bytes = done.len() - head_bytes - offset
-			if offset + bytes <= room_end(now.cfg) {
-				({ now, out: done, side, draws, keys, spans, lamps }, { buffer: now.parts.frame, offset, bytes })
+			if offset + bytes <= room_end(Box.unbox(now.base).cfg) {
+				({ now, out: done, side, draws, keys, spans, lamps }, { buffer: Box.unbox(now.base).parts.frame, offset, bytes })
 			} else {
 				kept = done.drop_last(done.len() - before)
 				({ now: { ..now, dropped: now.dropped + 1 }, out: kept, side, draws, keys, spans, lamps }, no_room)
@@ -791,7 +794,7 @@ put_facts = |b, v, size|
 add_lamp : Stage.Now, Lamps, Lamps.Lamp, { at : Vec3.Vec3, radius : F32 } -> (Stage.Now, Lamps)
 add_lamp = |now, lamps, lamp, ball| {
 	{ view, .. } = now
-	if !now.live or now.cfg.picture == Flat or !(lamp.range > 0) or !Stage.sees(view, ball.at, ball.radius) {
+	if !now.live or Box.unbox(now.base).cfg.picture == Flat or !(lamp.range > 0) or !Stage.sees(view, ball.at, ball.radius) {
 		(now, lamps)
 	} else if lamps.count() >= Lamps.max {
 		({ ..now, dropped: now.dropped + 1 }, lamps)
@@ -891,7 +894,8 @@ end_pass = 0x0001_0102
 # pass, bloom, the display pass.
 assemble : Stage.Now, List(U8), List(U8), List(U8), List(U64), List(U64), Lamps -> List(U8)
 assemble = |now, out, side, draws, keys, spans, lamps| {
-	{ cfg, parts, sun, view, .. } = now
+	{ sun, view, .. } = now
+	{ cfg, parts } = Box.unbox(now.base)
 	is_flat = cfg.picture == Flat
 	cascades = match cfg.shadows {
 		Cascades(c) => { ..c, count: if (sun.casts and view.deep) c.count else 0 }

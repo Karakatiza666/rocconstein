@@ -41,7 +41,7 @@ MUTANTS = [
     ("the solve runs once per substep only", "Cloth.roc", "$passes = $passes.append(solve)\n\t\t\t\t$i = $i + 1", "$passes = $passes.append(solve)\n\t\t\t\t$i = $i + 2"),
     ("no substeps", "Cloth.roc", "h = dt / cfg.substeps.to_f32()", "h = dt"),
     ("compliance is not over h squared", "Cloth.roc", "cfg.compliance.stretch / h2", "cfg.compliance.stretch"),
-    ("the wind of set_wind is lost", "Cloth.roc", "wind: _, colliders, sent } = c\n\t\t{ store, compiled, cfg, buffers: bufs, wind, colliders, sent }", "wind: old, colliders, sent } = c\n\t\t_ = wind\n\t\t{ store, compiled, cfg, buffers: bufs, wind: old, colliders, sent }"),
+    ("the wind of set_wind is lost", "Cloth.roc", "wind: _, colliders, sent } = c\n\t\t{ store, fixed, wind, colliders, sent }", "wind: old, colliders, sent } = c\n\t\t_ = wind\n\t\t{ store, fixed, wind: old, colliders, sent }"),
     ("the pins are not pinned", "Cloth.roc", "if (cfg.pins.contains(i)) 0.F32 else 1", "1.F32"),
     ("the grid ignores down x", "Cloth.roc", "col * cfg.right.y + row * cfg.down.y", "col * cfg.right.y + row * cfg.right.y"),
     ("release does not free", "Cloth.roc", ".u32(F32.to_bits(1))\n", ".u32(F32.to_bits(0))\n"),
@@ -60,5 +60,5 @@ MUTANTS = [
     ("mirror_all keeps the old colliders", "Cloth.roc", "bodies.fold(c.clear_colliders(),", "bodies.fold(c,"),
     ("mirror_all mirrors nothing", "Cloth.roc", "|acc, (body, shape)| acc.mirror(world, body, shape)", "|acc, (_, _)| acc"),
     ("the layout of a draw skips a word", "Cloth.roc", "layout = { offset: 0, stride: 16, at: 0 }", "layout = { offset: 0, stride: 16, at: 4 }"),
-    ("the draw side is the first", "Cloth.roc", "Ok(now) => if (now.id == c.buffers.a.id) A else B", "Ok(_) => A"),
+    ("the draw side is the first", "Cloth.roc", "Ok(now) => if (now.id == Box.unbox(c.fixed).buffers.a.id) A else B", "Ok(_) => A"),
 ]

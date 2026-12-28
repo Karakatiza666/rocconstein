@@ -28,7 +28,7 @@ MUTANTS = [
     ("no Overflow view", "Rg.roc", "if count.to_u64() > sec.cap {", "if Bool.False {"),
     ("overflow gives all items", "Rg.roc", "n = if (count.to_u64() > sec.cap) sec.cap else count.to_u64()", "n = count.to_u64()"),
     ("items start at byte 0", "Rg.roc", "at: base + 256 + $i * sec.stride", "at: base + $i * sec.stride"),
-    ("can_run of a store with no reads", "Rg.roc", "can_run = |store| store.sections.is_empty() or store.late.can_run(store.next)", "can_run = |store| store.late.can_run(store.next)"),
+    ("can_run of a store with no reads", "Rg.roc", "can_run = |store| Box.unbox(store.fixed).sections.is_empty() or store.late.can_run(store.next)", "can_run = |store| store.late.can_run(store.next)"),
     # Rg.roc: slots
     ("spawn takes a live slot", "Rg.roc", "(store.live.get($i) ?? 1) != 0 {", "Bool.False {"),
     ("remove keeps the low mark", "Rg.roc", "low: if (i < low) i else low,", "low,"),

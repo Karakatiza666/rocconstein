@@ -57,7 +57,7 @@ Auto(b, p) :: { on : [OnGpu, OnWorker, OnMain], gpu : Try(GpuBack(b, p), [Unused
 
 	## The body buffer of the GPU world and the layout of its records (`GpuBack.body_layout`),
 	## for draws from it. `Unused` on the Worker and inline arms.
-	bodies : Auto(b, p) -> Try({ buf : b, layout : { stride : U32, position : [Xyz(U32), Xy(U32)], rotation : [NoRotation, Quat(U32)] } }, [Unused])
+	bodies : Auto(b, p) -> Try({ buf : b, layout : { stride : U32, position : [Xyz(U32), Xy(U32), Xz(U32)], rotation : [NoRotation, Quat(U32)], only : [All, Below({ offset : U32, limit : U32 })] } }, [Unused])
 	bodies = |a|
 		match (a.on, a.gpu) {
 			(OnGpu, Ok(g)) =>

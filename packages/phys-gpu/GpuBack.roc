@@ -377,16 +377,17 @@ GpuBack(b, p) :: {
 	stream_body : U32
 	stream_body = 0
 
-	## Where the position and the rotation are in a record of `stream_body`, for draws from that
-	## buffer (the layout of `Solid.stream` of `draw`). A 2D world has no rotation. Record i is
-	## slot i: a draw of the first n records also shows the removed bodies among them.
-	body_layout : GpuBack.Plan -> { stride : U32, position : [Xyz(U32), Xy(U32)], rotation : [NoRotation, Quat(U32)] }
-	body_layout = |pl|
+	## The layout of `stream_body` for `Streams.stream` of `draw`. A 2D world has no rotation.
+	## Record i is slot i. The layout leaves out removed bodies.
+	body_layout : GpuBack.Plan -> { stride : U32, position : [Xyz(U32), Xy(U32), Xz(U32)], rotation : [NoRotation, Quat(U32)], only : [All, Below({ offset : U32, limit : U32 })] }
+	body_layout = |pl| {
+		only = Below({ offset: 0, limit: gone.to_bits() })
 		if pl.dims3 {
-			{ stride: 4 * Kernels3.body_words, position: Xyz(0), rotation: Quat(12) }
+			{ stride: 4 * Kernels3.body_words, position: Xyz(0), rotation: Quat(12), only }
 		} else {
-			{ stride: 4 * Kernels.body_words, position: Xy(0), rotation: NoRotation }
+			{ stride: 4 * Kernels.body_words, position: Xy(0), rotation: NoRotation, only }
 		}
+	}
 
 	## The buffer with the bodies of the last step that `send` walked. It changes with each step:
 	## ask again for each draw.
@@ -478,6 +479,7 @@ GpuBack(b, p) :: {
 							if is_live($shapes, r.slot, r.gen, sw) {
 								$shapes = set_shape($shapes, r.slot, List.repeat(0, sw.to_u64()))
 								$pen = put_shape(st, $pen, $shapes, r.slot, sw)
+								$pen = put_gone(st, $pen, r.slot, pl.dims3)
 								$pen = st.put($pen, stream_contact, r.slot).u32(0).u32(0)
 								if $large.contains(r.slot) {
 									$large = $large.keep_if(|x| x != r.slot)
@@ -882,6 +884,22 @@ put_shape = |st, pen, shapes, slot, sw| {
 put_look : Rg.Store(b), e, U32, Phys.Pose -> e where [e.write_header : e, b, U64, U32 -> e, e.f32 : e, F32 -> e]
 put_look = |st, pen, slot, pose| st.put(pen, stream_look, slot).f32(pose.z).f32(pose.qx).f32(pose.qy).f32(pose.qz).f32(pose.qw)
 
+# The x of a removed body: the lowest number. Its bits, 0xFF7F_FFFF, are more than those of any
+# other finite number.
+gone : F32
+gone = F32.lowest
+
+# Move the body of a slot to `gone`, at rest.
+put_gone : Rg.Store(b), e, U32, Bool -> e where [e.write_header : e, b, U64, U32 -> e, e.f32 : e, F32 -> e]
+put_gone = |st, pen, slot, dims3| {
+	p1 = st.put(pen, GpuBack.stream_body, slot).f32(gone).f32(0).f32(0)
+	if dims3 {
+		p1.f32(0).f32(0).f32(0).f32(1).f32(0).f32(0).f32(0).f32(0).f32(0).f32(0).f32(0).f32(0).f32(0).f32(0).f32(0).f32(0)
+	} else {
+		p1.f32(0).f32(gone).f32(0)
+	}
+}
+
 put_ask : List(U32), U32, Phys.Ask, Bool -> List(U32)
 put_ask = |asks, id, ask, dims3| {
 	(kind, dx, dy, dz, w) = match ask.what {
@@ -1168,6 +1186,34 @@ expect {
 	r2 = tick(r1, |s| s.remove(a))
 	s = view(r2)
 	s.pose(a).is_err() and s.pose(b).is_ok() and s.fold_bodies(0, |n, _, _| n + 1) == 1
+}
+
+# The layout for a draw leaves out a removed body, also after more steps, and the body that
+# takes its slot is drawn again.
+expect {
+	drawn_slots = |r| {
+		back = r.sim.backend_of()
+		bytes = match back.bodies() {
+			Ok(buf) => r.cpu.bytes_of(buf)
+			Err(_) => []
+		}
+		layout = GpuBack.body_layout(GpuBack.plan_of(back))
+		(at, limit) = match layout.only {
+			Below(b) => (b.offset, b.limit)
+			All => (0, 0)
+		}
+		[0.U32, 1].keep_if(|slot| Words.get(bytes, (slot * layout.stride + at).to_u64()) < limit)
+	}
+	works = |c, o| {
+		(r0, a) = add(begin(c, o), ball(-2.0, 2.0, 0.5))
+		(r1, _) = add(r0, ball(5.0, 2.0, 0.5))
+		r2 = tick(r1, |s| s)
+		r3 = ticks(tick(r2, |s| s.remove(a)), 3)
+		(r4, _) = add(r3, ball(-3.0, 2.0, 0.5))
+		(r5, _) = add(tick(r4, |s| s), ball(-3.0, 4.0, 0.5))
+		drawn_slots(r2) == [0, 1] and drawn_slots(r3) == [1] and drawn_slots(tick(r5, |s| s)) == [0, 1]
+	}
+	works(flat(2), opts) and works({ ..flat(2), dims: D3 }, { ..opts, cell: 2.0 })
 }
 
 # End when the partner stops to touch; Begin again when it comes back.
@@ -1861,7 +1907,7 @@ expect GpuBack.graph(drawn(NoPoses, D3)).passes.len() < GpuBack.graph(drawn(All,
 expect Phys.result_bytes({ ..Phys.config(GpuBack.max_capacity), out: { poses: NoPoses, velocities: Bool.False } }) * 4 < 4194304
 
 # The layout matches the records of the body stream.
-expect GpuBack.body_layout(drawn(All, D3)) == { stride: 76, position: Xyz(0), rotation: Quat(12) }
+expect GpuBack.body_layout(drawn(All, D3)) == { stride: 76, position: Xyz(0), rotation: Quat(12), only: Below({ offset: 0, limit: 0xFF7F_FFFF }) }
 expect GpuBack.body_layout(drawn(All, D2)).position == Xy(0)
 
 # Without poses the events still come back: a ball that falls onto a reporting floor begins to

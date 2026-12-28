@@ -10,8 +10,8 @@
 // nogpu run, which asks for no lock.
 // Checks of every run: steps ran, no result is lost, the hunter shot and looked, a turn posts
 // at most once for each step and world, the command list keeps its place, no page error, the
-// effects world steps with mirrors, and at most 2 allocations a turn (the model box and the
-// reports list of the check host), also in a turn of more steps. A turn of the server run that
+// effects world steps with mirrors, and at most 5 allocations a turn (the model box and the
+// reports list of the check host, and 3 of `Kit`), also in a turn of more steps. A turn of the server run that
 // brings a snapshot allocates once more. With WebGPU: the effects world runs on the GPU and the
 // curtains are drawn. lockstep: the state hashes of the two peers are equal in every step.
 // server: snapshots come, the client corrects, the server gets the shots. nogpu: no draw, the
@@ -263,7 +263,9 @@ await sleep(600);
 const after = await hud();
 const n = c.list.length;
 const drawing = c.list.filter((t) => t.draws > 0);
-const two = c.list.filter((t) => t.allocs >= 0 && t.allocs <= 2).length;
+// A turn of `Kit` allocates 3 times more than the model box and the reports list of the check host.
+const MOST = 5;
+const few = c.list.filter((t) => t.allocs >= 0 && t.allocs <= MOST).length;
 // The world posts once a step: a turn with more posts ran more than one step.
 const worlds = MODE === 'local' ? 1 : 2;
 const multi = c.list.filter((t) => t.posts > worlds).length;
@@ -272,12 +274,12 @@ console.log(`hud before ${JSON.stringify(before)}`);
 console.log(`hud after ${JSON.stringify(after)}`);
 console.log(`note "${await text('note')}"`);
 console.log(`${n} turns in ${secs.toFixed(1)} s: ${drawing.length} with draws; draws per turn ${JSON.stringify(counts(c.list.map((t) => t.draws)))}; posts per turn ${JSON.stringify(counts(c.list.map((t) => t.posts)))}`);
-console.log(`allocations per turn ${JSON.stringify(counts(c.list.map((t) => t.allocs)).slice(0, 12))}, mean ${(c.list.reduce((s, t) => s + t.allocs, 0) / n).toFixed(2)}, turns with at most 2: ${two} of ${n}`);
-const odd = c.list.map((t, i) => ({ i, ...t })).filter((t) => t.allocs > 2);
-console.log(`turns with more than 2 allocations (turn: allocs/posts/draws): ${odd.slice(0, 16).map((t) => `${t.i}:${t.allocs}/${t.posts}/${t.draws}`).join(' ')}`);
+console.log(`allocations per turn ${JSON.stringify(counts(c.list.map((t) => t.allocs)).slice(0, 12))}, mean ${(c.list.reduce((s, t) => s + t.allocs, 0) / n).toFixed(2)}, turns with at most ${MOST}: ${few} of ${n}`);
+const odd = c.list.map((t, i) => ({ i, ...t })).filter((t) => t.allocs > MOST);
+console.log(`turns with more than ${MOST} allocations (turn: allocs/posts/draws): ${odd.slice(0, 16).map((t) => `${t.i}:${t.allocs}/${t.posts}/${t.draws}`).join(' ')}`);
 console.log(`command list bytes: peak ${Math.max(0, ...c.list.map((t) => t.bytes))} of ${n} turns`);
 console.log(`counters ${JSON.stringify(stats)}, list places ${c.places.length}, workers ${workers}, turns of more steps ${multi}`);
-console.log(`RESULT ${JSON.stringify({ run: RUN, turns: n, steps: delta('steps'), allocs: counts(c.list.map((t) => t.allocs)).slice(0, 6), two, multi, drawing: drawing.length, moved: c.list.filter((t) => t.moved > 0).length, holds: delta('holds'), lost: after.lost, errors: errors.length, shots: delta('shots'), found: delta('found'), wrong: delta('wrong'), looks: delta('looks'), contacts: after.contacts, locked, compared: delta('compared'), different: after.different, netholds: delta('netholds'), serverfound: delta('serverfound'), snapshots: delta('snapshots'), corrections: delta('corrections'), errmm: after.errmm, hidererrmm: after.hidererrmm, lateinputs: after.lateinputs, fxgpu: after.fxgpu, fxsteps: delta('fxsteps'), mirrors: after.mirrors, bursts: delta('bursts'), sparks: delta('sparks'), curtains: after.curtains })}`);
+console.log(`RESULT ${JSON.stringify({ run: RUN, turns: n, steps: delta('steps'), allocs: counts(c.list.map((t) => t.allocs)).slice(0, 6), few, multi, drawing: drawing.length, moved: c.list.filter((t) => t.moved > 0).length, holds: delta('holds'), lost: after.lost, errors: errors.length, shots: delta('shots'), found: delta('found'), wrong: delta('wrong'), looks: delta('looks'), contacts: after.contacts, locked, compared: delta('compared'), different: after.different, netholds: delta('netholds'), serverfound: delta('serverfound'), snapshots: delta('snapshots'), corrections: delta('corrections'), errmm: after.errmm, hidererrmm: after.hidererrmm, lateinputs: after.lateinputs, fxgpu: after.fxgpu, fxsteps: delta('fxsteps'), mirrors: after.mirrors, bursts: delta('bursts'), sparks: delta('sparks'), curtains: after.curtains })}`);
 
 check(after.mode === { local: 1, lockstep: 2, server: 3 }[MODE], `the mode is ${MODE} (${after.mode})`);
 check(delta('steps') > TURNS / 3, `steps ran (${delta('steps')})`);
@@ -292,15 +294,15 @@ check(errors.length === 0, `no page error (${errors.slice(0, 3).join('; ')})`);
 check(delta('fxsteps') > 0 && after.mirrors > 0, `the effects world steps, with mirrors (${delta('fxsteps')} steps, ${after.mirrors} mirrors, ${delta('bursts')} bursts, ${delta('sparks')} sparks)`);
 if (RUN === 'nogpu') check(after.fxgpu === 0 && after.curtains === 0, `with no WebGPU the effects world runs on the CPU and there are no curtains (fxgpu ${after.fxgpu})`);
 else check(after.fxgpu === 1 && after.curtains === 1 && c.list.some((t) => t.dispatches > 0), `the effects world and the curtains run on the GPU (fxgpu ${after.fxgpu}, curtains ${after.curtains})`);
-const base = 'the model box and the reports list of the check host';
+const base = 'the model box and the reports list of the check host, and 3 of Kit';
 if (MODE === 'server') {
   // A snapshot turn allocates the snapshot bytes once.
-  const over = c.list.filter((t) => t.allocs > 2);
-  check(over.length <= delta('snapshots') && over.every((t) => t.allocs === 3), `a turn allocates at most 2 times (${base}), a snapshot turn once more (${over.length} turns of 3, ${delta('snapshots')} snapshots; ${JSON.stringify(counts(c.list.map((t) => t.allocs)).slice(0, 4))})`);
+  const over = c.list.filter((t) => t.allocs > MOST);
+  check(over.length <= delta('snapshots') && over.every((t) => t.allocs === MOST + 1), `a turn allocates at most ${MOST} times (${base}), a snapshot turn once more (${over.length} turns of ${MOST + 1}, ${delta('snapshots')} snapshots; ${JSON.stringify(counts(c.list.map((t) => t.allocs)).slice(0, 4))})`);
   check(delta('snapshots') > 0 && delta('corrections') > 0, `snapshots came and the client corrected (${delta('snapshots')} snapshots, ${delta('corrections')} corrections)`);
   check(delta('servershots') > 0, `the server got the shots (${delta('servershots')})`);
 } else {
-  check(two === n, `every turn allocates at most 2 times, also a turn of more steps: ${base} (${two} of ${n}; ${JSON.stringify(counts(c.list.map((t) => t.allocs)).slice(0, 4))})`);
+  check(few === n, `every turn allocates at most ${MOST} times, also a turn of more steps: ${base} (${few} of ${n}; ${JSON.stringify(counts(c.list.map((t) => t.allocs)).slice(0, 4))})`);
 }
 if (MODE === 'lockstep') check(delta('compared') > TURNS / 3 && after.different === 0, `the hashes of the two peers are equal in every step (compared ${delta('compared')}, different ${after.different})`);
 if (RUN === 'nogpu') check(drawing.length === 0 && /no GPU/.test(await text('note')), `with no WebGPU nothing is drawn and the note says so (${drawing.length} drawing turns)`);

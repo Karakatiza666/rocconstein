@@ -9,6 +9,33 @@ makes each object of a kit and returns the handles as `Gfx.Made`, in the order o
 package does not import the platform, so `Gfx` repeats the structure of `Render.Shape` and
 `Render.Caps` of roc-boink `core`.
 
+## Kernels from Roc
+
+A kernel can come from a Roc function of one item. The same function then runs on the CPU, so the kernel needs no second version by hand. `Gen` writes the files. `packages/particles` is an example.
+
+1. Write the function in a module of the package, for example `Steps.step`. It takes the index of the item and a record of inputs, reads the inputs with their method `at`, and returns one item. Each record in a buffer has a named type of that module. Its fields are `F32`, `I32`, `U32`, `Bool`, or records and tuples of them.
+2. List the kernels in `kernels.roc` beside it, with the bindings as `Wgsl.Buffer` types. `sources` has the text of the module and of each module that it imports.
+3. Run `ROC_REIFY=<reify compiler> scripts/kernels.sh PACKAGE` and commit the output: one `.wgsl` for each kernel and the module `StepsGpu`.
+
+Only step 3 needs the reify compiler. The output has a hash of its sources and of itself, and `StepsGpu` has an `expect` that compares them. So `roc test` fails after a change of `Steps.roc` without step 3, and after a change of the output by hand. `scripts/kernels.sh --check` compares the whole output.
+
+| In `StepsGpu` | Content |
+| --- | --- |
+| `step` | the `Rg.Kernel`: WGSL, bindings and CPU form |
+| `step_binds` | the `binds` of a pass from a record of roles. The names are those of the inputs, and `result` |
+| `particle_bytes`, `particle_at`, `particle_put` | the size of a `Steps.Particle`, a read and a write in a list of bytes |
+| `particle_pen` | the words of a record for `core.Encoder` or `Cpu`, after a write header |
+| `particle_wgsl` | the struct for hand-written WGSL that reads the same buffer. A field `at.x` has the name `at_x` there |
+| `ParticleView` | bytes as an input of the source functions, to call them on the CPU |
+
+- The inputs have the bindings 0, 1 and so on in the order of their names. The result comes last.
+- The fields of a record lie in the order of their names, 4 bytes each, with no gaps. The order in the source does not count.
+- An input with the name `params`, or with a name that starts with `params_`, is a params window and can be shorter than 256 bytes.
+- A kernel has 64 invocations in a workgroup and stops at the end of its result.
+- A read past the end of an input gives 0 on the CPU, and any item of the buffer on a GPU. Do not use such a read.
+- Integer `+`, `-` and `*` stop the program on overflow on the CPU and wrap on the GPU. Use `plus_wrap` and the like where a value can wrap.
+- Kernels with atomics, workgroup memory or several outputs stay in WGSL.
+
 ## Limits
 
 | Limit | Value |
@@ -20,6 +47,7 @@ package does not import the platform, so `Gfx` repeats the structure of `Render.
 | Readback tag | below 65536 |
 | Textures of a `Gfx.Kit` | 2D and 2D arrays, no cube and no 3D textures |
 | Slots of a `Gfx.Shape` | no write access, and no textures of integer texels |
+| Kernels of `Gen` | one result for each item, 8 buffers |
 | `Screen` in `Gfx.Format` | only for a texture of size `Follow`. It takes the format of the surface |
 
 ## Indirect dispatch

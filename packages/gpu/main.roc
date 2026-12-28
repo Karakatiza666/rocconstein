@@ -3,10 +3,11 @@
 ## one step, and `Rg.step` walks it into any pen with the encoder methods of `core.Encoder`.
 ## `Cpu` is such a pen: it runs every pass with the Roc twin of its kernel, with no GPU.
 ## The answers of a step come back later, through the latency rules of `core` `Late`.
+## `Gen` writes the files of kernels that come from Roc functions.
 ## `Gfx` holds the render types: the GPU objects of a package as data.
 ## It imports neither core nor a platform.
 package
-	[Cpu, Gfx, Rg, Words]
+	[Cpu, Gen, Gfx, Rg, Words]
 	{
 		rbcore: "../core/main.roc",
 		roc: "nightly-2026-12-16-0107675",

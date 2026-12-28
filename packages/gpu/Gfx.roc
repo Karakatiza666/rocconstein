@@ -100,10 +100,26 @@ Gfx := [].{
 	## The handles of one kit, each list in the order of the same list of the kit.
 	Made : { pipelines : List(U64), buffers : List(U64), textures : List(U64), samplers : List(U64), groups : List(U64) }
 
+	## WGSL without the text of its comments. Each line stays in its place, so the line in a
+	## shader error is that of the file. Call it in a top-level constant: the compiler then
+	## leaves the comments out of the program. Block comments stay.
+	wgsl : Str -> Str
+	wgsl = |text| Str.join_with(text.split_on("\n").map(without_comment), "\n")
+
 	## The empty kit, to update with the lists that a package needs.
 	no_kit : Gfx.Kit
 	no_kit = { shapes: [], buffers: [], textures: [], samplers: [], groups: [] }
 }
+
+# WGSL has no strings, so each `//` starts a comment.
+without_comment : Str -> Str
+without_comment = |line|
+	match line.split_first("//") {
+		Ok({ before, after: _ }) => before.trim_end()
+		Err(_) => line
+	}
+
+expect Gfx.wgsl("// a\n  let x = 6 / 2; // b // c\n\n  y = x;\n") == "\n  let x = 6 / 2;\n\n  y = x;\n"
 
 # A depth-only pipeline with each optional field set.
 shadow_shape : Gfx.Shape

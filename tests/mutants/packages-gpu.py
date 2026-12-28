@@ -97,4 +97,6 @@ MUTANTS = [
     ("Gen: no items for no groups", "Gen.roc", "\t\tif d.groups.z == 0 {", "\t\tif Bool.False {"),
     ("Gen: the items ignore the rows", "Gen.roc", " * d.groups.y.to_u64()).min(len)", ").min(len)"),
     ("Gen: more items than the output", "Gen.roc", "d.groups.y.to_u64()).min(len)", "d.groups.y.to_u64())"),
+    ("wgsl: a comment stays", "Gfx.roc", "before.trim_end()\n\t\tErr(_) => line", "line\n\t\tErr(_) => line"),
+    ("wgsl: the lines move", "Gfx.roc", "text.split_on(\"\\n\").map(without_comment)", "text.split_on(\"\\n\").map(without_comment).drop_if(|l| l.is_empty())"),
 ]

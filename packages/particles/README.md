@@ -1,20 +1,54 @@
 # particles
 
-Cosmetic particle populations in GPU streams.
+Cosmetic particle populations in GPU streams, in 3D or in a plane, drawn on a `Stage`.
+
+## Use
+
+```roc
+styles = [
+	{ ..Particles.style, young: { size: 0.1, colour: 0xFF60_D0FF }, old: { size: 0.02, colour: 0x0020_40FF }, adds: Bool.True, light: 4, stretch: 0.03 },
+]
+config = { ..Particles.config(4096, styles), walls: Walls({ low, high }) }
+
+# In a load task
+fx = Particles.new!(gpu, compiler, config, |b| b.id)?
+art = Particles.handles(parts, RoccoGpu.make!(gpu, Particles.kit(stage_config, config, fx.ids()))?)
+
+# In a fixed step. `pen` is a `core.Encoder`
+(fx1, pen1) = fx.emit(pen, { at, toward: { x: 0, y: 1, z: 0 }, spread: 0.4, speed: { min: 3, max: 6 }, life: { min: 0.5, max: 1 }, style: 0, count: 60, seed: tick })
+(fx2, pen2) = fx1.clear_mirrors().mirror(sim, hero, 0.5).step(pen1, 1 / 60)
+
+# In a turn that draws
+stage2 = Particles.draw(stage1, art, fx2, Blend(0)).records(pen2.bytes())
+```
+
+- A style with `Picture(cell)` shows a picture of a `Book`. Give the group of `Draw.handles` to `Particles.with_pages`. Without it, the picture is a white box.
+- For a 2D game, set `space: Flat`, and gravity and walls in the units of the field. The field has y down, so gravity has a positive y.
+- `Direct` and `Flat` show at most white, so `light` above 1 has an effect with bloom in `Hdr` most of all.
+
+## Kernels
+
+`Steps.roc` has the step as Roc functions. `step.wgsl`, `keys.wgsl`, `push.wgsl` and `StepsGpu.roc` are generated from it: run `scripts/kernels.sh particles` after a change. See "Kernels from Roc" in the README of `gpu`.
+
+A particle has 32 bytes, in the order of the names: `life`, `look`, `vx`, `vy`, `vz`, `x`, `y`, `z`. `life` is the seconds left, and a particle with 0 or less is dead. `look` has the style in the low 8 bits, then the whole life in milliseconds.
 
 ## Limits
 
 | Limit | Value |
 | --- | --- |
-| Capacity | the slots of the ring; a full ring overwrites the oldest |
+| Capacity | the slots of the ring. A full ring overwrites the oldest |
 | Burst | at most `capacity` particles |
-| Mirrors | at most `mirrors` per step, never more than `capacity`; extra ones are left out |
-| Contacts | 2D; each particle tests at most 32 particles in each of 9 cells; the grid has at most 1024 cells in a row or column |
+| Styles | 16 in a population |
+| Life | at most 16,777 seconds |
+| Mirrors | at most `mirrors` in a step, never more than `capacity`. Others are left out |
+| Contacts | in `Flat` only. Each particle tests at most 32 particles in each of 9 cells. The grid has at most 1,024 cells in a row or column |
+| Order | the particles of a population are not sorted by distance. With `adds` the order does not show |
+| Vertex stage | 4 storage buffers |
 | Game use | nothing is read back |
 
 ## Determinism
 
-Cosmetic only. The CPU executor is the test oracle. Results on a GPU can differ between devices.
+Cosmetic only. The CPU executor runs the Roc functions that the kernels come from. Results on a GPU can differ between devices.
 
 ## Measured capacity
 

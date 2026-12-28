@@ -64,7 +64,7 @@ function changed(a, b, [x0, y0, x1, y1]) {
   for (let j = y0; j < y1; j++) for (let i = x0; i < x1; i++) if (!is(a.at(i, j), b.at(i, j))) n++;
   return n;
 }
-const hearts = async () => Math.round(find(await t.pixels(), HEART, HEARTS).n / 171);
+const hearts = (px) => Math.round(find(px, HEART, HEARTS).n / 171);
 
 // ---- the menu, with the gamepad
 
@@ -89,7 +89,9 @@ await sleep(300);
 
 const HELP = [200, 495, 760, 535];
 const arabic = await t.pixels();
-check((await hearts()) === 3, 'three hearts, in the colours of the image');
+// The same picture as for the help line: on a busy machine a CPU takes seconds for a picture, and
+// the rocks hit the ship while the test waits for one more.
+check(hearts(arabic) === 3, 'three hearts, in the colours of the image');
 check(find(arabic, [255, 255, 255], HELP).n > 300, 'the help line has ink');
 await picture('arabic');
 const start = await ship();
@@ -182,7 +184,7 @@ check(lost, 'without shots the game ends');
 check((await page.evaluate(() => rumbles.filter((o) => o.strongMagnitude === 1).length)) > 0, 'a hit shakes the gamepad with full force');
 await picture('over');
 await press(START);
-check((await until(async () => (await title()) === '')) && (await hearts()) === 3, 'Start begins a new game with three hearts');
+check((await until(async () => (await title()) === '')) && hearts(await t.pixels()) === 3, 'Start begins a new game with three hearts');
 check(t.errors.length === 0 && t.missing.size === 0, `no error (${[...t.errors, ...t.missing].join('; ')})`);
 await t.close();
 process.exit(failed() ? 1 : 0);

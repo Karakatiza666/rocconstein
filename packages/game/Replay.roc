@@ -22,14 +22,27 @@ Replay :: { words : List(U64), len : U64 }.{
 	## `inputs[0]` is that of step 1. It ends after the last input, or when a step is held, because
 	## the result of a worker is not there. Then call it again with the mail of the next turn.
 	play : Game.Spec(w, i, ev, c, x), Game.State(w, i, ev, c), List(i), x -> (Game.State(w, i, ev, c), x)
-	play = |spec, state, inputs, lent|
-		match inputs.get(Game.tick(state)) {
-			Ok(input) => {
-				(next, lent2) = Game.one(spec, state, input, lent)
-				if Game.held(next) (next, lent2) else Replay.play(spec, next, inputs, lent2)
+	# A loop and no recursion: with a recursive `play` in the program, nightly-2026-12-16 copied the
+	# world in each turn, also in turns with no replay.
+	play = |spec, state, inputs, lent| {
+		var $state = state
+		var $lent = lent
+		var $more = True
+		while $more {
+			match inputs.get(Game.tick($state)) {
+				Ok(input) => {
+					(next, lent2) = Game.one(spec, $state, input, $lent)
+					$more = !Game.held(next)
+					$state = next
+					$lent = lent2
+				}
+				Err(_) => {
+					$more = False
+				}
 			}
-			Err(_) => (state, lent)
 		}
+		($state, $lent)
+	}
 
 	## The steps noted so far.
 	len : Replay -> U64

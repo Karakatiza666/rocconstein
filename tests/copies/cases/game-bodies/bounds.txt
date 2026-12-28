@@ -1,0 +1,8 @@
+# See cases/core/bounds.txt for the form. A bound is the most of one turn, for both entity counts.
+# Raise one only with the approval of the maintainer.
+# The 3 are of the whole turn, with 1 step or with 5. They come with the crate that dies and the one
+# that is born in each step: without the phase `rules`, a turn makes none.
+bodies1 3 360 200
+bodies5 3 360 200
+noted 3 360 200
+replay 3 360 200

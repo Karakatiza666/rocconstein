@@ -1,0 +1,3 @@
+# See cases/core/bounds.txt for the form. A bound is the most of one turn, for both entity counts.
+# Raise one only with the approval of the maintainer.
+fxcpu 0 0 0

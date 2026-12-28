@@ -76,10 +76,10 @@ Loop :: [].{
 	)
 
 	## For entities that hold a `Phys.Body` and no `Body`: `f` for each entity, with the world.
-	drive : Str, Game.Lens(w, Sim(b), Store(e), {}), (w -> Store(e)), (Sim(b), Store.Id, e -> Sim(b)) -> Game.Phase(w, i, ev, c, x)
+	drive : Str, Game.Lens(w, Sim(b), Store.Both(Store(e), {}), {}), (w -> Store(e)), (Sim(b), Store.Id, e -> Sim(b)) -> Game.Phase(w, i, ev, c, x)
 	drive = |name, sim, store, f| Game.run(
 		name,
-		|g, _| g.through(sim, g.read(store), |s, all| (all.fold(s, f), {})).0,
+		|g, _| g.through(sim, { r: g.read(store), q: {}, pad: [] }, |s, { r: all, .. }| (all.fold(s, f), {})).0,
 	)
 
 	## The last phase of a gameplay world: hand over what this step asked of it.
@@ -319,10 +319,16 @@ end_hash = |s| Link.turn(s.user.sim, Vsync, Open).hash(6)
 # once.
 expect {
 	run = recorded([Open, Shut, Shut, Open, Shut, Shut])
-	other = recorded([Open, Open, Open, Open, Open, Open])
 	again = Replay.play(noted_spec, Game.start(noted_spec, { ..fresh(when_ready), note: run.user.note }), inputs, Loop.lend([], Open, Vsync, {}, [])).0
-	Game.tick(run) == 6 and Game.tick(again) == 6 and views(run) != views(other) and views(again) == views(run)
-		and sim_log(again) == sim_log(run) and end_hash(again) == end_hash(run) and end_hash(run) != end_hash(other)
+	Game.tick(run) == 6 and Game.tick(again) == 6 and views(again) == views(run)
+		and sim_log(again) == sim_log(run) and end_hash(again) == end_hash(run)
+}
+
+# A run whose results come at other times is a different one.
+expect {
+	run = recorded([Open, Shut, Shut, Open, Shut, Shut])
+	other = recorded([Open, Open, Open, Open, Open, Open])
+	views(run) != views(other) and end_hash(run) != end_hash(other)
 }
 
 # `play` stops at a step whose result is not there, and goes on from it with the next mail.

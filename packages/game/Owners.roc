@@ -21,10 +21,11 @@ Owners(k) :: { slots : List([Nobody, Own({ gen : U32, who : k })]), filled : Boo
 
 	## In `phases`, after `Bodies.drive`: the owner of each body of a store. `who` runs once for each
 	## body, so its answer must not depend on what changes later.
-	fill : Str, Game.Lens(w, Owners(k), Store(e), {}), (w -> Store(e)), (Store.Id, e -> k) -> Game.Phase(w, i, ev, c, x) where [e.body : e -> Body]
+	fill : Str, Game.Lens(w, Owners(k), Store.Both(Store(e), {}), {}), (w -> Store(e)), (Store.Id, e -> k) -> Game.Phase(w, i, ev, c, x) where [e.body : e -> Body]
 	fill = |name, owners, all, who| Game.run(
 		name,
-		|g, _| g.through(owners, g.read(all), |{ slots, filled: _ }, store| (store.fold({ slots, filled: True }, |acc, id, e| own(acc, id, e, who)), {})).0,
+		# With the store alone in place of `Both`, nightly-2026-12-16 copied the slots.
+		|g, _| g.through(owners, { r: g.read(all), q: {}, pad: [] }, |{ slots, filled: _ }, { r: store, .. }| (store.fold({ slots, filled: True }, |acc, id, e| own(acc, id, e, who)), {})).0,
 	)
 
 	## For a body with no entity, such as a wall.

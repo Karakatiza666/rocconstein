@@ -1,0 +1,8 @@
+# See cases/core/bounds.txt for the form. A bound is the most of one turn, for both entity counts.
+# Raise one only with the approval of the maintainer.
+phys1 0 0 0
+phys5 0 0 0
+physh 0 0 0
+fxh 0 0 0
+phys8 0 0 0
+physi 0 0 0

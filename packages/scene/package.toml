@@ -1,0 +1,4 @@
+description = "Levels, prefabs and scripted actions as constant data for a game engine"
+tags = ["game", "level", "scripting"]
+license = "UPL-1.0"
+docs = "https://github.com/Karakatiza666/rocconstein/tree/main/packages/scene"

@@ -321,6 +321,12 @@ expect differs({ ..one, bodies: one.bodies.map(|b| { ..b, id: 1 }) })
 expect differs(posed(|p| { ..p, x: 1.0 })) and differs(posed(|p| { ..p, y: 1.0 })) and differs(posed(|p| { ..p, z: 1.0 }))
 expect differs(posed(|p| { ..p, qx: 1.0 })) and differs(posed(|p| { ..p, qy: 1.0 })) and differs(posed(|p| { ..p, qz: 1.0 })) and differs(posed(|p| { ..p, qw: 0.5 }))
 expect differs(sped(|v| { ..v, vx: 1.0 })) and differs(sped(|v| { ..v, vy: 1.0 })) and differs(sped(|v| { ..v, vz: 1.0 }))
+expect differs({ ..one, bodies: one.bodies.map(|b| { ..b, grounded: Bool.True }) })
+# The point and the normal of a `Hit` count.
+expect {
+	run = |at, normal| [{ ..one, events: [Hit({ a: Phys.Body.make(0, 0), b: Phys.Body.make(1, 0), impulse: 1.0, at, normal })] }]
+	!Compare.bits(run(Vec3.zero, Vec3.zero), run(Vec3.one, Vec3.zero)) and !Compare.bits(run(Vec3.zero, Vec3.zero), run(Vec3.zero, Vec3.one))
+}
 expect differs(sped(|v| { ..v, wx: 1.0 })) and differs(sped(|v| { ..v, wy: 1.0 })) and differs(sped(|v| { ..v, wz: 1.0 }))
 # The sign of a zero is a bit.
 expect differs(posed(|p| { ..p, x: -0.0 }))

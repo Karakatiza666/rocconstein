@@ -91,6 +91,16 @@ raft_x = |state| state.user.rafts.fold(0, |_, _, r| r.body.at.x)
 things : State, Bool -> List(Pieces.Loose)
 things = |state, lamps| state.user.loose.fold([], |l, _, t| if (t.is_lamp() == lamps) l.append(t) else l)
 
+# How often each cue was heard since `Game.sent`: footsteps, swings, knocks, coins and ropes.
+heard : State -> List(U64)
+heard = |state| {
+	kinds = state.cues.fold([], |l, news| match news {
+		Start({ what, .. }) => l.append(what.index())
+		Stop(_) => l
+	})
+	[0, 1, 2, 3, 4].map(|k| kinds.count_if(|i| i == k))
+}
+
 near : F32, F32, F32 -> Bool
 near = |a, b, by| (a - b).abs() < by
 
@@ -120,12 +130,35 @@ expect {
 	near(offset(later), offset(aboard), 0.05) and raft_x(later) > raft_x(aboard) + 3 and near(the_player(later).body.at.y, 1, 0.05)
 }
 
-# A strike pushes the crate and is heard.
+# The feet are heard in a run, as often as the clip has steps, and not at rest.
 expect {
-	before = run(begun, 2.2143, 58)
-	after = slash(wait(before, 20))
+	still = heard(wait(Game.sent(begun), 60))
+	steps = heard(run(Game.sent(begun), 0, 60)).first() ?? 0
+	still == [0, 0, 0, 0, 0] and steps >= 2 and steps <= 5
+}
+
+# A strike pushes the crate. The sword and the crate are heard.
+expect {
+	before = wait(run(begun, 2.2143, 58), 20)
+	after = slash(Game.sent(before))
 	x_of = |s| (things(s, False).last() ?? crash "no crate").body.at.x
-	x_of(after) > x_of(before) + 0.3
+	sounds = heard(after)
+	x_of(after) > x_of(before) + 0.3 and sounds.get(1) == Ok(1) and (sounds.get(2) ?? 0) > 0
+}
+
+# The player who falls into the sea comes back to the start.
+expect {
+	lost = wait(run(begun, 1.5707964, 180), 60)
+	at_home = the_player(lost).body
+	run_out = [0, 30, 60, 90, 120, 150].any(|n| the_player(run(begun, 1.5707964, 90 + n)).body.at.y < 0)
+	run_out and at_home.at.y > 0
+}
+
+# A jump leaves the ground, and the landing is heard.
+expect {
+	up = play(Game.sent(begun), 15, { stick: rest, pressed: 512 })
+	down = wait(up, 60)
+	the_player(up).body.at.y > 1.5 and the_player(down).body.grounded and heard(down) == [1, 0, 0, 0, 0]
 }
 
 # Strikes break the rope of a lamp, which falls to the ground.
@@ -134,5 +167,5 @@ expect {
 	hung = |s| things(s, True).count_if(|l| l.joint != Free)
 	struck = slash(slash(slash(slash(there))))
 	low = things(struck, True).map(|l| l.body.at.y)
-	hung(there) == 3 and hung(struck) == 2 and low.any(|y| y < 0.4)
+	hung(there) == 3 and hung(struck) == 2 and low.any(|y| y < 0.4) and heard(struck).get(4) == Ok(1)
 }

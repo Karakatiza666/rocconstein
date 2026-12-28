@@ -34,7 +34,7 @@ A text that is known only at run time, such as the name of a player, goes into a
 
 ## Kerning
 
-`Book.jobs` puts the pairs of neighbours of the texts into the first request of each font (`Request.pairs`). The host answers their kerning, and `Book.build` moves the second character. The pairs cost 8 to 12 bytes each in the request and 4 bytes in the answer, and nothing in a turn: the places of a text are in the book. A font from a `File` has the kerning of its file. A label and a text drawn whole are shaped by the host with kerning.
+`Book.jobs` puts the pairs of neighbours of the texts into the first request of each font (`Request.pairs`). The host answers their kerning, and `Book.build` moves the second character. A Latin pair costs about 4 bytes in the request and 4 bytes in the answer. It costs nothing in a turn, because the places of the characters are in the book. A font from a `File` has the kerning of its file. A label and a text drawn whole are shaped by the host with kerning.
 
 ## Pixel art
 
@@ -89,7 +89,8 @@ A part that fails leaves its boxes. The loader reports it and can run the part a
 | Images of a pack | their room in the pages stays taken for the life of the book |
 | Inks | 255 |
 | A text | one line, 127 em, one `{n}` |
-| Outline and soft edge of an ink | together not wider than `spread` / `px` em |
+| Outline and soft edge of an ink | together not wider than `spread` / `px` em. Drawn small, a glyph needs about 1 texel of `spread` left over, or its whole box gets a tint |
+| Outline and kerning | each glyph is a quad of its own, so the outline of a glyph covers the one before it. For a clean outline, draw the text with an ink with the outline and then with an ink without it |
 | Kerning | between two characters of a text that is drawn glyph by glyph, not across `{..}`, and not in `Pen.number` or `dangerous_str`. A text drawn whole has the kerning of the host. Ligatures are not drawn glyph by glyph |
 | A text that is drawn whole | takes a cell of its own, with the width of the text |
 | Lines with letters of both directions | the parts around `{..}` go in one direction, that of the first letter |

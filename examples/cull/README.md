@@ -1,13 +1,13 @@
 # cull
 
-GPU frustum culling with indirect draws: `cull` culls 262,144 shapes (the browser check uses 8,192) and `Solid.indirect` of
-`draw` draws the result.
+GPU frustum culling with indirect draws: `cull` culls 262,144 shapes (the browser check uses 8,192) and `Streams.listed` of
+`draw` draws the result on a `Stage`.
 
 | Item | Content |
 | --- | --- |
-| Scene | a field of 512 columns of shapes around the origin, with bounding spheres (stream 0 of `cull`) and 48-byte instances in a storage buffer, made at run time (not in the wasm) |
-| LOD | by the distance from the eye: spheres under 30, cylinders under 70, cubes farther |
-| Draw | one `Solid.indirect` for each LOD, with the list of the LOD and its five argument words at byte `20 k` |
+| Scene | a field of 512 columns of shapes around the origin, with bounding spheres (stream 0 of `cull`) and one record of `Models.record` for each shape in a storage buffer, made at run time (not in the wasm) |
+| LOD | by the distance from the eye: balls under 30, cylinders under 70, boxes farther, all built-in models |
+| Draw | one `Streams.listed` for each LOD, with the list of the LOD (`Cull.list_at`) and its five argument words (`Cull.draw_at`) |
 | Counts | the args are read back later (`WhenReady`), so a step does not wait for them; the page shows them |
 | Camera | W, A, S, D walk; Space and Shift go up and down; the arrows or a drag turn |
 | C | counts the shapes of the view with the CPU oracle `Cull.cull`, for comparison |

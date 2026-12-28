@@ -1,9 +1,9 @@
 # crowd
 
 Two crowds of 4,092 agents cross a maze to their goals, the demo of `crowd`. The flow field
-and the steering run on the GPU. `Solid.stream_below` of `draw` draws the agents from their
-stream. The boxes of the maze are written into one buffer when the maze changes, and
-`Solid.from_buffer` draws them.
+and the steering run on the GPU. `Streams.stream` of `draw` draws the agents from their
+buffer, on a `Stage`. The boxes of the maze are
+`Models`, made again in the same store when the maze changes.
 
 | Input | Effect |
 | --- | --- |
@@ -14,9 +14,9 @@ stream. The boxes of the maze are written into one buffer when the maze changes,
 A change of the maze restarts the field through `Settle`. When the field is settled, a step
 runs only the steering passes. The line below the canvas shows the restarts and the state.
 
-The grid is in the `xy` plane and the camera looks down `z`: the stream layout `Xy` of `Solid`
-then needs no other mapping. A dead agent has a goal set at or above the sets of the field.
-`stream_below` draws nothing for it. The example keeps 8 such agents left of the grid.
+The grid is in the `xy` plane and the camera looks down `z`: the layout of the agents
+then takes `Xy` in place of the `Xz` of `Steer.layout`. A dead agent has a goal set at or above
+the sets of the field, and the layout leaves it out. The example keeps 8 such agents left of the grid.
 
 Each fixed step reads one count back (`Settle`). The readbacks add no allocation: a frame makes
 2 (the baseline of the check host), with a step or with none.

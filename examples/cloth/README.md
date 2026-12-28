@@ -1,14 +1,14 @@
 # cloth
 
-A curtain of `cloth` (32 by 24 vertices) in a 3D scene of `draw` `Solid`. It hangs from
+A curtain of `cloth` (32 by 24 vertices) in a 3D scene on a `Stage`, with a shadow. It hangs from
 pins on its top row. A gusty wind moves it, and a green ball swings through it.
 
 | Part | Where |
 | --- | --- |
 | The ball | a kinematic body of an `phys` world (`Inline`), driven each step |
 | The collider | `Cloth.mirror_all` puts the bodies near the curtain into the cloth each step |
-| The step | `Cloth.step` on the GPU, before the render pass |
-| The draw | `Solid.mesh_stream` with `Cloth.positions`, `Cloth.normals`, `Cloth.indices` |
+| The step | `Cloth.step` on the GPU, before the passes of the stage (`Stage.records`) |
+| The draw | `Streams.mesh` of `draw` with `Cloth.positions`, `Cloth.normals`, `Cloth.indices`. The floor and the ball are `Models` |
 
 To put a curtain into another game, keep the list of `(body, shape)` pairs of the bodies that
 can touch it and call `mirror_all` before each step. A cloth takes at most 16 colliders. The

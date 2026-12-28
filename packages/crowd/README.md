@@ -15,7 +15,7 @@ Flow fields to 1 to 4 goal sets and steering of agents along them, on the GPU.
 
 ## Draw
 
-`Streams.stream` of `draw` draws the agents from the stream of the store. The stream has two buffers, so make a group (`Streams.stream_group`) for each and take the one of `store.current(Steer.agents_stream(cfg))`.
+`Streams.stream` of `draw` draws the agents from the stream of the store. The stream has two buffers. A load task makes a group (`Streams.stream_group`) for each buffer of `Steer.agent_buffers`. A frame takes the group of the buffer that `store.current(Steer.agents_stream(cfg))` names. `examples/crowd` shows both.
 
 ```roc
 s2 = Streams.stream(s1, streams, handles, library, {

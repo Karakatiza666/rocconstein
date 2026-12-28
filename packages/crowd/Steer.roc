@@ -73,6 +73,20 @@ Steer :: [].{
 		5 + (Reduce.levels(n).len() - 1).to_u32_wrap()
 	}
 
+	## The handles of the two buffers of the agent stream, of a store of `plan`. A game makes a group
+	## of `Streams` for each. It draws the group of the buffer that `store.current(agents_stream(c))`
+	## names.
+	agent_buffers : Rg.Store(b), Steer.Config -> Try({ a : U64, b : U64 }, [NoStream])
+	agent_buffers = |store, c| {
+		made = Steer.plan(c) ? |_| NoStream
+		before = made.spec.streams.take_first(Steer.agents_stream(c).to_u64()).fold(0, |n, s| n + (if (s.doubled) 2 else 1))
+		ids = store.handles()
+		match (ids.get(before), ids.get(before + 1)) {
+			(Ok(a), Ok(b)) => Ok({ a, b })
+			_ => Err(NoStream)
+		}
+	}
+
 	## The layout of the agents for `Streams.stream` of `draw`, on the ground: x and y of the
 	## field are x and z of the world. `Xy(0)` in place of `Xz(0)` stands the field up. Dead
 	## agents are left out.
@@ -750,6 +764,16 @@ turn = |r| {
 		}
 	(cpu3, arrivals) = cpu1.end_frame()
 	{ ..r, store: stepped.take(arrivals), cpu: cpu3, settle }
+}
+
+# The buffer of `current` is the first of `agent_buffers` before a step and the second after
+# one step, and the two differ.
+expect {
+	r = start(config(6, 3, 1), rows_of(["......", ".....g", "......"]), [still(0.5, 1.5)])
+	both = Steer.agent_buffers(r.store, r.config) ?? crash "buffers"
+	at = |now| (now.store.current(Steer.agents_stream(now.config)) ?? crash "current").id
+	one = turn(r)
+	both.a != both.b and at(r) == both.a and at(one) == both.b
 }
 
 agents_of : Run -> List(Steer.Agent)

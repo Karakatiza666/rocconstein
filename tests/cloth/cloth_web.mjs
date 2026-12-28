@@ -1,8 +1,8 @@
 // examples/cloth in headless Chromium with WebGPU (SwiftShader), on a check build of the
 // roc-boink web host. Run by tests/cloth/run.sh:
 //   node cloth_web.mjs <roc-boink checkout> <app.wasm> <frames>
-// Checks: the loop runs; each frame dispatches compute and makes three indexed draws (the floor,
-// the ball and the curtain); at most 2 allocations a frame (the baseline of the check host) and
+// Checks: the loop runs; each frame dispatches compute and makes six indexed draws (the floor,
+// the ball and the curtain, in the shadow pass and in the picture); at most 2 allocations a frame (the baseline of the check host) and
 // the command list keeps its place; the red curtain lights pixels of the canvas, and they change
 // between two times (the wind and the ball move it); the green ball shows; no note and no page
 // error. Exit 1 on a failed check.
@@ -116,7 +116,7 @@ for (let k = 0; k < 8 && (changed <= 500 || green <= 200); k++) {
 const counts = [...r.allocs.reduce((m, v) => m.set(v, (m.get(v) ?? 0) + 1), new Map())];
 console.log(`${r.allocs.length} frames in ${secs.toFixed(1)} s; allocations per frame ${JSON.stringify(counts)}; record ops ${r.ops.length}`);
 const draws = (o) => o.split(' ').filter((x) => x === '108').length;
-check(r.ops.length > 0 && r.ops.every((o) => o.split(' ').includes('205') && draws(o) === 3), `each frame dispatches and makes three indexed draws (${r.ops[0]?.slice(0, 120)})`);
+check(r.ops.length > 0 && r.ops.every((o) => o.split(' ').includes('205') && draws(o) === 6), `each frame dispatches and makes six indexed draws (${r.ops[0]?.slice(0, 120)})`);
 check(r.allocs.every((v) => v >= 0 && v <= 2), `at most 2 allocations a frame (${JSON.stringify(counts)})`);
 check(r.moved === 0 && r.shared === 0 && r.places === 1, `the command list keeps its pointer and capacity (moved ${r.moved}, shared ${r.shared}, places ${r.places})`);
 check(first.n > 5000, `the curtain is drawn (${first.n} red pixels)`);

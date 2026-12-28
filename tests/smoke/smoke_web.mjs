@@ -129,7 +129,7 @@ const stats = await page.evaluate(() => ({ moved: window.probeStats(26), shared:
 const drawing = c.list.filter((t) => t.draws > 0);
 console.log(`draws per turn ${JSON.stringify(counts(c.list.map((t) => t.draws)))}, dispatches ${JSON.stringify(counts(c.list.map((t) => t.dispatches)))}`);
 console.log(`allocations per turn ${JSON.stringify(counts(c.list.map((t) => t.allocs)).slice(0, 8))}; counters ${JSON.stringify(stats)}, list places ${c.places.length}`);
-check(drawing.length > 0 && drawing.every((t) => t.draws === 1 && t.dispatches === 34), '34 dispatches and one draw in each drawing turn');
+check(drawing.length > 0 && drawing.every((t) => t.draws === 2 && t.dispatches === 35), '35 dispatches and two draws (the dye and the embers) in each drawing turn');
 check(c.list.every((t) => t.allocs >= 0 && t.allocs <= 2), `at most 2 allocations a turn: the model box and the reports list of the check host (${JSON.stringify(counts(c.list.map((t) => t.allocs)).slice(0, 4))})`);
 check(stats.moved === 0 && stats.shared === 0 && c.places.length === 1, `the command list keeps its pointer and capacity (moved ${stats.moved}, shared ${stats.shared}, places ${c.places.length})`);
 
@@ -149,6 +149,16 @@ const [top] = await shot([[0.5, 0.06]]);
 console.log(`pixels: left jet ${left}, right jet ${right}, top ${top}`);
 check(light(left) > back + 60 && light(right) > back + 60, `the smoke of the two jets is drawn (${left}; ${right})`);
 check(light(top) < back + 40, `the top middle is near the back colour (${top})`);
+
+// The embers rise above the smoke: bright points in the upper half, where the jets do not reach.
+const embers = await page.evaluate(async () => {
+  const { hex, width, height } = await window.boinkPixels();
+  const bytes = Uint8Array.from(hex.match(/../g), (x) => parseInt(x, 16));
+  let n = 0;
+  for (let i = Math.floor(0.05 * height) * width; i < Math.floor(0.5 * height) * width; i++) if (bytes[4 * i] + bytes[4 * i + 1] + bytes[4 * i + 2] > 60) n++;
+  return n;
+});
+check(embers > 20, `the embers show above the smoke (${embers} pixels)`);
 
 // A drag across the top middle paints smoke there.
 const box = await page.locator('canvas').boundingBox();

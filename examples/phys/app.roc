@@ -19,7 +19,6 @@ import cpu.Inline
 import phys.Phys
 import phys.Sim
 import worker.Port
-import rocco.RoccoFrame
 import rocco.RoccoWorker
 
 # Balls that fall on a slab, in a physics world in a Worker (`Port`). The same script also runs
@@ -154,9 +153,9 @@ turn = |g, input| {
 out : Game -> Frame.Out
 out = |g|
 	if (g.send) {
-		RoccoFrame.out(g.pen.bytes(), g.changed, g.held)
+		{ commands: g.pen.bytes(), changed: g.changed, run: Continue, on_arrival: g.held }
 	} else {
-		RoccoFrame.out([], g.changed, g.held)
+		{ commands: [], changed: g.changed, run: Continue, on_arrival: g.held }
 	}
 
 game_loop : Frame.Loop(Model)

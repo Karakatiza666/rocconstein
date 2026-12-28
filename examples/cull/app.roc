@@ -1,12 +1,15 @@
 app [Model, main] {
+	assets: "../../packages/assets/main.roc",
 	core: "../../.tmp/roc-boink/packages/core/main.roc",
 	cull: "../../packages/cull/main.roc",
 	draw: "../../packages/draw/main.roc",
 	html: "../../.tmp/roc-boink/packages/html/main.roc",
 	math: "../../packages/math/main.roc",
 	pf: platform "../../.tmp/roc-boink/platforms/web/main.roc",
+	rb: "../../packages/core/main.roc",
 	rbgpu: "../../packages/gpu/main.roc",
 	rocco: "../../.tmp/rocco/main.roc",
+	stage: "../../packages/stage/main.roc",
 }
 
 import core.App
@@ -20,14 +23,18 @@ import core.Io
 import core.Lens
 import core.View
 import html.Html exposing [attr, el, text_of]
+import assets.Library
+import assets.Look
 import cull.Cull
 import rbgpu.Rg
-import draw.Solid
+import draw.Models
+import draw.Streams
 import math.Camera
 import math.Math
 import math.Vec3
 import rocco.RoccoFrame
 import rocco.RoccoGpu
+import stage.Stage
 
 # GPU frustum culling with indirect draws (README.md of this folder): 262,144 shapes in a field,
 # culled by `cull` against the camera frustum, with one LOD by distance (spheres near,
@@ -66,16 +73,15 @@ turn_speed = 1.5
 drag_speed : F32
 drag_speed = 0.004
 
-# The GPU objects. `groups`: the bind group of the draw of each LOD (its list).
+# The GPU objects. `group` draws the records, and the list of each LOD chooses among them.
 Scene : {
 	store : Rg.Store(GpuDevice.Buffer),
 	compiled : Rg.Compiled(Encoder.Pipeline),
 	meshes : List(Cull.Mesh),
-	pipeline : U64,
+	handles : Models.Handles,
+	lists : { a : U64, b : U64, c : U64 },
 	args : U64,
-	group0 : U64,
-	group1 : U64,
-	group2 : U64,
+	group : U64,
 	# The shapes in the buffers, `count` of them.
 	shapes : U32,
 }
@@ -84,10 +90,10 @@ Scene : {
 Drawn : { a : U32, b : U32, c : U32 }
 
 Play : {
-	solid : Solid,
+	stage : Stage,
+	library : Library,
 	gpu : [Loading, On(Scene)],
 	list : Encoder,
-	size : { width : U32, height : U32 },
 	fly : Fly,
 	last_ns : U64,
 	seen : U64,
@@ -99,20 +105,50 @@ Play : {
 
 Model : { play : Play, note : Str }
 
-frame_spec : Frame.Spec
-frame_spec = RoccoFrame.spec("board", "play", ["drawn", "checks"])
+# One pass into the canvas. 262,144 shapes cast no shadows.
+picture : Stage.Config
+picture = { ..Stage.light_solid, samples: 1, shadows: NoShadows, clear: { r: 0.03, g: 0.04, b: 0.09, a: 1 } }
 
-main = App.{ init!, view, game: Frame.loop(frame_spec, Lens.new(|m| m.play, |m, f| { ..m, play: f(m.play) }), frame_step, out) }
+# Colours of lights are linear.
+sun : Stage.Light
+sun = Sun({ toward: { x: 0.3, y: 1, z: 0.5 }, colour: { x: 1.6, y: 1.6, z: 1.6 }, casts: False })
+
+sky : Stage.Light
+sky = Ambient({ up: { x: 0.36, y: 0.39, z: 0.45 }, down: { x: 0.15, y: 0.13, z: 0.12 } })
+
+# The models of the packs: here the built-in ones only.
+library_config : Library.Config
+library_config = { ..Library.defaults, sheets: 0 }
+
+# The built-in models that the levels of detail draw.
+ball_model : U32
+ball_model = 1
+
+cylinder_model : U32
+cylinder_model = 4
+
+box_model : U32
+box_model = 0
+
+main = App.{ init!, view, game: game_loop }
+
+game_loop : Frame.Loop(Model)
+game_loop = Frame.loop(
+	{ surface: "board", at: "play", labels: ["drawn", "checks"], ui_every_ns: RoccoFrame.ui_every_ns },
+	Lens.new(|m| m.play, |m, f| { ..m, play: f(m.play) }),
+	frame_step,
+	out,
+)
 
 init! : Str, Ctx(Model) => Model
 init! = |_flags, ctx| {
-	ctx.run!(|io| RoccoGpu.run!(io, scene!, |m, note| { ..m, note }))
+	ctx.run!(|io| RoccoGpu.run!(io, load!, |m, note| { ..m, note }))
 	{
 		play: {
-			solid: Solid.new(65536),
+			stage: Stage.new(picture),
+			library: Library.new(library_config).builtin(Models.built_in({})),
 			gpu: Loading,
 			list: Encoder.new({}),
-			size: { width: 800, height: 600 },
 			fly: start,
 			last_ns: 0,
 			seen: 0,
@@ -157,14 +193,16 @@ view_of = |camera, size, meshes|
 # indirect draws. A held step draws again what the last step left.
 frame_step : Play, Frame.Input -> Play
 frame_step = |play, input| {
-	{ solid, gpu, list, size: screen, fly, last_ns, seen, drawn, cpu, checks } = play
+	{ stage, library, gpu, list, fly, last_ns, seen, drawn, cpu, checks } = play
 	dt = if (input.now_ns > last_ns) (input.now_ns - last_ns).min(50000000).to_u32_wrap().to_f32() * 0.000000001 else 0
 	flown = steer(fly, input.controls, dt)
 	camera = camera_of(flown)
+	size = RoccoFrame.size(input)
+	begun = stage.turn().begin(Deep(camera), size).light(sun).light(sky)
 	match gpu {
-		Loading => { solid: solid.begin(camera, screen, Solid.sun).finish(), gpu: Loading, list, size: screen, fly: flown, last_ns: input.now_ns, seen, drawn, cpu, checks }
+		Loading => { stage: begun.finish(), library, gpu: Loading, list, fly: flown, last_ns: input.now_ns, seen, drawn, cpu, checks }
 		On(scene) => {
-			{ store, compiled, meshes, pipeline, args, group0, group1, group2, shapes } = scene
+			{ store, compiled, meshes, handles, lists, args, group, shapes } = scene
 			(gated, gate) = store.turn(Vsync).take(input.readbacks).gate()
 			(answered, run) = match gate {
 				Ready({ view: newest, from: _, to: _ }) => (newest, Bool.True)
@@ -172,7 +210,7 @@ frame_step = |play, input| {
 				Hold => (seen, Bool.False)
 			}
 			fresh = list.reset()
-			shot = view_of(camera, screen, meshes)
+			shot = view_of(camera, { width: size.width, height: size.height }, meshes)
 			(stepped, computed) = if run {
 				written = Cull.params(gated, fresh, shot)
 				gated.step(compiled, written)
@@ -189,18 +227,14 @@ frame_step = |play, input| {
 			} else {
 				(cpu, checks)
 			}
-			pass = solid
-				.begin(camera, screen, Solid.sun)
-				.overlay(computed.bytes())
-				.indirect({ pipeline, group: group0, args, offset: 0 })
-				.indirect({ pipeline, group: group1, args, offset: 20 })
-				.indirect({ pipeline, group: group2, args, offset: 40 })
-				.finish()
+			near = draw_lod(begun, handles, library, group, lists.a, args, 0)
+			middle = draw_lod(near, handles, library, group, lists.b, args, 1)
+			done = draw_lod(middle, handles, library, group, lists.c, args, 2).records(computed.bytes()).finish()
 			{
-				solid: pass,
-				gpu: On({ store: stepped, compiled, meshes, pipeline, args, group0, group1, group2, shapes }),
+				stage: done,
+				library,
+				gpu: On({ store: stepped, compiled, meshes, handles, lists, args, group, shapes }),
 				list: computed,
-				size: screen,
 				fly: flown,
 				last_ns: input.now_ns,
 				seen: answered,
@@ -212,8 +246,19 @@ frame_step = |play, input| {
 	}
 }
 
+# The shapes of one LOD: `list` names their records, and the arguments are those that the
+# culling wrote for it.
+draw_lod : Stage, Models.Handles, Library, U64, U64, U64, U64 -> Stage
+draw_lod = |stage, handles, library, group, list, args, lod|
+	Streams.listed(
+		stage,
+		handles,
+		library,
+		{ model: ball_model, group, slots: { buffer: list, offset: Cull.list_at }, args: { buffer: args, offset: Cull.draw_at(lod) }, casts: False },
+	)
+
 out : Play -> Frame.Out
-out = |play| RoccoFrame.out(play.solid.commands(), 3, Bool.False)
+out = |play| { commands: play.stage.commands(), changed: 3, run: Continue, on_arrival: False }
 
 # Shape `i`: its place in a grid of `columns` columns around the origin, and its size.
 place : U32 -> { center : Vec3.Vec3, size : F32 }
@@ -256,9 +301,10 @@ bound_bytes = |n|
 		|l, b| l |> le(b.center.x.to_bits()) |> le(b.center.y.to_bits()) |> le(b.center.z.to_bits()) |> le(b.radius.to_bits()),
 	)
 
-# The 48-byte instance of each shape (position, colour, rotation, sizes, kind 0).
-instance_bytes : U32 -> List(U8)
-instance_bytes = |n| {
+# The record of each shape, a ball of the built-in models with its own size and colour. The
+# meshes of the other LODs read the same record.
+records : Library, U32 -> List(U8)
+records = |library, n| {
 	var $out = List.with_capacity(48 * n.to_u64())
 	var $i = 0.U32
 	while $i < n {
@@ -266,42 +312,32 @@ instance_bytes = |n| {
 		red = ($i % columns) * 255 // columns
 		blue = ($i // columns) * 255 // (n // columns + 1)
 		colour = 0xFF00_0000 + red + 0x100 * 180 + 0x10000 * blue
-		words = [p.center.x.to_bits(), p.center.y.to_bits(), p.center.z.to_bits(), colour, 0, 0, 0, 0x3F80_0000, p.size.to_bits(), p.size.to_bits(), p.size.to_bits(), 0]
-		$out = words.fold($out, le)
+		look = Look.ball(p.size, colour)
+		$out = Models.record($out, library, look, { x: p.center.x, y: p.center.y, z: p.center.z, qx: 0, qy: 0, qz: 0, qw: 1 })
 		$i = $i + 1
 	}
 	$out
 }
 
-mesh_of : Solid.Mesh -> Cull.Mesh
-mesh_of = |m| {
-	span = Solid.range(m)
-	{ index_count: span.count, first_index: span.first, base_vertex: 0 }
-}
-
-# The GPU objects, then a new target and depth texture at each resize.
-scene! : Io(Model) => Try({}, GpuDevice.Error)
-scene! = |io| {
+# The GPU objects: the stage, the built-in models, the culling and the group that draws.
+load! : Io(Model) => Try({}, GpuDevice.Error)
+load! = |io| {
 	screen = RoccoGpu.open!(io, "board")?
-	{ device, render, surface: _, size } = screen
-	{ scene: solid_scene, camera: camera_buffer } = RoccoGpu.solid!(screen, { limits: [1], clear: { r: 0.03, g: 0.04, b: 0.09, a: 1 } })?
+	{ device, render: _, surface: _ } = screen
+	{ config: stage_config, parts } = RoccoGpu.stage!(screen, picture)?
+	handles = RoccoGpu.models!(screen, stage_config, parts, library_config)?
 	made = match Cull.new!(device, config, |b| b.id) {
 		Ok(m) => m
 		Err(Failed(e)) => return Err(e)
-		Err(Refused(_)) => {
-			io.write!(|m| { ..m, note: "cull refused" })
-			return Ok({})
-		}
+		Err(Refused(_)) => return Err(Invalid("cull refused"))
 	}
 	store = made.store
 	compiled = match Rg.compile!(Gpu.on(device), store, Cull.graph(config)) {
 		Ok(c) => c
 		Err(Failed(e)) => return Err(e)
-		Err(Refused(_)) => {
-			io.write!(|m| { ..m, note: "cull refused" })
-			return Ok({})
-		}
+		Err(Refused(_)) => return Err(Invalid("cull refused"))
 	}
+	library = io.read!(|m| m.play.library)
 	# The shapes that stream 0 (16 bytes a shape) holds, at most `count`: a value that only the
 	# running program has (see `bounds`).
 	shapes = match store.current(0) {
@@ -310,37 +346,26 @@ scene! = |io| {
 			device.write!(bound.buf, 0, bound_bytes(held))?
 			held
 		}
-		Err(_) => {
-			io.write!(|m| { ..m, note: "cull refused" })
-			return Ok({})
-		}
+		Err(_) => return Err(Invalid("cull refused"))
 	}
-	stored = device.upload!({ usage: [Storage], owner: App }, instance_bytes(shapes))?
-	list_pipeline = render.pipeline!(Solid.list_shape(Screen))?
-	(l0, l1, l2) = match (made.lists.get(0), made.lists.get(1), made.lists.get(2)) {
-		(Ok(a), Ok(b), Ok(c)) => (a, b, c)
-		_ => {
-			io.write!(|m| { ..m, note: "cull refused" })
-			return Ok({})
-		}
+	stored = device.upload!({ usage: [Storage], owner: App }, records(library, shapes))?
+	group = RoccoGpu.make!(screen, Streams.listed_group(stage_config, stored.id))?.groups.get(0) ?? 0
+	lists = match (made.lists.get(0), made.lists.get(1), made.lists.get(2)) {
+		(Ok(a), Ok(b), Ok(c)) => { a: a.id, b: b.id, c: c.id }
+		_ => return Err(Invalid("cull refused"))
 	}
-	# The list of a LOD starts after the 256 bytes of its count.
-	group0 = render.bind_group!(list_pipeline, 0, [Buf(camera_buffer, 0, 0), Buf(l0, 256, 0), Buf(stored, 0, 0)])?
-	group1 = render.bind_group!(list_pipeline, 0, [Buf(camera_buffer, 0, 0), Buf(l1, 256, 0), Buf(stored, 0, 0)])?
-	group2 = render.bind_group!(list_pipeline, 0, [Buf(camera_buffer, 0, 0), Buf(l2, 256, 0), Buf(stored, 0, 0)])?
 	on = On({
 		store,
 		compiled,
-		meshes: [mesh_of(Sphere), mesh_of(Cylinder), mesh_of(Cube)],
-		pipeline: list_pipeline.id,
+		meshes: [Streams.mesh_of(library, ball_model, 0), Streams.mesh_of(library, cylinder_model, 0), Streams.mesh_of(library, box_model, 0)],
+		handles,
+		lists,
 		args: made.args.id,
-		group0: group0.id,
-		group1: group1.id,
-		group2: group2.id,
+		group,
 		shapes,
 	})
-	io.write!(|m| { ..m, play: { ..m.play, solid: m.play.solid.ready(solid_scene), gpu: on, size } })
-	RoccoGpu.follow_solid!(io, screen, solid_scene, |m, t| { ..m, play: { ..m.play, solid: m.play.solid.retarget(t.target, t.depth), size: t.size } })
+	io.write!(|m| { ..m, play: { ..m.play, stage: Stage.new(stage_config).install(parts), gpu: on } })
+	Ok({})
 }
 
 view : View(Model)

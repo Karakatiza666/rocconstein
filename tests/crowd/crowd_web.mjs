@@ -139,7 +139,7 @@ const look = (goals, probes = []) =>
       let outside = 0;
       for (let i = 0; i < W * H; i++) {
         const [r, g, b] = rgb(px[i]);
-        const set = r > 150 && g > 60 && g < 200 && b < 90 ? 0 : b > 150 && g > 130 && r < 100 ? 1 : -1;
+        const set = r > 150 && g > 60 && g < 200 && b < 120 ? 0 : b > 150 && g > 130 && r < 120 ? 1 : -1;
         if (set < 0) continue;
         const x = i % W, y = Math.floor(i / W);
         if (x < edge) outside++;

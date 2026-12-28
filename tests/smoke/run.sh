@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # examples/smoke in headless Chromium with WebGPU (SwiftShader): the grid fluid steps and draws
-# on the GPU, a drag adds smoke, at most 2 allocations a turn (tests/smoke/smoke_web.mjs).
+# on the GPU, embers show, a drag adds smoke, at most 2 allocations a turn (tests/smoke/smoke_web.mjs).
 # Usage: tests/smoke/run.sh [checkout] [frames]. The checkout is a roc-boink checkout whose web
 # hosts are built (`zig build host`), with its tools/ (node, Playwright, Chromium). It defaults to
 # .tmp/roc-boink; a given one is linked there. Frames: 1000.

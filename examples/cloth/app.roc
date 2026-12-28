@@ -1,4 +1,5 @@
 app [Model, main] {
+	assets: "../../packages/assets/main.roc",
 	cloth: "../../packages/cloth/main.roc",
 	core: "../../.tmp/roc-boink/packages/core/main.roc",
 	cpu: "../../packages/phys-cpu/main.roc",
@@ -9,8 +10,11 @@ app [Model, main] {
 	phys: "../../packages/phys/main.roc",
 	rb: "../../packages/core/main.roc",
 	rocco: "../../.tmp/rocco/main.roc",
+	stage: "../../packages/stage/main.roc",
 }
 
+import assets.Library
+import assets.Look
 import cloth.Cloth
 import core.App
 import core.Ctx
@@ -23,7 +27,8 @@ import core.Lens
 import core.View
 import cpu.Inline
 import html.Html exposing [attr, el, text_of]
-import draw.Solid
+import draw.Models
+import draw.Streams
 import math.Camera
 import math.Math
 import phys.Phys
@@ -31,19 +36,21 @@ import phys.Sim
 import rb.Store
 import rocco.RoccoFrame
 import rocco.RoccoGpu
+import stage.Stage
 
 # A curtain of `cloth` in a 3D scene (README.md of this folder): pinned at the top, moved
 # by a gusty wind, and pushed by a ball. The ball is a kinematic body of an `phys` world;
 # the cloth mirrors it each step (`Cloth.mirror_all`). The cloth steps on the GPU, and
-# `Solid.mesh_stream` draws its position and normal buffers. One step a frame.
+# `Streams.mesh` of `draw` draws its position and normal buffers. The floor and the ball are
+# models. One step a frame.
 
 step_dt : F32
 step_dt = 0.016666668
 
 # 32 by 24 vertices, 0.1 apart, the top at y = 2.6, held at every fourth top vertex and at
 # the last one.
-config : Cloth.Config
-config = {
+cloth_config : Cloth.Config
+cloth_config = {
 	..Cloth.config(32, 24),
 	origin: { x: -1.55, y: 2.6, z: 0 },
 	pins: [0, 4, 8, 12, 16, 20, 24, 28, 31],
@@ -71,33 +78,29 @@ wind_at = |tick| {
 	{ x: 1.5 * Math.sin(0.6 * t), y: 0, z: 2.5 + 2 * Math.sin(2.3 * t) }
 }
 
-Prop := { x : F32, y : F32, z : F32, look : Solid.Look }.{
+Prop := { x : F32, y : F32, z : F32, look : Look }.{
 	pose3 : Prop -> Store.Pose3
 	pose3 = |p| { x: p.x, y: p.y, z: p.z, qx: 0, qy: 0, qz: 0, qw: 1 }
 
 	alive : Prop -> Bool
 	alive = |_p| True
 
-	look : Prop -> Solid.Look
+	look : Prop -> Look
 	look = |p| p.look
 
 	at : Prop, Phys.Pose -> Prop
 	at = |p, to| { x: to.x, y: to.y, z: to.z, look: p.look }
 }
 
-floor_look : Solid.Look
-floor_look = { mesh: Plane, colour: 0xFF70_6050, sx: 6, sy: 1, sz: 6 }
+floor_look : Look
+floor_look = Look.box(6, 0.05, 6, 0xFF70_6050)
 
-ball_look : Solid.Look
-ball_look = { mesh: Sphere, colour: 0xFF30_D040, sx: ball_radius, sy: ball_radius, sz: ball_radius }
+ball_look : Look
+ball_look = Look.ball(ball_radius, 0xFF30_D040)
 
 # The curtain: red.
 cloth_colour : U32
 cloth_colour = 0xFF30_30D0
-
-# The instance limits of the floor and ball batches, then one record for the curtain.
-limits : List(U32)
-limits = [1, 1, 1]
 
 camera : Camera.Camera
 camera = Camera.look_at({ x: 0, y: 1.6, z: 5.5 }, { x: 0, y: 1.3, z: 0 })
@@ -109,26 +112,48 @@ Fx : Cloth(GpuDevice.Buffer, Encoder.Pipeline)
 # compiler keeps the lists of the cloth shared, and each step allocates.
 Drape : [Loading, On(Curtain)]
 
-Curtain : { fx : Fx, pipeline : U64, indices : U64, count : U32, placed : Bool }
+Curtain : { fx : Fx, handles : Models.Handles, streams : Streams.Handles, a : { positions : U64, normals : U64 }, b : { positions : U64, normals : U64 }, indices : U64, count : U32, placed : Bool }
 
 Play : {
-	solid : Solid,
+	stage : Stage,
+	models : Models,
+	library : Library,
 	list : Encoder,
 	drape : Drape,
 	world : Sim(Inline),
 	bodies : List((Phys.Body, Phys.Shape)),
 	floor : Store(Prop),
 	ball : Store(Prop),
-	size : { width : U32, height : U32 },
 	tick : U32,
 }
 
 Model : { play : Play, note : Str }
 
-frame_spec : Frame.Spec
-frame_spec = RoccoFrame.spec("board", "play", ["tick"])
+# The picture: one pass into the canvas with 4 samples, after a shadow pass that reaches
+# past the floor.
+picture : Stage.Config
+picture = { ..Stage.light_solid, shadows: Cascades({ count: 1, size: 1024, far: 8 }), clear: { r: 0.55, g: 0.7, b: 0.9, a: 1 } }
 
-main = App.{ init!, view, game: Frame.loop(frame_spec, Lens.new(|m| m.play, |m, f| { ..m, play: f(m.play) }), frame_step, out) }
+# Colours of lights are linear.
+sun : Stage.Light
+sun = Sun({ toward: { x: 0.3, y: 1, z: 0.5 }, colour: { x: 1.6, y: 1.6, z: 1.6 }, casts: True })
+
+sky : Stage.Light
+sky = Ambient({ up: { x: 0.36, y: 0.39, z: 0.45 }, down: { x: 0.15, y: 0.13, z: 0.12 } })
+
+# The models of the packs: here the built-in ones only.
+library_config : Library.Config
+library_config = { ..Library.defaults, sheets: 0 }
+
+main = App.{ init!, view, game: game_loop }
+
+game_loop : Frame.Loop(Model)
+game_loop = Frame.loop(
+	{ surface: "board", at: "play", labels: ["tick"], ui_every_ns: RoccoFrame.ui_every_ns },
+	Lens.new(|m| m.play, |m, f| { ..m, play: f(m.play) }),
+	frame_step,
+	out,
+)
 
 # The world of the ball: one kinematic body.
 start_world : {} -> (Sim(Inline), Phys.Body)
@@ -140,19 +165,20 @@ start_world = |{}| {
 
 init! : Str, Ctx(Model) => Model
 init! = |_flags, ctx| {
-	ctx.run!(|io| RoccoGpu.run!(io, scene!, |m, note| { ..m, note }))
+	ctx.run!(|io| RoccoGpu.run!(io, load!, |m, note| { ..m, note }))
 	(world, body) = start_world({})
 	start = ball_at(0)
 	{
 		play: {
-			solid: Solid.new(4096 + Solid.instance_bytes(limits)),
+			stage: Stage.new(picture),
+			models: Models.new(8),
+			library: Library.new(library_config).builtin(Models.built_in({})),
 			list: Encoder.new({}),
 			drape: Loading,
 			world,
 			bodies: [(body, ball_shape)],
-			floor: Store.with_capacity3(1).spawn3({ x: 0, y: 0, z: 0, look: floor_look }).0,
+			floor: Store.with_capacity3(1).spawn3({ x: 0, y: -0.05, z: 0, look: floor_look }).0,
 			ball: Store.with_capacity3(1).spawn3({ x: start.x, y: start.y, z: start.z, look: ball_look }).0,
-			size: { width: 800, height: 600 },
 			tick: 0,
 		},
 		note: "",
@@ -174,8 +200,8 @@ world_step = |world, bodies, tick| {
 
 # One frame: the ball, the cloth step, then the scene with the curtain.
 frame_step : Play, Frame.Input -> Play
-frame_step = |play, _input| {
-	{ solid, list, drape, world, bodies, floor, ball, size, tick } = play
+frame_step = |play, input| {
+	{ stage, models, library, list, drape, world, bodies, floor, ball, tick } = play
 	next = world_step(world, bodies, tick)
 	at =
 		match bodies.first() {
@@ -183,53 +209,54 @@ frame_step = |play, _input| {
 			Err(_) => ball_at(tick)
 		}
 	moved = ball.each(at, |p, to| Prop.at(p, to))
-	scene = solid.begin(camera, size, Solid.sun).batch(floor, 1, 1).batch(moved, 1, 1)
+	begun = stage.turn().begin(Deep(camera), RoccoFrame.size(input)).light(sun).light(sky)
 	empty = list.reset()
 	match drape {
 		Loading => {
-			done = scene.finish()
-			{ solid: done, list: RoccoFrame.commands(empty, done), drape: Loading, world: next, bodies, floor, ball: moved, size, tick: tick + 1 }
+			{ stage: begun.finish(), models, library, list: empty, drape: Loading, world: next, bodies, floor, ball: moved, tick: tick + 1 }
 		}
-		On({ fx, pipeline, indices, count, placed }) => {
+		On({ fx, handles, streams, a, b, indices, count, placed }) => {
 			# The first positions, once. `init` writes into the pen and keeps the cloth.
 			first = if (placed) empty else fx.init(empty)
 			(stepped, computed) = fx.mirror_all(next, bodies).set_wind(wind_at(tick)).step(first, step_dt)
-			done = draw_curtain(scene, stepped, pipeline, indices, count).finish()
-			drape2 = On({ fx: stepped, pipeline, indices, count, placed: True })
-			{ solid: done, list: RoccoFrame.commands(computed, done), drape: drape2, world: next, bodies, floor, ball: moved, size, tick: tick + 1 }
+			(drawn, solids) = models.begin(library, begun.eye_of()).batch(floor, 1).batch(moved, 1).draw(begun, handles)
+			groups = if (stepped.side() == A) a else b
+			done = draw_curtain(solids, streams, handles, groups, indices, count).records(computed.bytes()).finish()
+			drape2 = On({ fx: stepped, handles, streams, a, b, indices, count, placed: True })
+			{ stage: done, models: drawn, library, list: computed, drape: drape2, world: next, bodies, floor, ball: moved, tick: tick + 1 }
 		}
 	}
 }
 
 # The curtain mesh: the buffers of the last step, with the fixed index buffer.
-draw_curtain : Solid, Fx, U64, U64, U32 -> Solid
-draw_curtain = |solid, fx, pipeline, indices, count|
-	match (fx.positions(), fx.normals()) {
-		(Ok(positions), Ok(normals)) =>
-			solid.mesh_stream(
-				{
-					pipeline,
-					positions: { buffer: positions.id, offset: 0 },
-					normals: { buffer: normals.id, offset: 0 },
-					indices: { buffer: indices, format: Index16 },
-					count,
-					colour: cloth_colour,
-				},
-			)
-		_ => solid
-	}
+draw_curtain : Stage, Streams.Handles, Models.Handles, { positions : U64, normals : U64 }, U64, U32 -> Stage
+draw_curtain = |stage, streams, handles, groups, indices, count|
+	Streams.mesh(
+		stage,
+		streams,
+		handles,
+		{
+			groups,
+			positions: Cloth.layout,
+			normals: Cloth.layout,
+			indices: { buffer: indices, format: Index16, count },
+			colour: cloth_colour,
+			casts: True,
+		},
+	)
 
 out : Play -> Frame.Out
-out = |play| RoccoFrame.out(play.list.bytes(), 1, False)
+out = |play| { commands: play.stage.commands(), changed: 1, run: Continue, on_arrival: False }
 
-# The GPU objects, then a new target and depth texture at each resize. The depth texture of the
-# size before is freed at the next resize, so no list of a frame names a freed texture.
-scene! : Io(Model) => Try({}, GpuDevice.Error)
-scene! = |io| {
+# The GPU objects: the stage, the built-in models, the cloth and the groups that draw it.
+load! : Io(Model) => Try({}, GpuDevice.Error)
+load! = |io| {
 	screen = RoccoGpu.open!(io, "board")?
-	{ device, render, surface: _, size } = screen
-	{ scene: solid_scene, camera: _ } = RoccoGpu.solid!(screen, { limits, clear: { r: 0.55, g: 0.7, b: 0.9, a: 1 } })?
-	fx = match Cloth.new!(device, Gpu.on(device), config, |b| b.id) {
+	{ device, render: _, surface: _ } = screen
+	{ config, parts } = RoccoGpu.stage!(screen, picture)?
+	handles = RoccoGpu.models!(screen, config, parts, library_config)?
+	streams = Streams.handles(RoccoGpu.make!(screen, Streams.kit(config))?)
+	fx = match Cloth.new!(device, Gpu.on(device), cloth_config, |b| b.id) {
 		Ok(made) => made
 		Err(Failed(e)) => return Err(e)
 		Err(_) => {
@@ -237,11 +264,18 @@ scene! = |io| {
 			return Ok({})
 		}
 	}
-	cloth_indices = device.upload!({ usage: [Index], owner: App }, Cloth.indices(config))?
-	mesh_pipeline = render.pipeline!(Solid.mesh_shape(Screen, Cloth.mesh_layout))?
-	drape = On({ fx, pipeline: mesh_pipeline.id, indices: cloth_indices.id, count: Cloth.index_count(config), placed: False })
-	io.write!(|m| { ..m, play: { ..m.play, solid: m.play.solid.ready(solid_scene), drape, size } })
-	RoccoGpu.follow_solid!(io, screen, solid_scene, |m, t| { ..m, play: { ..m.play, solid: m.play.solid.retarget(t.target, t.depth), size: t.size } })
+	indices = device.upload!({ usage: [Index], owner: App }, Cloth.indices(cloth_config))?
+	pair = fx.buffers()
+	normals = match fx.normals() {
+		Ok(n) => n.id
+		Err(NoStream) => return Err(Invalid("the cloth has no normals"))
+	}
+	group_a = RoccoGpu.make!(screen, Streams.mesh_groups(config, { positions: pair.a.id, normals }))?
+	group_b = RoccoGpu.make!(screen, Streams.mesh_groups(config, { positions: pair.b.id, normals }))?
+	two = |made| { positions: made.groups.get(0) ?? 0, normals: made.groups.get(1) ?? 0 }
+	curtain = { fx, handles, streams, a: two(group_a), b: two(group_b), indices: indices.id, count: Cloth.index_count(cloth_config), placed: False }
+	io.write!(|m| { ..m, play: { ..m.play, stage: Stage.new(config).install(parts), drape: On(curtain) } })
+	Ok({})
 }
 
 view : View(Model)

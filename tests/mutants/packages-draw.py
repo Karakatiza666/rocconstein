@@ -159,4 +159,7 @@ MUTANTS = [
     ("an arrow straight up has no head", "Gizmo.roc", "if (way.y.abs() > 0.9 * Vec3.length(way))", "if (Bool.False)"),
     ("a line has 6 corners", "Gizmo.roc", "draw({ vertices: 4,", "draw({ vertices: 6,"),
     ("the first line is at 0", "Gizmo.roc", "first_instance: (room.offset // 32).to_u32_wrap()", "first_instance: 0"),
+    ("a stream forgets its origin", "Streams.roc", "origin: s.?origin ?? Vec3.zero", "origin: Vec3.zero"),
+    ("a stream on the ground stands up", "Streams.roc", "Xz(at) => (at, parts.extra + ground)", "Xz(at) => (at, parts.extra + flat)"),
+    ("the origin has y for z", "Streams.roc", ".f32(f.origin.x).f32(f.origin.y).f32(f.origin.z)", ".f32(f.origin.x).f32(f.origin.y).f32(f.origin.y)"),
 ]

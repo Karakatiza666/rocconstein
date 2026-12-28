@@ -1203,6 +1203,23 @@ expect {
 	none == 0 and lost.in_flight() == 0 and lost.trouble().retrying == 4 and ignored == 0 and other.in_flight() == 0 and other.trouble().retrying == 4
 }
 
+# `lost` takes one port away: only its jobs fail, and the other lane still answers.
+expect {
+	(asked, pen) = cache(lanes_conf).look(at_x(5), still, 0).ask(TestPen.{ posts: [] }, 7)
+	left = asked.lost(4)
+	(_, pieces) = left.take(served(pen, 200), 0.U64, |n, _, _| n + 1)
+	left.lane_ports() == [6] and left.in_flight() == 2 and left.trouble().retrying == 2 and pieces == 2
+}
+
+# The loss of a port that is no lane changes nothing, and that of the last lane fails every job.
+expect {
+	(asked, _) = cache(lanes_conf).look(at_x(5), still, 0).ask(TestPen.{ posts: [] }, 7)
+	other = asked.lost(9)
+	none = asked.lost(4).lost(6)
+	other.lane_ports() == [4, 6] and other.in_flight() == 4 and other.trouble().retrying == 0
+		and none.lane_ports() == [] and none.in_flight() == 0 and none.trouble().retrying == 4
+}
+
 # ------------------------------------------------------------ one world, whenever the cells arrive
 
 Trip : { zone : Zone, spots : List(Zone.Spot), seen : U64 }

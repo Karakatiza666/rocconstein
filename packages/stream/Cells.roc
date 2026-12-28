@@ -201,11 +201,16 @@ Cells :: {
 	## `mesh` section from the mail. An answer for a cell that no longer waits for it is dropped. A
 	## lost or damaged answer is a `Retry` failure.
 	take : Cells, m, a, (a, Cells.Piece, m -> a) -> (Cells, a)
-		where [m.fold : m, { cells : Cells, acc : a }, ({ cells : Cells, acc : a }, Cells.Mail -> { cells : Cells, acc : a }) -> { cells : Cells, acc : a }, m.u32_at : m, U64 -> U32, m.copy_into : m, U64, U32, List(U8), U64 -> List(U8)]
+		where [m.fold : m, Cells.Reading(m, a), (Cells.Reading(m, a), Cells.Mail -> Cells.Reading(m, a)) -> Cells.Reading(m, a), m.u32_at : m, U64 -> U32, m.copy_into : m, U64, U32, List(U8), U64 -> List(U8)]
 	take = |cells, mail, init, f| {
-		done = mail.fold(mail_fold_start(cells, init), |acc, r| one_answer(acc, r, mail, f))
+		# `one_answer` gets `mail` and `f` in its state. With a closure that holds `f`, the compiler
+		# (nightly-2026-12-16) copies the whole game in each turn of `Kit`.
+		done = mail.fold({ cells, acc: init, mail, f }, one_answer)
 		(done.cells, done.acc)
 	}
+
+	## Engine: the state of `take` between two answers.
+	Reading(m, a) : { cells : Cells, acc : a, mail : m, f : (a, Cells.Piece, m -> a) }
 
 	## The answer of a cell from `next`, or the file of an authored cell. A damaged one is a
 	## `Retry` failure, and one that was made for another seed is dropped. The `mesh` section is not kept: the loader uploads it from its own list
@@ -392,28 +397,25 @@ Cells :: {
 refuse : Cells, U64 -> Cells
 refuse = |cells, stamp| cells.failed(stamp, Retry)
 
-mail_fold_start : Cells, a -> { cells : Cells, acc : a }
-mail_fold_start = |cells, acc| { cells, acc }
-
-one_answer : { cells : Cells, acc : a }, Cells.Mail, m, (a, Cells.Piece, m -> a) -> { cells : Cells, acc : a }
+one_answer : Cells.Reading(m, a), Cells.Mail -> Cells.Reading(m, a)
 	where [m.u32_at : m, U64 -> U32, m.copy_into : m, U64, U32, List(U8), U64 -> List(U8)]
-one_answer = |{ cells, acc }, r, mail, f| {
+one_answer = |{ cells, acc, mail, f }, r| {
 	if !cells.listens(r.tag) or !cells.waits_on(r.stamp, r.tag) {
-		return { cells, acc }
+		return { cells, acc, mail, f }
 	}
 	if r.status != 200 {
-		return { cells: cells.failed(r.stamp, Retry), acc }
+		return { cells: cells.failed(r.stamp, Retry), acc, mail, f }
 	}
 	parsed = Lane.sections(r.len.to_u64(), r.at, mail, |m, at| m.u32_at(r.at + at))
 	# The answer of an old world, to the same stamp of a cache before this one: the answer of
 	# this world can follow.
 	if parsed != Err(BadAnswer) and cells.other_world(Lane.made_for(mail, |m, at| m.u32_at(r.at + at))) {
-		return { cells, acc }
+		return { cells, acc, mail, f }
 	}
 	(after, piece) = cells.fill(r.stamp, parsed, |into, span, to| mail.copy_into(span.at, span.len, into, to))
 	match piece {
-		Piece(p) => { cells: after, acc: f(acc, p, mail) }
-		Dropped => { cells: after, acc }
+		Piece(p) => { cells: after, acc: f(acc, p, mail), mail, f }
+		Dropped => { cells: after, acc, mail, f }
 	}
 }
 

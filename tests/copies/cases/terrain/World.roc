@@ -32,6 +32,7 @@ World :: [].{
 			Ok(c) => c
 			Err(_) => crash "the cache was refused"
 		}
+		conf : Terrain.Config
 		conf = { edge: 32, slots, materials: [{ colour: 0xFF30A040, rough: 1 }] }
 		parts = { ..Stage.no_parts, records: 9, frame: 6, view_group: 7, lit_group: 8 }
 		made = { pipelines: [101, 102], buffers: [201, 202, 203], textures: [], samplers: [], groups: [301, 302] }

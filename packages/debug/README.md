@@ -18,7 +18,7 @@ tools = {
 }
 ```
 
-The model keeps a `Debug.State`, made by `Debug.new(spec)`. In each turn that steps the game:
+A game on `Kit` of `rocco` writes `debug: Kit.debug(tools, ink)` in its spec, and `Kit` does the rest. In a game with no `Kit`, the model keeps a `Debug.State`, made by `Debug.new(spec)`. In each turn that steps the game:
 
 ```roc
 # The counters of the turn before, from the frame input

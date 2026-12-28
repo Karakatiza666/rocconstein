@@ -22,4 +22,5 @@ MUTANTS = [
     ("the largest request is the last one", "Debug.roc", "largest: largest.max(c.largest),", "largest: c.largest,"),
     ("the lines of a profile are the full ones", "Debug.roc", "} else if state.run != Off {", "} else if state.run != Off and state.open == False {"),
     ("the entity is the next one", "Debug.roc", "found: if (at == index)", "found: if (at == index + 1)"),
+    ("a closed panel draws its groups", "Debug.roc", "if (state.open) state.groups else 0", "state.groups"),
 ]

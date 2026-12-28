@@ -98,6 +98,10 @@ Debug :: [].{
 		idle: no_runs,
 	}
 
+	## A closed panel of no game, for a model before `new`. It allocates nothing.
+	none : Debug.State
+	none = { open: False, chosen: 0, selected: None, groups: 0, gap_ns: 0, last: NoStats, run: Off, rows: [], idle: no_runs }
+
 	is_open : Debug.State -> Bool
 	is_open = |s| s.open
 
@@ -189,6 +193,10 @@ Debug :: [].{
 	## Whether the game draws the group: only while the panel is open.
 	shows : Debug.State, U64 -> Bool
 	shows = |state, group| state.open and state.groups.shr_wrap(group.to_u8_wrap()).bitwise_and(1) == 1
+
+	## The groups that the game draws, a bit for each place in `groups`. 0 while the panel is closed.
+	drawn_groups : Debug.State -> U64
+	drawn_groups = |state| if (state.open) state.groups else 0
 
 	# ---- what was measured
 
@@ -481,6 +489,13 @@ expect {
 expect {
 	(state, game) = drive(Debug.profile(Debug.new(test_spec), 3, Run), start({}), 99, Idle, 3)
 	Debug.lines(state, test_tools, test_spec, game) == ["profiling"]
+}
+
+# The groups of an open panel, and of a closed one. The panel of no game is closed.
+expect {
+	(state, g) = open_panel({})
+	on = Debug.toggle_group(Debug.toggle_group(state, 0), 2)
+	Debug.drawn_groups(on) == 5 and Debug.drawn_groups(Debug.toggle(on, g).0) == 0 and !Debug.is_open(Debug.none)
 }
 
 # A close in the middle of a profile gives the mode back.

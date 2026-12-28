@@ -24,7 +24,7 @@ stage2 = Particles.draw(stage1, art, fx2, Blend(0)).records(pen2.bytes())
 
 - A style with `Picture(cell)` shows a picture of a `Book`. Give the group of `Draw.handles` to `Particles.with_pages`. Without it, the picture is a white box.
 - For a 2D game, set `space: Flat`, and gravity and walls in the units of the field. The field has y down, so gravity has a positive y.
-- `Direct` and `Flat` show at most white, so `light` above 1 has an effect with bloom in `Hdr` most of all.
+- A `light` above 1 makes sparks brighter. `Direct` and `Flat` stop at white. In `Hdr` with bloom, light above white also spreads.
 
 ## Kernels
 

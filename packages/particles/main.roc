@@ -10,6 +10,6 @@ package
 		math: "../math/main.roc",
 		phys: "../phys/main.roc",
 		prims: "../gpu-prims/main.roc",
-		stage: "../stage/main.roc",
 		roc: "nightly-2026-12-16-0107675",
+		stage: "../stage/main.roc",
 	}

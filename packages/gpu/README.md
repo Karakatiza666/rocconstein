@@ -14,7 +14,7 @@ package does not import the platform, so `Gfx` repeats the structure of `Render.
 A kernel can come from a Roc function of one item. The same function then runs on the CPU, so the kernel needs no second version by hand. `Gen` writes the files. `packages/particles` is an example.
 
 1. Write the function in a module of the package, for example `Steps.step`. It takes the index of the item and a record of inputs, reads the inputs with their method `at`, and returns one item. Each record in a buffer has a named type of that module. Its fields are `F32`, `I32`, `U32`, `Bool`, or records and tuples of them.
-2. List the kernels in `kernels.roc` beside it, with the bindings as `Wgsl.Buffer` types. `sources` has the text of the module and of each module that it imports.
+2. List the kernels in `kernels.roc` beside it, with the bindings as `Wgsl.Buffer` types. `sources` has the text of the module and of each module that it imports. All of them are in the folder of the package: a kernel cannot use `math`, because a bundle holds only its own files.
 3. Run `ROC_REIFY=<reify compiler> scripts/kernels.sh PACKAGE` and commit the output: one `.wgsl` for each kernel and the module `StepsGpu`.
 
 Only step 3 needs the reify compiler. The output has a hash of its sources and of itself, and `StepsGpu` has an `expect` that compares them. So `roc test` fails after a change of `Steps.roc` without step 3, and after a change of the output by hand. `scripts/kernels.sh --check` compares the whole output.

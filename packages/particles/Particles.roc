@@ -2,6 +2,7 @@ import gpu.Cpu
 import gpu.Gfx
 import gpu.Rg
 import gpu.Words
+import math.Camera
 import math.Math
 import math.Vec3
 import phys.Phys
@@ -798,12 +799,15 @@ art : Particles.Handles
 art = { world: 40, over: 41, records: 42, pages: 43, a: 44, b: 45 }
 
 drawn : Run, Particles.Handles, Stage.Phase -> List(U32)
-drawn = |r, h, phase|
-	Words.words_of(
-		Particles.draw(Stage.new(flat_stage).install(Stage.no_parts).turn().begin(Field({ width: 10, height: 10 }), { width: 10, height: 10, scale: 1 }), h, r.fx, phase)
-			.finish()
-			.commands(),
-	)
+drawn = |r, h, phase| drawn_on(flat_stage, r, h, phase)
+
+# With a sun, so that a stage with shadows has the pass for them.
+drawn_on : Stage.Config, Run, Particles.Handles, Stage.Phase -> List(U32)
+drawn_on = |on, r, h, phase| {
+	eye = Deep(Camera.look_at({ x: 0, y: 2, z: -9 }, Vec3.zero))
+	lit = Stage.new(on).install(Stage.no_parts).turn().begin(eye, { width: 10, height: 10, scale: 1 }).light(Sun({ toward: vec(1, 2, 0), colour: Vec3.one, casts: True }))
+	Words.words_of(Particles.draw(lit, h, r.fx, phase).finish().commands())
+}
 
 holds : List(U32), List(U32) -> Bool
 holds = |list, part| {
@@ -827,10 +831,11 @@ expect {
 	holds(drawn(r, art, Blend(0)), draw_words(40, 44)) and holds(drawn(r1, art, Opaque), draw_words(40, 45)) and holds(drawn(advance(r1, 0.5), art, Screen), draw_words(41, 44)) and holds(drawn(r, art, Over), draw_words(41, 44))
 }
 
+# Nothing before the load, and no shadows.
 expect {
 	r = run_of(bare(8))
 	empty = drawn(r, Particles.no_handles, Blend(0))
-	drawn(r, art, Casters) == empty and !holds(empty, [0x0005_0107, 4, 8])
+	!holds(empty, [0x0005_0107, 4, 8]) and !holds(drawn_on(Stage.solid, r, art, Casters), [0x0005_0107, 4, 8]) and holds(drawn_on(Stage.solid, r, art, Opaque), draw_words(40, 44))
 }
 
 # The kit has the slots of the pipelines, the styles in 512 bytes, and a group for each buffer.

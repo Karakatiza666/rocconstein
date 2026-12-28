@@ -79,4 +79,22 @@ MUTANTS = [
     ("refused indirect words still run", "Cpu.roc", "if cpu.indirect == bad_args {", "if Bool.False {"),
     ("an indirect dispatch may write its words", "Cpu.roc", "if $writes_args {", "if Bool.False {"),
     ("an unaligned indirect offset passes", "Cpu.roc", "if offset % 4 != 0 {", "if Bool.False {"),
+
+    # Gen.roc
+    ("Gen: the hash skips the sources", "Gen.roc", "hash([version].concat(inputs.join_map(|f| [f.path, f.text])))", "hash([version])"),
+    ("Gen: the hash joins its texts", "Gen.roc", "mix(text.to_utf8().fold(h, mix), 0xFF.U8)", "text.to_utf8().fold(h, mix)"),
+    ("Gen: an edited shader passes", "Gen.roc", "hash(wgsl.map(|f| f.text).append(body))", "hash([body])"),
+    ("Gen: an edited module passes", "Gen.roc", "hash(wgsl.map(|f| f.text).append(body))", "hash(wgsl.map(|f| f.text))"),
+    ("Gen: a missing source passes", "Gen.roc", "if !names.contains(file) {", "if Bool.False {"),
+    ("Gen: a source of another package passes", "Gen.roc", "if f.path.contains(\"/\") {", "if Bool.False {"),
+    ("Gen: another output passes", "Gen.roc", "if s.role != Input and", "if Bool.False and"),
+    ("Gen: an unnamed record passes", "Gen.roc", "if name.starts_with(\"S_\") {", "if Bool.False {"),
+    ("Gen: two layouts with one name pass", "Gen.roc", "if (t.fields != s.fields) return", "if (Bool.False) return"),
+    ("Gen: the name of a record with a Bool", "Gen.roc", "s.type_name.drop_suffix(\"_s\")", "s.type_name"),
+    ("Gen: a Bool is a word", "Gen.roc", "\"Words.get${from} != 0\"", "\"Words.get${from}\""),
+    ("Gen: an F32 is written as a word", "Gen.roc", "F32 => \"${from}.to_bits()\"", "F32 => from"),
+    ("Gen: a tuple is a record", "Gen.roc", "if (is_tuple(names)) \"(${list})\" else", "if (Bool.False) \"\" else"),
+    ("Gen: no items for no groups", "Gen.roc", "\t\tif d.groups.z == 0 {", "\t\tif Bool.False {"),
+    ("Gen: the items ignore the rows", "Gen.roc", " * d.groups.y.to_u64()).min(len)", ").min(len)"),
+    ("Gen: more items than the output", "Gen.roc", "d.groups.y.to_u64()).min(len)", "d.groups.y.to_u64())"),
 ]

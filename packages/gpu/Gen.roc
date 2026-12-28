@@ -34,7 +34,8 @@ Gen :: [].{
 
 	## `from`: the source module `M`. The output module is `MGpu`. `gpu`: the short name of
 	## this package in the header of the caller. `tool`: the file that lists the kernels.
-	## `sources`: the file of `M` and of each module that it imports, directly or not.
+	## `sources`: the file of `M` and of each module that it imports, directly or not. All are in
+	## the folder of the package, because a bundle has no other files.
 	Spec : { from : Str, gpu : Str, kernels : List(Gen.Kernel), tool : Gen.File, sources : List(Gen.File) }
 
 	## The files to commit. A text says why there are none.
@@ -132,8 +133,11 @@ output_hash = |wgsl, body| hash(wgsl.map(|f| f.text).append(body))
 # A change in a module that is not in `sources` would not be found.
 check_imports : List(Gen.File) -> Try({}, Str)
 check_imports = |sources| {
-	names = sources.map(|f| f.path.split_on("/").last() ?? "")
+	names = sources.map(|f| f.path)
 	for f in sources {
+		if f.path.contains("/") {
+			return Err("${f.path} is not in the folder of the package, so the package could not be bundled. Write what the kernel needs in a module beside it")
+		}
 		for line in f.text.split_on("\n") {
 			if line.starts_with("import ") and !line.starts_with("import \"") {
 				word = line.drop_prefix("import ").split_on(" ").first() ?? ""
@@ -430,7 +434,7 @@ walk = {
 	gpu: "g",
 	kernels: [made_of([bone, number("in_params", "f32", F32), number("in_turns", "i32", I32), result_of(bone)])],
 	tool: { path: "kernels.roc", text: "app\nimport other.Thing\n" },
-	sources: [{ path: "Walk.roc", text: "import math.Quat\nimport \"a.txt\" as a : Str\n" }, { path: "../math/Quat.roc", text: "Quat\n" }],
+	sources: [{ path: "Walk.roc", text: "import Turn\nimport \"a.txt\" as a : Str\n" }, { path: "Turn.roc", text: "Turn\n" }],
 }
 
 text_at : Gen.Spec, U64 -> Str
@@ -478,7 +482,7 @@ expect {
 	own = text_at(walk, 1)
 	other = [{ path: "walk.wgsl", text: "fn main() { }\n" }]
 	Gen.check({ sources: inputs, wgsl, own }) == Ok({})
-		and Gen.check({ sources: [walk.tool, { path: "Walk.roc", text: "import math.Quat\n" }].concat(walk.sources.drop_first(1)), wgsl, own }) == Err(Stale)
+		and Gen.check({ sources: [walk.tool, { path: "Walk.roc", text: "import Turn\n" }].concat(walk.sources.drop_first(1)), wgsl, own }) == Err(Stale)
 		and Gen.check({ sources: inputs, wgsl: other, own }) == Err(Edited)
 		and Gen.check({ sources: inputs, wgsl, own: "${own} " }) == Err(Edited)
 		and Gen.check({ sources: inputs, wgsl, own: "" }) == Err(Stale)
@@ -494,7 +498,8 @@ expect {
 		Err(text) => text
 	}
 	with_slots = |slots| why({ ..walk, kernels: [made_of(slots)] })
-	why({ ..walk, sources: walk.sources.take_first(1) }) == "Walk.roc imports math.Quat: add the text of Quat.roc to `sources`"
+	why({ ..walk, sources: walk.sources.take_first(1) }) == "Walk.roc imports Turn: add the text of Turn.roc to `sources`"
+		and why({ ..walk, sources: walk.sources.append({ path: "../math/Quat.roc", text: "" }) }).starts_with("../math/Quat.roc is not in the folder")
 		and with_slots([bone, { ..result_of(bone), name: "out_a" }]) == "walk: a kernel returns one item for its index. `out_a` is another kind of output"
 		and with_slots([{ ..result_of(bone), role: Scatter }]).contains("another kind of output")
 		and with_slots([{ ..bone, type_name: "S_0123" }]) == "walk: the items of `in_bones` have no named type. Declare one in the source module"

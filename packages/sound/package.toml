@@ -1,0 +1,4 @@
+description = "Voices, buses and music of a game as commands of one audio mixer, safe under rollback"
+tags = ["game", "audio", "sound", "rollback"]
+license = "UPL-1.0"
+docs = "https://github.com/Karakatiza666/rocconstein/tree/main/packages/sound"

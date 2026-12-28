@@ -107,14 +107,26 @@ Loop :: [].{
 			b.take : b, m, Sim.Seen, (Sim.Seen, Wire.Arrival, src -> Sim.Seen) -> (b, Sim.Seen),
 			src.u32_at : src, U64 -> U32,
 		]
-	effects = |name, sim, react| Game.custom(
+	effects = |name, sim, react| Loop.effects_from(name, sim, |y| y.mail, react)
+
+	## `effects` for a world whose answers are not in the mail: `from` reads them. A world on the
+	## GPU takes the readbacks of the frame, which `RoccoFrame.readbacks` reads.
+	effects_from : Str, Game.Lens(w, Sim(b), Loop.Lent(p, m, k), Loop.Lent(p, m, k)), (Loop.Lent(p, m, k) -> n), (Game.World(w, ev, c), Game.Ctx(i), Phys.Event -> Game.World(w, ev, c)) -> Game.Phase(w, i, ev, c, Loop.Lent(p, m, k))
+		where [
+			b.send : b, p, U64, List(U8) -> (b, p),
+			b.take : b, n, Sim.Seen, (Sim.Seen, Wire.Arrival, src -> Sim.Seen) -> (b, Sim.Seen),
+			src.u32_at : src, U64 -> U32,
+		]
+	effects_from = |name, sim, from, react| Game.custom(
 		{
 			name,
-			turn: |w, x| turn_of(sim, w, x),
+			turn: |w, x| sim(w, x, |s, y| (Link.turn(s, y.kind, from(y)), y)),
 			ready: |w, x, _| (w, x, True),
 			run: |g, x, ctx| {
+				# Taken before the call, which has `x` to itself.
+				answers = from(x)
 				(g2, y) = g.through(sim, x, |s, { post, mail, kind, cache, events, go, view, lost, step }| {
-					(s2, post2, found) = Link.fx(s, post, mail, events.clear())
+					(s2, post2, found) = Link.fx(s, post, answers, events.clear())
 					(s2, { post: post2, mail, kind, cache, events: found, go, view, lost, step })
 				})
 				(react_all(g2, react, ctx, y.events, 0), y)

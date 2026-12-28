@@ -34,7 +34,13 @@ An agent has no rotation, so a model that has a front does not turn to where it 
 
 ## Determinism
 
-The field is integer work, so it has the same words on the GPU and on the CPU executor. Steering is F32 and can differ between devices. `Settle` reads one count back, with the latency of the config.
+| Compared | `Field` | `Steer` |
+| --- | --- | --- |
+| Two runs on one GPU and driver | the same bits | the same bits |
+| Two different GPUs | the same bits | not the same bits. The last bits differ, and the difference grows with the steps |
+| A GPU and the CPU executor | the same bits | as for two GPUs. The bits are equal on SwiftShader, which rounds as the CPU does |
+
+On every GPU, an agent stays in the field and below its speed limit. In `tests/gpu`, the agents on an AMD RDNA 3 GPU stay within 1 mm of the CPU for 40 steps. `Settle` reads one count back, with the latency of the config.
 
 ## Measured capacity
 

@@ -48,7 +48,15 @@ A particle has 32 bytes, in the order of the names: `life`, `look`, `vx`, `vy`, 
 
 ## Determinism
 
-Cosmetic only. The CPU executor runs the Roc functions that the kernels come from. Results on a GPU can differ between devices.
+The particles are for the picture. Do not let the game state depend on them.
+
+| Compared | What holds |
+| --- | --- |
+| Two runs on one GPU and driver | the same bits |
+| Two different GPUs | not the same bits. The last bits differ, and with contacts the difference grows quickly |
+| A GPU and the CPU executor | the same as for two GPUs. The bits are equal on SwiftShader, which rounds as the CPU does |
+
+The CPU executor runs the Roc functions that the kernels come from. In `tests/gpu`, the mean speed of the cloud on an AMD RDNA 3 GPU stays within 0.01 of the CPU, and its energy within 1 percent. A single particle with contacts can be elsewhere.
 
 ## Measured capacity
 

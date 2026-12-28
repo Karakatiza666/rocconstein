@@ -42,7 +42,15 @@ A step of `s` substeps of `i` iterations is `s * (i + 1) + 1` dispatches: 33 wit
 
 ## Determinism
 
-Cosmetic only. The CPU executor is the test oracle. Results on a GPU can differ between devices (the last bits).
+The cloth is for the picture. Do not let the game state depend on it.
+
+| Compared | What holds |
+| --- | --- |
+| Two runs on one GPU and driver | the same bits |
+| Two different GPUs | not the same bits. `solve` differs in the last bits after one dispatch, and the difference grows with the steps |
+| A GPU and the CPU executor | the same as for two GPUs. The bits are equal on SwiftShader, which rounds as the CPU does |
+
+On every GPU, a free vertex stays above the ground and a pinned vertex keeps its place. In `tests/gpu`, the curtain on an AMD RDNA 3 GPU stays within 1 cm of the CPU for 30 steps.
 
 ## Measured capacity
 

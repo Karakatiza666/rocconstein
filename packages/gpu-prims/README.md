@@ -17,7 +17,12 @@ Reduce, exclusive sum, compaction, uniform grid, sorts and a linear BVH (`Lbvh`)
 
 ## Determinism
 
-Integer and min and max work has the same bits on the GPU and on the CPU executor. `Lbvh` ray answers have the same bits on a device that does not flush subnormal numbers.
+| Compared | What holds |
+| --- | --- |
+| Two runs on one GPU and driver | the same bits |
+| Two different GPUs, or a GPU and the CPU executor | the same bits for integer work and for F32 minimum and maximum. `Lbvh` ray answers have the same bits on a device that does not flush subnormal numbers |
+
+`grid_scatter` writes the slots of one cell in any order, and that order can change between runs. `grid_cell_sort` puts them in rising order, so read the grid after that pass.
 
 ## Measured capacity
 

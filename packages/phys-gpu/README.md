@@ -37,7 +37,15 @@ A draw from the buffer shows the newest step. It does not interpolate. `examples
 
 ## Determinism
 
-`Device`: the same bits on one adapter and driver, not across devices, so it does not serve a `Lockstep` gameplay world. The CPU executor runs the Roc twin of each kernel. In 3D, it and the CPU world differ within the tolerances of `phys-conformance`.
+`Device`: a world does not serve `Lockstep` gameplay, because its bits depend on the GPU.
+
+| Compared | What holds |
+| --- | --- |
+| Two runs on one GPU and driver | the same bits, contacts and events included |
+| Two different GPUs | not the same bits. The last bits differ, and the difference grows with the steps. A contact can begin a step earlier or later |
+| A GPU and the CPU executor | the same as for two GPUs. The bits are equal on SwiftShader, which rounds as the CPU does |
+
+In `tests/gpu`, the bodies of short scenes on an AMD RDNA 3 GPU stay within 1 cm of the CPU. The bodies of a pile stay above the floor and between the walls. Two of them overlap by less than 0.15 m in 2D and 0.02 m in 3D. In 3D, the CPU executor and the CPU world differ within the tolerances of `phys-conformance`.
 
 ## Measured capacity
 

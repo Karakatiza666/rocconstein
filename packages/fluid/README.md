@@ -57,7 +57,15 @@ The params and colliders are written only when they change.
 
 ## Determinism
 
-Cosmetic only. The CPU executor is the test oracle. Results on a GPU can differ between devices.
+The fluid is for the picture. Do not let the game state depend on it.
+
+| Compared | What holds |
+| --- | --- |
+| Two runs on one GPU and driver | the same bits |
+| Two different GPUs | not the same bits. A dispatch differs in the last bits, and the difference grows with the steps |
+| A GPU and the CPU executor | the same as for two GPUs. The bits are equal on SwiftShader, which rounds as the CPU does |
+
+On every GPU, the particles of `Sph` stay in the box and below `max_speed`. In `tests/gpu`, the mean speed of the particles on an AMD RDNA 3 GPU stays within 0.01 of the CPU, and their energy within 2 percent.
 
 ## Measured capacity
 

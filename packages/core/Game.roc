@@ -1,38 +1,150 @@
+import Cues
+import Events
+import Out
 import Store
 
-## The fixed-step game of rocconstein. A game is a user record `w` with its stores, and a spec
-## (a top-level constant, never written) that names the stores, the systems, the HUD numbers and
-## `react`. The engine runs the fixed steps of a frame and computes which labels changed, so a
-## game returns no mask and keeps no old world for a compare.
+## The fixed-step game: one spec record that names the entity stores, the phases of a step and
+## the HUD numbers. The game runs whole steps of `step_ns`, so the simulation does not depend on
+## the frame rate, and the frame draws between two steps (`alpha`). It holds no IO: the frame loop
+## of the platform gives it the time and the input.
 ##
-## Each fixed step: the pose of each entity is kept as its start pose, the systems run in spec
-## order (one per-entity function each), `react` runs once, and the dead entities are swept.
-## The input of the frame reaches the first step only (`first`); later steps of the same frame
-## get `later`, so an edge (a key press) counts once.
+## The order of one step:
+## 1. Each phase is asked if it is ready. If one is not, the step does not run and `held` is true.
+## 2. Each store keeps the poses of its entities for drawing.
+## 3. The phases run, in the order of the spec.
+## 4. The dead entities leave their stores, and the hook of `store_gone` runs for each.
 ##
-## ```roc
-## spec = { step_ns: 8333333, max_steps: 4, stores: [Game.store("rocks", rocks)], systems: [Game.system(rocks, Rock.step)], huds: [Game.hud("wave", |w| w.wave)], react }
-## ```
+## Changes are in place, with no allocation, as long as nothing else holds the store. So a
+## handler changes a store through a lens (`World.over`, `over_with`, `update`), and never folds
+## over a store with the world as the start value: that copies the store.
+##
+## Give a spec and the lenses at the top level a type annotation. Without one, the list of phases
+## is built again at each use.
 Game :: [].{
 
-	## A lens on a part of the user record: one record update in `over` (the in-place form).
-	Lens(s, a) : { get : s -> a, over : s, (a -> a) -> s }
+	## The place of a part `a` in the user record, as one function: it gives the part and a value
+	## to `f`, and puts the changed part back. Leave `b` and `c` as type variables, so that one
+	## lens serves every use:
+	##
+	##     rocks : Game.Lens(W, Store(Rock), b, c)
+	##     rocks = |w, b, f| {
+	##         (a, c) = f(w.rocks, b)
+	##         ({ ..w, rocks: a }, c)
+	##     }
+	Lens(w, a, b, c) : w, b, (a, b -> (a, c)) -> (w, c)
 
-	## What a system and `react` get in a fixed step. `dt`: the step in seconds. `tick`: the
-	## number of the step, from 1. `input`: the frame's `first` in its first step, else `later`.
-	## The `first` of a frame that runs no step is kept for the next frame's first step, joined
-	## with that frame's `first` by `merge` of the spec, so no press is lost.
+	## `dt`: the length of a step in seconds. `tick`: the number of the step, from 1.
 	Ctx(i) : { dt : F32, tick : U64, input : i }
 
-	## The game part of a model: the user record and the engine. Structural, so that a hole
-	## reads `game.user.wave`.
-	State(w, i) : { user : w, engine : Game.Engine(i) }
+	## What a handler gets and gives back: the user record, the events that wait and the cues. It
+	## is opaque, because a store that a handler takes out of it is copied at the next change.
+	World(w, ev, c) :: { user : w, events : Events(ev), cues : Cues(c) }.{
 
-	## The clock, the step count, the kept input and the tables of the changed labels. Opaque.
+		## A number or another small value of the user record. Not a store: see `over_with`.
+		read : Game.World(w, ev, c), (w -> a) -> a
+		read = |g, f| f(g.user)
+
+		## Change scalars of the user record.
+		edit : Game.World(w, ev, c), (w -> w) -> Game.World(w, ev, c)
+		edit = |{ user, events, cues }, f| { user: f(user), events, cues }
+
+		## Change a part in place.
+		over : Game.World(w, ev, c), Game.Lens(w, a, {}, {}), (a -> a) -> Game.World(w, ev, c)
+		over = |{ user, events, cues }, lens, f| {
+			(user2, _) = lens(user, {}, |a, u| (f(a), u))
+			{ user: user2, events, cues }
+		}
+
+		## Change a part in place, with something read from the rest of the record, such as another
+		## store.
+		over_with : Game.World(w, ev, c), Game.Lens(w, a, r, {}), (w -> r), (a, r -> a) -> Game.World(w, ev, c)
+		over_with = |{ user, events, cues }, lens, get, f| {
+			(user2, _) = lens(user, get(user), |a, r| (f(a, r), {}))
+			{ user: user2, events, cues }
+		}
+
+		## Change a part in place and get an answer from it, such as a new body or id.
+		ask : Game.World(w, ev, c), Game.Lens(w, a, {}, b), (a -> (a, b)) -> (Game.World(w, ev, c), b)
+		ask = |{ user, events, cues }, lens, f| {
+			(user2, b) = lens(user, {}, |a, _| f(a))
+			({ user: user2, events, cues }, b)
+		}
+
+		## An event for the next `Game.on` phase.
+		emit : Game.World(w, ev, c), ev -> Game.World(w, ev, c)
+		emit = |{ user, events, cues }, ev| { user, events: events.emit(ev), cues }
+
+		## A cue for the outside. `from`: the entity that it belongs to (`id.key()`), or 0.
+		cue : Game.World(w, ev, c), U64, c -> Game.World(w, ev, c) where [c.index : c -> U64]
+		cue = |{ user, events, cues }, from, what| { user, events, cues: cues.put(from, what) }
+
+		## `ask` with `Store.spawn` gives the id of the new entity.
+		spawn : Game.World(w, ev, c), Game.Lens(w, Store(e), {}, {}), e -> Game.World(w, ev, c) where [e.pose : e -> Store.Pose]
+		spawn = |g, lens, item| g.over(lens, |s| s.spawn(item).0)
+
+		spawn3 : Game.World(w, ev, c), Game.Lens(w, Store(e), {}, {}), e -> Game.World(w, ev, c) where [e.pose3 : e -> Store.Pose3]
+		spawn3 = |g, lens, item| g.over(lens, |s| s.spawn3(item).0)
+
+		## `n` entities, each made from `from` and its number, from 0.
+		spawn_n : Game.World(w, ev, c), Game.Lens(w, Store(e), {}, {}), U64, a, (a, U64 -> e) -> Game.World(w, ev, c) where [e.pose : e -> Store.Pose]
+		spawn_n = |g, lens, n, from, make| g.over(
+			lens,
+			|s| {
+				var $s = s
+				var $i = 0.U64
+				while $i < n {
+					$s = $s.spawn(make(from, $i)).0
+					$i = $i + 1
+				}
+				$s
+			},
+		)
+
+		## `spawn_n` for entities in 3D.
+		spawn_n3 : Game.World(w, ev, c), Game.Lens(w, Store(e), {}, {}), U64, a, (a, U64 -> e) -> Game.World(w, ev, c) where [e.pose3 : e -> Store.Pose3]
+		spawn_n3 = |g, lens, n, from, make| g.over(
+			lens,
+			|s| {
+				var $s = s
+				var $i = 0.U64
+				while $i < n {
+					$s = $s.spawn3(make(from, $i)).0
+					$i = $i + 1
+				}
+				$s
+			},
+		)
+
+		## Change one entity in place. A stale id does nothing.
+		update : Game.World(w, ev, c), Game.Lens(w, Store(e), {}, {}), Store.Id, (e -> e) -> Game.World(w, ev, c)
+		update = |g, lens, id, f| g.over(lens, |s| s.update(id, f))
+
+		## Engine: change a part with a value that goes through the lens.
+		through : Game.World(w, ev, c), Game.Lens(w, a, b, d), b, (a, b -> (a, d)) -> (Game.World(w, ev, c), d)
+		through = |{ user, events, cues }, lens, b, f| {
+			(user2, d) = lens(user, b, f)
+			({ user: user2, events, cues }, d)
+		}
+
+		## Engine: change a part that emits, with something read from the record.
+		through_out : Game.World(w, ev, c), Game.Lens(w, a, Store.Both(r, Out(ev, c)), Out(ev, c)), (w -> r), (a, r, Out(ev, c) -> (a, Out(ev, c))) -> Game.World(w, ev, c)
+		through_out = |{ user, events, cues }, lens, get, f| {
+			out : Out(ev, c)
+			out = { events, cues, who: Store.Id.none }
+			(user2, { events: events2, cues: cues2, who: _ }) = lens(user, { r: get(user), q: out, pad: [] }, |a, { r, q, pad: _ }| f(a, r, q))
+			{ user: user2, events: events2, cues: cues2 }
+		}
+	}
+
+	## The game between two turns.
+	State(w, i, ev, c) : { user : w, events : Events(ev), cues : Cues(c), engine : Game.Engine(i) }
+
+	## What `Rewind` keeps of a step.
+	Kept(w, ev) : { user : w, events : Events(ev) }
+
 	Engine(i) :: {
+		# Input of turns that ran no step. It reaches the next step.
 		carry : [Empty, Held(i)],
-		step_ns : U64,
-		max_steps : U64,
 		acc_ns : U64,
 		last_ns : U64,
 		tick : U64,
@@ -41,295 +153,414 @@ Game :: [].{
 		counts : List(U64),
 		huds : List(U64),
 		changed : U64,
+		held : Bool,
+		mode : Game.Mode,
+		# The next entry of a step that `Phases` began, 0 between two steps.
+		at : U64,
 	}
 
-	## A store of the user record, with its label.
-	Part(w) :: { name : Str, snap : w -> w, sweep : w -> w, count : w -> U64 }
+	## How the clock drives the steps, for a pause and for debugging. `Steps(n)`: n whole steps in
+	## this turn, then `Paused`. `Phases(n)`: the next n entries of `names`, then `Paused`.
+	## `Slow(p)`: p percent of the speed.
+	Mode : [Run, Paused, Steps(U32), Phases(U32), Slow(U32)]
 
-	## A per-entity function over one store.
-	Sys(w, i) :: { run : w, Game.Ctx(i) -> w }
+	## A store in the spec (`store`, `store_gone`, `store3`, `store_gone3`).
+	Part(w, ev, c) :: { name : Str, snap : w -> w, sweep : Game.World(w, ev, c) -> Game.World(w, ev, c), count : w -> U64 }
 
-	## A number of the user record that the HUD shows, with its label.
+	## One entry of the step. `x` is what the frame lends to the phases for one turn: the encoder
+	## for posts, the mail of the workers, caches. A game that needs none of it uses `{}`.
+	Phase(w, i, ev, c, x) :: {
+		name : Str,
+		turn : w, x -> (w, x),
+		ready : w, x, U64 -> (w, x, Bool),
+		run : Game.World(w, ev, c), x, Game.Ctx(i) -> (Game.World(w, ev, c), x),
+	}
+
+	## A number for the view (`hud`). When it changes, its bit in `changed` is set.
 	Hud(w) :: { name : Str, read : w -> U64 }
 
-	## `step_ns`: the fixed step. `max_steps`: at most this many steps in one frame; whole steps
-	## above it are dropped. Labels: the stores in order, then the HUD numbers. `merge`: join the
-	## kept `first` of a frame with no step (first argument) and the next `first`.
-	Spec(w, i) : {
+	Spec(w, i, ev, c, x) : {
 		step_ns : U64,
+		# The most steps of one turn. Whole steps that a slow frame owes above it are dropped.
 		max_steps : U64,
-		stores : List(Game.Part(w)),
-		systems : List(Game.Sys(w, i)),
+		# The events that fit before the queue allocates.
+		events : U64,
+		cues : { room : U64, window : U64 },
+		stores : List(Game.Part(w, ev, c)),
+		phases : List(Game.Phase(w, i, ev, c, x)),
 		huds : List(Game.Hud(w)),
-		react : w, Game.Ctx(i) -> w,
+		# The input of two turns as one, when the first ran no step.
 		merge : i, i -> i,
 	}
 
-	## One frame: the time, the input of the first step and the input of the later steps.
+	## `first`: for the first step of the turn, with the presses. `later`: for the steps after it,
+	## without what must not repeat.
 	Input(i) : { now_ns : U64, first : i, later : i }
 
-	## The store that `lens` names, with the label `user.<name>`. Its bit is set after each frame
-	## that changed its count, and each frame that ran a step while the store had entities.
-	store : Str, Game.Lens(w, Store(e)) -> Game.Part(w) where [e.pose : e -> Store.Pose, e.alive : e -> Bool]
-	store = |name, lens| {
+	# ---- stores
+
+	## A store of the spec. The name is the label of the store for the views.
+	store : Str, Game.Lens(w, Store(e), U64, Store.Found(e)) -> Game.Part(w, ev, c) where [e.pose : e -> Store.Pose, e.alive : e -> Bool]
+	store = |name, lens| part_of(name, lens, |g| sweep_all(g, lens))
+
+	## `store` with a hook: `gone` runs for each entity that a step removes, just after it left
+	## the store, with its id and its last value. An event that the hook emits waits for the next
+	## step.
+	store_gone : Str, Game.Lens(w, Store(e), U64, Store.Found(e)), (Game.World(w, ev, c), Store.Id, e -> Game.World(w, ev, c)) -> Game.Part(w, ev, c)
+		where [e.pose : e -> Store.Pose, e.alive : e -> Bool]
+	store_gone = |name, lens, gone| part_of(name, lens, |g| sweep_gone(g, lens, gone, 0xFFFF_FFFF))
+
+	## `store` for entities in 3D.
+	store3 : Str, Game.Lens(w, Store(e), U64, Store.Found(e)) -> Game.Part(w, ev, c) where [e.pose3 : e -> Store.Pose3, e.alive : e -> Bool]
+	store3 = |name, lens| part3_of(name, lens, |g| sweep_all(g, lens))
+
+	## `store_gone` for entities in 3D.
+	store_gone3 : Str, Game.Lens(w, Store(e), U64, Store.Found(e)), (Game.World(w, ev, c), Store.Id, e -> Game.World(w, ev, c)) -> Game.Part(w, ev, c)
+		where [e.pose3 : e -> Store.Pose3, e.alive : e -> Bool]
+	store_gone3 = |name, lens, gone| part3_of(name, lens, |g| sweep_gone(g, lens, gone, 0xFFFF_FFFF))
+
+	# ---- phases
+
+	## `f` for each entity.
+	each : Str, Game.Lens(w, Store(e), {}, {}), (e, Game.Ctx(i) -> e) -> Game.Phase(w, i, ev, c, x)
+	each = |name, lens, f| plain(
 		name,
-		snap: |w| (lens.over)(w, |s| s.snapshot()),
-		sweep: |w| (lens.over)(w, |s| s.sweep()),
-		count: |w| (lens.get)(w).len(),
-	}
+		|{ user, events, cues }, ctx| {
+			(user2, _) = lens(user, {}, |s, u| (s.each(ctx, f), u))
+			{ user: user2, events, cues }
+		},
+	)
 
-	## A store of entities in 3D (`pose3`), as `store`: its start poses are the 3D poses.
-	store3 : Str, Game.Lens(w, Store(e)) -> Game.Part(w) where [e.pose3 : e -> Store.Pose3, e.alive : e -> Bool]
-	store3 = |name, lens| {
+	## `f` for each entity, with something read from the rest of the record, and the events and
+	## cues that it can emit. What `read` gives is as it was before the first entity.
+	each_out : Str, Game.Lens(w, Store(e), Store.Both(r, Out(ev, c)), Out(ev, c)), (w -> r), (e, Game.Ctx(i), r, Out(ev, c) -> (e, Out(ev, c))) -> Game.Phase(w, i, ev, c, x)
+	each_out = |name, lens, read, f| plain(
 		name,
-		snap: |w| (lens.over)(w, |s| s.snapshot3()),
-		sweep: |w| (lens.over)(w, |s| s.sweep()),
-		count: |w| (lens.get)(w).len(),
-	}
+		|{ user, events, cues }, ctx| {
+			out : Out(ev, c)
+			out = { events, cues, who: Store.Id.none }
+			both = { r: read(user), q: out, pad: [] }
+			(user2, { events: events2, cues: cues2, who: _ }) = lens(user, both, |s, b| s.each_with(ctx, b, |id, e, k, r, o| f(e, k, r, o.of(id))))
+			{ user: user2, events: events2, cues: cues2 }
+		},
+	)
 
-	## Run `f` on each entity of the store that `lens` names, in each fixed step.
-	system : Game.Lens(w, Store(e)), (e, Game.Ctx(i) -> e) -> Game.Sys(w, i)
-	system = |lens, f| { run: |w, ctx| (lens.over)(w, |s| s.each(ctx, f)) }
+	## `f` for each event that waits, in the order of emission. Events that `f` emits come after
+	## them, in the same phase. Handlers that answer each other for ever cannot stop the game: the
+	## phase ends after 4 events for each that waited, and 64 more. The rest waits for the next
+	## step.
+	on : Str, (Game.World(w, ev, c), Game.Ctx(i), ev -> Game.World(w, ev, c)) -> Game.Phase(w, i, ev, c, x)
+	on = |name, f| plain(name, |g, ctx| drain(g, ctx, f, 0, g.events.len() * 4 + 64))
 
-	## A HUD number with the label `user.<name>`: its bit is set in the first frame that sees
-	## a new number, also a frame that runs no step.
+	## Once per step.
+	run : Str, (Game.World(w, ev, c), Game.Ctx(i) -> Game.World(w, ev, c)) -> Game.Phase(w, i, ev, c, x)
+	run = |name, f| plain(name, f)
+
+	## Once per step, with what the frame lent.
+	run_with : Str, (Game.World(w, ev, c), x, Game.Ctx(i) -> (Game.World(w, ev, c), x)) -> Game.Phase(w, i, ev, c, x)
+	run_with = |name, f| Game.custom({ name, turn: |w, x| (w, x), ready: |w, x, _| (w, x, True), run: f })
+
+	## Engine: a phase with all hooks. `turn` runs once per turn, before the steps. `ready` runs
+	## before the step with the given tick, for all phases also when one of them refuses.
+	custom : { name : Str, turn : w, x -> (w, x), ready : w, x, U64 -> (w, x, Bool), run : Game.World(w, ev, c), x, Game.Ctx(i) -> (Game.World(w, ev, c), x) } -> Game.Phase(w, i, ev, c, x)
+	custom = |{ name, turn, ready, run: go }| { name, turn, ready, run: go }
+
+	## A HUD number and its label.
 	hud : Str, (w -> U64) -> Game.Hud(w)
 	hud = |name, read| { name, read }
 
-	## Append an entity to the store that `lens` names, through the lens, so the store stays
-	## unique. Use it in `react`, never `w.store.spawn(e)` on a `w` that lives on (a copy).
-	spawn : w, Game.Lens(w, Store(e)), e -> w where [e.pose : e -> Store.Pose]
-	spawn = |w, lens, item|
-		(lens.over)(
-			w,
-			|s| {
-				(s2, _) = s.spawn(item)
-				s2
-			},
-		)
+	## The labels of the views: the stores, then the HUD numbers, in the order of the bits of
+	## `changed`.
+	labels : Game.Spec(w, i, ev, c, x) -> List(Str)
+	labels = |spec| spec.stores.map(|p| "user.${p.name}").concat(spec.huds.map(|h| "user.${h.name}"))
 
-	## Append an entity in 3D (`Store.spawn3`) to the store that `lens` names, as `spawn`.
-	spawn3 : w, Game.Lens(w, Store(e)), e -> w where [e.pose3 : e -> Store.Pose3]
-	spawn3 = |w, lens, item|
-		(lens.over)(
-			w,
-			|s| {
-				(s2, _) = s.spawn3(item)
-				s2
-			},
-		)
+	## The entries of a step: `start`, the phases in order, `sweep`.
+	names : Game.Spec(w, i, ev, c, x) -> List(Str)
+	names = |spec| ["start"].concat(spec.phases.map(|p| p.name)).append("sweep")
 
-	## The labels of the spec, for `Frame.Spec.labels`: `user.<name>` of the stores, then of the
-	## HUD numbers. Bit i of `changed` is label i.
-	labels : Game.Spec(w, i) -> List(Str)
-	labels = |spec|
-		spec.stores.map(|p| "user.${p.name}").concat(spec.huds.map(|h| "user.${h.name}"))
-
-	## The game part at the start. Call it at run time (`init!` or a load task), not in a
-	## top-level constant.
-	start : Game.Spec(w, i), w -> Game.State(w, i)
+	start : Game.Spec(w, i, ev, c, x), w -> Game.State(w, i, ev, c)
 	start = |spec, user| {
 		user,
-		engine: {
-			carry: Empty,
-			step_ns: spec.step_ns,
-			max_steps: spec.max_steps,
-			acc_ns: 0,
-			last_ns: 0,
-			tick: 0,
-			steps: 0,
-			alpha: 0,
-			counts: List.repeat(0, spec.stores.len()),
-			huds: List.repeat(0, spec.huds.len()),
-			changed: 0,
-		},
+		events: Events.with_capacity(spec.events),
+		cues: Cues.new(spec.cues),
+		engine: { carry: Empty, acc_ns: 0, last_ns: 0, tick: 0, steps: 0, alpha: 0, counts: List.repeat(0, spec.stores.len()), huds: List.repeat(0, spec.huds.len()), changed: 0, held: False, mode: Run, at: 0 },
 	}
 
-	## One frame: the fixed steps that the time since the last frame owes, then the changed bits.
-	step : Game.Spec(w, i), Game.State(w, i), Game.Input(i) -> Game.State(w, i)
-	step = |spec, state, input| {
-		(next, _) = Game.step_with(spec, state, input, {}, { ready: always, before: nothing, after: nothing })
-		next
-	}
-
-	## Hooks around each fixed step, with a value `s` of the caller (an encoder, buffers).
-	## `ready`: before a step; `False` holds it and the later steps of this frame. Their time
-	## stays owed. `before`: after the start poses are kept, before the systems. `after`: after
-	## `react`, before the sweep.
-	##
-	## Keep functions out of `s`: let the hooks capture them. On nightly-2026-12-16 a record of
-	## functions in `s` can make each step after the first copy the lists of `w` and `s` (P21).
-	Hooks(w, i, s) : {
-		ready : w, s -> (w, s, Bool),
-		before : w, s, Game.Ctx(i) -> (w, s),
-		after : w, s, Game.Ctx(i) -> (w, s),
-	}
-
-	## `step` with hooks around each fixed step, for physics and other engines. A held frame
-	## draws the newest state (`alpha` 1).
-	step_with : Game.Spec(w, i), Game.State(w, i), Game.Input(i), s, Game.Hooks(w, i, s) -> (Game.State(w, i), s)
-	step_with = |spec, state, input, extra, hooks| {
-		{ user, engine } = state
-		{ carry, step_ns, max_steps, acc_ns, last_ns, tick: done, steps: _, alpha: _, counts, huds, changed: _ } = engine
+	## One turn of the frame loop: `turn` of each phase, then the steps that are due.
+	step : Game.Spec(w, i, ev, c, x), Game.State(w, i, ev, c), Game.Input(i), x -> (Game.State(w, i, ev, c), x)
+	step = |spec, state, input, lent| {
+		{ user, events, cues, engine } = state
+		{ carry, acc_ns, last_ns, tick: done, steps: _, alpha: _, counts, huds, changed: _, held: _, mode, at } = engine
 		first = match carry {
-			Held(kept) => (spec.merge)(kept, input.first)
+			Held(before) => (spec.merge)(before, input.first)
 			Empty => input.first
 		}
-		gap = if (last_ns == 0 or input.now_ns < last_ns) 0 else input.now_ns - last_ns
-		acc = acc_ns + gap
-		(n, rest) = if (step_ns == 0) (0, 0) else ((acc // step_ns).min(max_steps), acc % step_ns)
-		dt = step_ns.to_f32() / 1000000000
-		(w_end, s_end, ran) = step_1(spec, user, extra, hooks, { dt, done, n, first, later: input.later })
-		owed = rest + (n - ran) * step_ns
-		(counts2, store_bits) = count_bits(spec.stores, w_end, counts, ran > 0)
-		(huds2, hud_bits) = hud_bits_of(spec.huds, w_end, huds, spec.stores.len())
+		var $u = user
+		var $x = lent
+		for p in spec.phases {
+			(u2, x2) = (p.turn)($u, $x)
+			$u = u2
+			$x = x2
+		}
+		since = if (last_ns == 0 or input.now_ns < last_ns) 0 else input.now_ns - last_ns
+		acc = acc_ns + (match mode {
+			Slow(percent) => since * percent.to_u64() // 100
+			_ => since
+		})
+		# The whole steps of this turn, the time left after them, and the entries of `Phases`.
+		(due, rest, entries) = match mode {
+			Paused => (0, 0, 0)
+			Steps(k) => (k.to_u64(), 0, 0)
+			Phases(k) => (0, 0, k.to_u64())
+			_ => ((acc // spec.step_ns).min(spec.max_steps), acc % spec.step_ns, 0)
+		}
+		g0 : Game.World(w, ev, c)
+		g0 = { user: $u, events, cues }
+		var $g = g0
+		var $at = at
+		var $ran = 0.U64
+		var $refused = False
+		end = end_of(spec)
+		dt = dt_of(spec)
+		moved = entries > 0 or (at > 0 and due > 0)
+		# Entries of one step: those of `Phases`, or the rest of a step that `Phases` began.
+		if moved {
+			to = if (entries > 0) (at + entries).min(end) else end
+			(g1, x1, go) = if ($at == 0) ready_all(spec, $g, $x, done + 1) else ($g, $x, True)
+			(g2, x2) = if (go) range(spec, g1, x1, { dt, tick: done + 1, input: first }, $at, to) else (g1, x1)
+			$g = g2
+			$x = x2
+			$at = if (!go or to == end) 0 else to
+			$ran = if (go and to == end) 1 else 0
+			$refused = !go
+		}
+		(g3, x3, all) = steps_from(spec, $g, $x, { dt, done, first, later: input.later, end }, $ran, if (entries > 0) 0 else due)
+		{ user: user2, events: events2, cues: cues2 } = g3
+		held_back = $refused or all < due
+		(counts2, store_bits) = count_bits(spec.stores, user2, counts, all > 0 or moved)
+		(huds2, hud_bits) = hud_bits_of(spec.huds, user2, huds, spec.stores.len())
+		runs = match mode {
+			Run => True
+			Slow(_) => True
+			_ => False
+		}
 		(
 			{
-				user: w_end,
+				user: user2,
+				events: events2,
+				cues: cues2,
 				engine: {
-					carry: if (ran == 0) Held(first) else Empty,
-					step_ns,
-					max_steps,
-					acc_ns: owed,
+					carry: if (all > 0) Empty else if (mode == Paused) carry else Held(first),
+					acc_ns: rest + (if (runs and all < due) (due - all) * spec.step_ns else 0),
 					last_ns: input.now_ns,
-					tick: done + ran,
-					steps: ran,
-					alpha: if (step_ns == 0) 0 else if (ran < n) 1 else rest.to_f32() / step_ns.to_f32(),
+					tick: done + all,
+					steps: all,
+					# With no clock, and while a step is held, the frame draws the newest state.
+					alpha: if (runs and !held_back) rest.to_f32() / spec.step_ns.to_f32() else 1,
 					counts: counts2,
 					huds: huds2,
 					changed: store_bits.bitwise_or(hud_bits),
+					held: held_back,
+					mode: if (runs) mode else Paused,
+					at: $at,
 				},
 			},
-			s_end,
+			x3,
 		)
 	}
 
-	## The bits of the labels that the last frame changed (`Frame.Out.changed`).
-	changed : Game.State(w, i) -> U64
+	## Exactly one fixed step with this input and no clock, for a rollback, a replay, a server or
+	## a test. If a phase is not ready, the step does not run and `held` is true.
+	one : Game.Spec(w, i, ev, c, x), Game.State(w, i, ev, c), i, x -> (Game.State(w, i, ev, c), x)
+	one = |spec, state, input, lent| {
+		{ user, events, cues, engine } = state
+		now = engine.tick + 1
+		(g0, x0, go) = ready_all(spec, { user, events, cues }, lent, now)
+		(g, x2) = if (go) range(spec, g0, x0, { dt: dt_of(spec), tick: now, input }, 0, end_of(spec)) else (g0, x0)
+		{ user: u2, events: e2, cues: c2 } = g
+		({ user: u2, events: e2, cues: c2, engine: { ..engine, tick: if (go) now else engine.tick, at: 0, held: !go } }, x2)
+	}
+
+	set_mode : Game.State(w, i, ev, c), Game.Mode -> Game.State(w, i, ev, c)
+	set_mode = |{ user, events, cues, engine }, m| { user, events, cues, engine: { ..engine, mode: m } }
+
+	## Call it after all consumers have folded the cues of the frame.
+	sent : Game.State(w, i, ev, c) -> Game.State(w, i, ev, c)
+	sent = |{ user, events, cues, engine }| { user, events, cues: cues.sent(), engine }
+
+	## Engine: for `Rewind`.
+	kept : Game.State(w, i, ev, c) -> Game.Kept(w, ev)
+	kept = |state| { user: state.user, events: state.events }
+
+	## Engine: the content of the second in the lists of the first.
+	copy_kept : Game.Kept(w, ev), Game.Kept(w, ev), (w, w -> w) -> Game.Kept(w, ev)
+	copy_kept = |{ user, events }, from, copy| { user: copy(user, from.user), events: events.copy_from(from.events) }
+
+	## Engine: the state after step `tick`, from what was kept of it.
+	restore : Game.State(w, i, ev, c), Game.Kept(w, ev), U64, (w, w -> w) -> Game.State(w, i, ev, c)
+	restore = |{ user, events, cues, engine }, from, t, copy| {
+		k = Game.copy_kept({ user, events }, from, copy)
+		{ user: k.user, events: k.events, cues: cues.rewind(t), engine: { ..engine, tick: t, at: 0, held: False } }
+	}
+
+	## The labels whose stores or HUD numbers changed in this turn, one bit for each label of
+	## `labels`. Past label 62, all labels share bit 63.
+	changed : Game.State(w, i, ev, c) -> U64
 	changed = |state| state.engine.changed
 
-	## Where the drawing is between the last two steps: 0 the step before, 1 the last step.
-	alpha : Game.State(w, i) -> F32
+	## Where the frame draws: 0 at the start of the last step, 1 at its end.
+	alpha : Game.State(w, i, ev, c) -> F32
 	alpha = |state| state.engine.alpha
 
-	## The fixed steps of the last frame.
-	steps : Game.State(w, i) -> U64
+	## The steps since the start.
+	tick : Game.State(w, i, ev, c) -> U64
+	tick = |state| state.engine.tick
+
+	## The steps of the last turn.
+	steps : Game.State(w, i, ev, c) -> U64
 	steps = |state| state.engine.steps
 
-	## The fixed steps so far.
-	tick : Game.State(w, i) -> U64
-	tick = |state| state.engine.tick
+	## True when a step was due and a phase was not ready for it.
+	held : Game.State(w, i, ev, c) -> Bool
+	held = |state| state.engine.held
+
+	## The next entry of `names` in a step that `Phases` began, 0 between two steps.
+	phase : Game.State(w, i, ev, c) -> U64
+	phase = |state| state.engine.at
 }
 
-# Bit `i` of a label; past 62 every label is bit 63 ("anything under `at`").
+dt_of : Game.Spec(w, i, ev, c, x) -> F32
+dt_of = |spec| spec.step_ns.to_f32() / 1000000000
+
+# The number of entries of a step (`Game.names`).
+end_of : Game.Spec(w, i, ev, c, x) -> U64
+end_of = |spec| spec.phases.len() + 2
+
+plain : Str, (Game.World(w, ev, c), Game.Ctx(i) -> Game.World(w, ev, c)) -> Game.Phase(w, i, ev, c, x)
+plain = |name, f| Game.custom({ name, turn: |w, x| (w, x), ready: |w, x, _| (w, x, True), run: |g, x, ctx| (f(g, ctx), x) })
+
+# At most 4 events for each that waited at the start, and 64 more. The rest waits for the next step,
+# so handlers that answer each other for ever slow the game down and do not stop it.
+drain : Game.World(w, ev, c), Game.Ctx(i), (Game.World(w, ev, c), Game.Ctx(i), ev -> Game.World(w, ev, c)), U64, U64 -> Game.World(w, ev, c)
+drain = |g, ctx, f, i, most|
+	match if (i < most) g.events.at(i) else Err(End) {
+		Ok(ev) => drain(f(g, ctx, ev), ctx, f, i + 1, most)
+		Err(_) => {
+			{ user, events, cues } = g
+			{ user, events: events.drop_first(i), cues }
+		}
+	}
+
+part_of : Str, Game.Lens(w, Store(e), U64, Store.Found(e)), (Game.World(w, ev, c) -> Game.World(w, ev, c)) -> Game.Part(w, ev, c) where [e.pose : e -> Store.Pose]
+part_of = |name, lens, sweep| {
+	name,
+	snap: |w| lens(w, 0, |s, _| (s.snapshot(), Done)).0,
+	sweep,
+	count: |w| match lens(w, 0, |s, _| (s, Count(s.len()))).1 {
+		Count(n) => n
+		_ => 0
+	},
+}
+
+part3_of : Str, Game.Lens(w, Store(e), U64, Store.Found(e)), (Game.World(w, ev, c) -> Game.World(w, ev, c)) -> Game.Part(w, ev, c) where [e.pose3 : e -> Store.Pose3]
+part3_of = |name, lens, sweep| {
+	name,
+	snap: |w| lens(w, 0, |s, _| (s.snapshot3(), Done)).0,
+	sweep,
+	count: |w| match lens(w, 0, |s, _| (s, Count(s.len()))).1 {
+		Count(n) => n
+		_ => 0
+	},
+}
+
+sweep_all : Game.World(w, ev, c), Game.Lens(w, Store(e), U64, Store.Found(e)) -> Game.World(w, ev, c) where [e.alive : e -> Bool]
+sweep_all = |{ user, events, cues }, lens| {
+	(user2, _) = lens(user, 0, |s, _| (s.sweep(), Done))
+	{ user: user2, events, cues }
+}
+
+# Remove the dead entities at dense indexes below `n`, from the end, with the hook after each.
+sweep_gone : Game.World(w, ev, c), Game.Lens(w, Store(e), U64, Store.Found(e)), (Game.World(w, ev, c), Store.Id, e -> Game.World(w, ev, c)), U64 -> Game.World(w, ev, c)
+	where [e.alive : e -> Bool]
+sweep_gone = |g, lens, gone, n| {
+	{ user, events, cues } = g
+	(user2, found) = lens(user, n, |s, below| s.take_dead(below))
+	g2 : Game.World(w, ev, c)
+	g2 = { user: user2, events, cues }
+	match found {
+		Dead(i, id, item) => sweep_gone(gone(g2, id, item), lens, gone, i)
+		_ => g2
+	}
+}
+
+steps_from : Game.Spec(w, i, ev, c, x), Game.World(w, ev, c), x, { dt : F32, done : U64, first : i, later : i, end : U64 }, U64, U64 -> (Game.World(w, ev, c), x, U64)
+steps_from = |spec, g, lent, at, k, n|
+	if k >= n {
+		(g, lent, k)
+	} else {
+		(g1, x1, go) = ready_all(spec, g, lent, at.done + k + 1)
+		if go {
+			(g2, x2) = range(spec, g1, x1, { dt: at.dt, tick: at.done + k + 1, input: if (k == 0) at.first else at.later }, 0, at.end)
+			steps_from(spec, g2, x2, at, k + 1, n)
+		} else {
+			(g1, x1, k)
+		}
+	}
+
+ready_all : Game.Spec(w, i, ev, c, x), Game.World(w, ev, c), x, U64 -> (Game.World(w, ev, c), x, Bool)
+ready_all = |spec, g, lent, tick| {
+	{ user, events, cues } = g
+	var $u = user
+	var $x = lent
+	var $go = True
+	for p in spec.phases {
+		(u2, x2, ok) = (p.ready)($u, $x, tick)
+		$u = u2
+		$x = x2
+		$go = $go and ok
+	}
+	({ user: $u, events, cues }, $x, $go)
+}
+
+# The entries `from` to `to - 1` of a step: 0 keeps the start poses, then the phases, then the sweep.
+range : Game.Spec(w, i, ev, c, x), Game.World(w, ev, c), x, Game.Ctx(i), U64, U64 -> (Game.World(w, ev, c), x)
+range = |spec, g, lent, ctx, from, to| {
+	var $g = if (from == 0) begin(spec, g, ctx.tick) else g
+	var $x = lent
+	var $k = 1.U64
+	for p in spec.phases {
+		if $k >= from and $k < to {
+			(g2, x2) = (p.run)($g, $x, ctx)
+			$g = g2
+			$x = x2
+		}
+		$k = $k + 1
+	}
+	if to > $k {
+		for p in spec.stores {
+			$g = (p.sweep)($g)
+		}
+	}
+	($g, $x)
+}
+
+begin : Game.Spec(w, i, ev, c, x), Game.World(w, ev, c), U64 -> Game.World(w, ev, c)
+begin = |spec, g, tick| {
+	{ user, events, cues } = g
+	var $u = user
+	for p in spec.stores {
+		$u = (p.snap)($u)
+	}
+	{ user: $u, events, cues: cues.begin(tick) }
+}
+
 bit : U64 -> U64
 bit = |i| (1.U64).shl_wrap(i.min(63).to_u8_wrap())
 
-always : w, s -> (w, s, Bool)
-always = |w, s| (w, s, True)
-
-nothing : w, s, Game.Ctx(i) -> (w, s)
-nothing = |w, s, _| (w, s)
-
-# The owed steps of a frame. Steps 1 to 4 are each a function of its own, and the steps after
-# them are a recursion. The recursion copies nothing when `s` holds no functions (P21: the
-# copy check runs 8 steps a frame with Loop hooks, tests/copies).
-step_1 : Game.Spec(w, i), w, s, Game.Hooks(w, i, s), { dt : F32, done : U64, n : U64, first : i, later : i } -> (w, s, U64)
-step_1 = |spec, w, s, hooks, at|
-	if at.n < 1 {
-		(w, s, 0)
-	} else {
-		(w1, s1, go) = (hooks.ready)(w, s)
-		if go {
-			(w2, s2) = fixed_step(spec, w1, s1, { dt: at.dt, tick: at.done + 1, input: at.first }, hooks)
-			step_2(spec, w2, s2, hooks, at)
-		} else {
-			(w1, s1, 0)
-		}
-	}
-
-step_2 : Game.Spec(w, i), w, s, Game.Hooks(w, i, s), { dt : F32, done : U64, n : U64, first : i, later : i } -> (w, s, U64)
-step_2 = |spec, w, s, hooks, at|
-	if at.n < 2 {
-		(w, s, 1)
-	} else {
-		(w1, s1, go) = (hooks.ready)(w, s)
-		if go {
-			(w2, s2) = fixed_step(spec, w1, s1, { dt: at.dt, tick: at.done + 2, input: at.later }, hooks)
-			step_3(spec, w2, s2, hooks, at)
-		} else {
-			(w1, s1, 1)
-		}
-	}
-
-step_3 : Game.Spec(w, i), w, s, Game.Hooks(w, i, s), { dt : F32, done : U64, n : U64, first : i, later : i } -> (w, s, U64)
-step_3 = |spec, w, s, hooks, at|
-	if at.n < 3 {
-		(w, s, 2)
-	} else {
-		(w1, s1, go) = (hooks.ready)(w, s)
-		if go {
-			(w2, s2) = fixed_step(spec, w1, s1, { dt: at.dt, tick: at.done + 3, input: at.later }, hooks)
-			step_4(spec, w2, s2, hooks, at)
-		} else {
-			(w1, s1, 2)
-		}
-	}
-
-step_4 : Game.Spec(w, i), w, s, Game.Hooks(w, i, s), { dt : F32, done : U64, n : U64, first : i, later : i } -> (w, s, U64)
-step_4 = |spec, w, s, hooks, at|
-	if at.n < 4 {
-		(w, s, 3)
-	} else {
-		(w1, s1, go) = (hooks.ready)(w, s)
-		if go {
-			(w2, s2) = fixed_step(spec, w1, s1, { dt: at.dt, tick: at.done + 4, input: at.later }, hooks)
-			steps_from(spec, w2, s2, hooks, at, 4)
-		} else {
-			(w1, s1, 3)
-		}
-	}
-
-steps_from : Game.Spec(w, i), w, s, Game.Hooks(w, i, s), { dt : F32, done : U64, n : U64, first : i, later : i }, U64 -> (w, s, U64)
-steps_from = |spec, w, s, hooks, at, k|
-	if k >= at.n {
-		(w, s, k)
-	} else {
-		(w1, s1, go) = (hooks.ready)(w, s)
-		if go {
-			(w2, s2) = fixed_step(spec, w1, s1, { dt: at.dt, tick: at.done + k + 1, input: at.later }, hooks)
-			steps_from(spec, w2, s2, hooks, at, k + 1)
-		} else {
-			(w1, s1, k)
-		}
-	}
-
-fixed_step : Game.Spec(w, i), w, s, Game.Ctx(i), Game.Hooks(w, i, s) -> (w, s)
-fixed_step = |spec, user, extra, ctx, hooks| {
-	var $w = user
-	for p in spec.stores {
-		$w = (p.snap)($w)
-	}
-	(w1, s1) = (hooks.before)($w, extra, ctx)
-	$w = w1
-	for s in spec.systems {
-		$w = (s.run)($w, ctx)
-	}
-	$w = (spec.react)($w, ctx)
-	(w2, s2) = (hooks.after)($w, s1, ctx)
-	$w = w2
-	for p in spec.stores {
-		$w = (p.sweep)($w)
-	}
-	($w, s2)
-}
-
-# Write item `i`, or append it to a list that is too short (a spec that grew).
 put : List(U64), U64, U64 -> List(U64)
 put = |l, i, v| if (i < l.len()) (l.set(i, v) ?? []) else l.append(v)
 
-# The bit of each store that changed its count, or has entities after a step, and the new counts.
-count_bits : List(Game.Part(w)), w, List(U64), Bool -> (List(U64), U64)
+count_bits : List(Game.Part(w, ev, c)), w, List(U64), Bool -> (List(U64), U64)
 count_bits = |parts, w, counts, stepped| {
 	var $counts = counts
 	var $bits = 0.U64
@@ -345,7 +576,6 @@ count_bits = |parts, w, counts, stepped| {
 	($counts, $bits)
 }
 
-# The bit of each HUD number that changed, and the new numbers. HUD labels follow the stores.
 hud_bits_of : List(Game.Hud(w)), w, List(U64), U64 -> (List(U64), U64)
 hud_bits_of = |all, w, last, first| {
 	var $last = last
@@ -360,284 +590,4 @@ hud_bits_of = |all, w, last, first| {
 		$i = $i + 1
 	}
 	($last, $bits)
-}
-
-# ------------------------------------------------------------ tests
-
-Ball := { x : F32, v : F32, life : U8 }.{
-	pose : Ball -> Store.Pose
-	pose = |b| { x: b.x, y: 0, angle: 0 }
-
-	alive : Ball -> Bool
-	alive = |b| b.life > 0
-
-	## Moves by `v` a second.
-	move : Ball, Game.Ctx(Bool) -> Ball
-	move = |b, c| { ..b, x: b.x + b.v * c.dt }
-
-	## Ages by one a step.
-	age : Ball, Game.Ctx(Bool) -> Ball
-	age = |b, _c| { ..b, life: if (b.life > 0) b.life - 1 else 0 }
-}
-
-W : { balls : Store(Ball), other : Store(Ball), presses : U64, steps : List(U64), waves : U64 }
-
-balls : Game.Lens(W, Store(Ball))
-balls = { get: |w| w.balls, over: |w, f| { ..w, balls: f(w.balls) } }
-
-other : Game.Lens(W, Store(Ball))
-other = { get: |w| w.other, over: |w, f| { ..w, other: f(w.other) } }
-
-# Counts the steps that saw a press, logs the ticks, and starts a wave of two balls in an empty store.
-react : W, Game.Ctx(Bool) -> W
-react = |w, c| {
-	pressed = { ..w, presses: w.presses + (if (c.input) 1 else 0), steps: w.steps.append(c.tick) }
-	if pressed.balls.len() > 0 {
-		pressed
-	} else {
-		two = Game.spawn(Game.spawn(pressed, balls, { x: 0, v: 100, life: 3 }), balls, { x: 10, v: 100, life: 3 })
-		{ ..two, waves: two.waves + 1 }
-	}
-}
-
-test_spec : Game.Spec(W, Bool)
-test_spec = {
-	step_ns: 10000000,
-	max_steps: 3,
-	stores: [Game.store("balls", balls), Game.store("other", other)],
-	systems: [Game.system(balls, Ball.move), Game.system(balls, Ball.age)],
-	huds: [Game.hud("presses", |w| w.presses), Game.hud("waves", |w| w.waves)],
-	react,
-	merge: |a, b| a or b,
-}
-
-new_game : {} -> Game.State(W, Bool)
-new_game = |_| Game.start(test_spec, { balls: Store.with_capacity(4), other: Store.with_capacity(4), presses: 0, steps: [], waves: 0 })
-
-# Frames at the times `ms`, with a press in each frame.
-frames : List(U64) -> Game.State(W, Bool)
-frames = |ms| ms.fold(new_game({}), |g, t| Game.step(test_spec, g, { now_ns: t * 1000000, first: True, later: False }))
-
-positions : Game.State(W, Bool) -> List(F32)
-positions = |g| g.user.balls.fold_poses(Game.alpha(g), [], |l, _b, p| l.append(p.x))
-
-expect Game.labels(test_spec) == ["user.balls", "user.other", "user.presses", "user.waves"]
-
-# The first frame runs no step; then 25 ms owe 2 steps and half a step.
-expect {
-	g = frames([1000])
-	Game.steps(g) == 0 and Game.tick(g) == 0 and Game.changed(g) == 0 and g.user.steps == []
-}
-
-expect {
-	g = frames([1000, 1025])
-	Game.steps(g) == 2 and Game.tick(g) == 2 and Game.alpha(g) == 0.5 and g.user.steps == [1, 2]
-}
-
-# Whole steps above max_steps are dropped; the rest stays.
-expect {
-	g = frames([1000, 1057])
-	Game.steps(g) == 3 and Game.alpha(g) == 0.7 and g.user.steps == [1, 2, 3]
-}
-
-# A press of the frame reaches its first step only.
-expect frames([1000, 1030]).user.presses == 1
-
-expect frames([1000, 1030, 1040]).user.presses == 2
-
-# The wave starts in react of step 1 at 0 and 10; step 2 runs both systems: 1 and 11.
-# With alpha 0 the draw is at the start of the last step.
-expect {
-	g = frames([1000, 1020])
-	now = g.user.balls.fold_poses(1, [], |l, _b, p| l.append(p.x))
-	g.user.waves == 1 and positions(g) == [0, 10] and now == [1, 11]
-}
-
-# The draw is between the start of the last step and its end, even with two systems.
-expect {
-	g = frames([1000, 1025])
-	positions(g) == [0.5, 10.5]
-}
-
-# Life 3: steps 2, 3 and 4 age the balls; the sweep of step 4 removes them, and react of
-# step 5 starts the next wave.
-expect {
-	g = frames([1000, 1030, 1040])
-	g.user.balls.len() == 0 and g.user.waves == 1
-}
-
-expect frames([1000, 1030, 1050]).user.waves == 2
-
-# Changed bits: balls (bit 0) has items; other (bit 1) is empty and kept its count; presses
-# (bit 2) and waves (bit 3) changed in the first frame with steps.
-expect Game.changed(frames([1000, 1010])) == 0b1101
-
-# A frame with the same HUD numbers sets only the store bit.
-expect {
-	g0 = frames([1000, 1010])
-	g = Game.step(test_spec, g0, { now_ns: 1020000000, first: False, later: False })
-	Game.changed(g) == 0b0001
-}
-
-# A store whose count changed to 0 sets its bit once.
-expect {
-	g0 = frames([1000, 1030])
-	g1 = Game.step(test_spec, g0, { now_ns: 1040000000, first: False, later: False })
-	g2 = Game.step(test_spec, g1, { now_ns: 1040000001, first: False, later: False })
-	g1.user.balls.len() == 0 and Game.changed(g1) == 0b0001 and Game.changed(g2) == 0
-}
-
-# A frame that runs no step changes nothing.
-expect {
-	g0 = frames([1000, 1030])
-	Game.changed(Game.step(test_spec, g0, { now_ns: 1030000001, first: True, later: True })) == 0
-}
-
-# A frame with no step reports each HUD number that changed since the last frame (presses,
-# bit 2) and each store that changed its count (other, bit 1), once.
-expect {
-	g0 = frames([1000, 1030])
-	user = Game.spawn({ ..g0.user, presses: 7 }, other, { x: 0, v: 0, life: 9 })
-	g1 = Game.step(test_spec, { ..g0, user }, { now_ns: 1030000001, first: False, later: False })
-	g2 = Game.step(test_spec, g1, { now_ns: 1030000002, first: False, later: False })
-	Game.steps(g1) == 0 and Game.changed(g1) == 0b0110 and Game.changed(g2) == 0
-}
-
-# A frame with no step and no change, held or not, reports none, also with entities in a store.
-expect {
-	g0 = frames([1000, 1010])
-	g = Game.step(test_spec, g0, { now_ns: 1010000001, first: False, later: False })
-	held : Game.Hooks(W, Bool, {})
-	held = { ready: |w, s| (w, s, False), before: |w, s, _| (w, s), after: |w, s, _| (w, s) }
-	(g2, _) = Game.step_with(test_spec, g, { now_ns: 1030000000, first: False, later: False }, {}, held)
-	g.user.balls.len() == 2 and Game.steps(g) == 0 and Game.changed(g) == 0 and Game.steps(g2) == 0 and Game.changed(g2) == 0
-}
-
-# Past label 62, every label is bit 63.
-expect bit(0) == 1 and bit(62) == 0x4000_0000_0000_0000 and bit(63) == 0x8000_0000_0000_0000 and bit(70) == 0x8000_0000_0000_0000
-
-# A time that goes back runs no step.
-expect {
-	g = frames([1000, 1030, 900])
-	Game.steps(g) == 0
-}
-
-# The start pose is taken once at the start of each step: step 3 draws from 1 to 2.
-expect positions(frames([1000, 1035])) == [1.5, 11.5]
-
-# A press in a frame that runs no step reaches the first step of the next frame, once.
-expect {
-	g0 = frames([1000, 1010])
-	g1 = Game.step(test_spec, g0, { now_ns: 1010000001, first: True, later: False })
-	g2 = Game.step(test_spec, g1, { now_ns: 1030000000, first: False, later: False })
-	g3 = Game.step(test_spec, g2, { now_ns: 1040000000, first: False, later: False })
-	p0 = g0.user.presses
-	Game.steps(g1) == 0 and g1.user.presses == p0 and g2.user.presses == p0 + 1 and g3.user.presses == p0 + 1
-}
-
-# Hooks that log their order in the steps list, and hold once `presses` is 2.
-logged : Game.Hooks(W, Bool, List(U64))
-logged = {
-	ready: |w, log| (w, log.append(1), w.presses < 2),
-	before: |w, log, c| (w, log.append(100 + c.tick)),
-	after: |w, log, c| (w, log.append(200 + c.tick)),
-}
-
-# `ready` runs before each step, `before` and `after` around it, in order.
-expect {
-	g0 = frames([1000])
-	(g, log) = Game.step_with(test_spec, g0, { now_ns: 1010000000, first: True, later: False }, [], logged)
-	log == [1, 101, 201] and Game.steps(g) == 1 and g.user.steps == [1]
-}
-
-# A held frame keeps the time of the steps it did not run, draws the newest state, and keeps
-# the press of a frame with no step.
-expect {
-	g0 = frames([1000])
-	g1 = Game.step(test_spec, g0, { now_ns: 1010000000, first: True, later: False })
-	g2 = Game.step(test_spec, g1, { now_ns: 1020000000, first: True, later: False })
-	(g3, log) = Game.step_with(test_spec, g2, { now_ns: 1045000000, first: True, later: False }, [], logged)
-	g4 = Game.step(test_spec, g3, { now_ns: 1045000001, first: False, later: False })
-	log == [1] and Game.steps(g3) == 0 and Game.alpha(g3) == 1 and Game.tick(g3) == 2 and Game.changed(g3) == 0
-		and Game.steps(g4) == 2 and Game.tick(g4) == 4 and g4.user.presses == 3
-}
-
-# A hold after the first step of a frame.
-expect {
-	once : Game.Hooks(W, Bool, U64)
-	once = { ready: |w, n| (w, n + 1, n == 0), before: |w, n, _| (w, n), after: |w, n, _| (w, n) }
-	g0 = frames([1000])
-	(g, asked) = Game.step_with(test_spec, g0, { now_ns: 1025000000, first: True, later: False }, 0, once)
-	g2 = Game.step(test_spec, g, { now_ns: 1025000000, first: False, later: False })
-	asked == 2 and Game.steps(g) == 1 and Game.alpha(g) == 1 and Game.steps(g2) == 1 and Game.alpha(g2) == 0.5
-}
-
-# Six steps in one frame (steps 1 to 4 and the steps after them run in other functions): each
-# step has its tick, and only the first gets the press of the frame.
-expect {
-	spec6 : Game.Spec(W, Bool)
-	spec6 = { ..test_spec, max_steps: 6 }
-	g0 = Game.step(spec6, Game.start(spec6, new_game({}).user), { now_ns: 1000000000, first: False, later: False })
-	g = Game.step(spec6, g0, { now_ns: 1065000000, first: True, later: False })
-	Game.steps(g) == 6 and Game.tick(g) == 6 and Game.alpha(g) == 0.5 and g.user.steps == [1, 2, 3, 4, 5, 6] and g.user.presses == 1
-}
-
-# A hold before step k of six: the steps before k run; only the steps after the first get the
-# later input.
-expect {
-	spec6 : Game.Spec(W, Bool)
-	spec6 = { ..test_spec, max_steps: 6 }
-	upto : U64 -> Game.Hooks(W, Bool, U64)
-	upto = |k| { ready: |w, n| (w, n + 1, n + 1 < k), before: |w, n, _| (w, n), after: |w, n, _| (w, n) }
-	g0 = Game.step(spec6, Game.start(spec6, new_game({}).user), { now_ns: 1000000000, first: False, later: False })
-	ran = |k| {
-		(g, asked) = Game.step_with(spec6, g0, { now_ns: 1060000000, first: False, later: True }, 0, upto(k))
-		(Game.steps(g), asked, g.user.presses)
-	}
-	[2, 3, 4, 5, 6].map(ran) == [(1, 2, 0), (2, 3, 1), (3, 4, 2), (4, 5, 3), (5, 6, 4)]
-}
-
-# ------------------------------------------------------------ 3D
-
-Orb := { z : F32, v : F32 }.{
-	pose3 : Orb -> Store.Pose3
-	pose3 = |o| { x: 0, y: 0, z: o.z, qx: 0, qy: 0, qz: 0, qw: 1 }
-
-	alive : Orb -> Bool
-	alive = |o| o.z < 3
-
-	fall : Orb, Game.Ctx(Bool) -> Orb
-	fall = |o, c| { ..o, z: o.z + o.v * c.dt }
-}
-
-W3 : { orbs : Store(Orb), n : U64 }
-
-orbs : Game.Lens(W3, Store(Orb))
-orbs = { get: |w| w.orbs, over: |w, f| { ..w, orbs: f(w.orbs) } }
-
-spec3 : Game.Spec(W3, Bool)
-spec3 = {
-	step_ns: 10000000,
-	max_steps: 3,
-	stores: [Game.store3("orbs", orbs)],
-	systems: [Game.system(orbs, Orb.fall)],
-	huds: [],
-	react: |w, _c| if (w.n == 0) { ..Game.spawn3(w, orbs, { z: 0, v: 100 }), n: 1 } else w,
-	merge: |a, b| a or b,
-}
-
-# The 3D store keeps its start poses in each step: the draw is between the last two steps.
-expect {
-	g0 = Game.start(spec3, { orbs: Store.with_capacity3(4), n: 0 })
-	g = [1000, 1010, 1020, 1035].fold(g0, |acc, t| Game.step(spec3, acc, { now_ns: t * 1000000, first: False, later: False }))
-	zs = g.user.orbs.fold_poses3(Game.alpha(g), [], |l, _o, p| l.append(p.z))
-	Game.alpha(g) == 0.5 and zs == [1.5] and Game.labels(spec3) == ["user.orbs"]
-}
-
-# The sweep of a 3D store: the orb at z 3 is gone after the step that took it there.
-expect {
-	g0 = Game.start(spec3, { orbs: Store.with_capacity3(4), n: 0 })
-	g = [1000, 1010, 1020, 1030, 1035].fold(g0, |acc, t| Game.step(spec3, acc, { now_ns: t * 1000000, first: False, later: False }))
-	g2 = Game.step(spec3, g, { now_ns: 1040 * 1000000, first: False, later: False })
-	g.user.orbs.len() == 1 and g2.user.orbs.len() == 0
 }

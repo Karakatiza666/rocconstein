@@ -13,6 +13,25 @@ Flow fields to 1 to 4 goal sets and steering of agents along them, on the GPU.
 | Goal sets | 1 to 4 |
 | New goals | settle over some steps; restart the field after a change of cells |
 
+## Draw
+
+`Streams.stream` of `draw` draws the agents from the stream of the store. The stream has two buffers, so make a group (`Streams.stream_group`) for each and take the one of `store.current(Steer.agents_stream(cfg))`.
+
+```roc
+s2 = Streams.stream(s1, streams, handles, library, {
+	group,
+	offset: 0,
+	count: agents,
+	layout: Steer.layout(cfg),
+	look: Look.capsule(0.3, 0.5, 0xFF28_96FF),
+	casts: Bool.True,
+	# The corner of the field in the world, and the height of the middle of an agent
+	origin: { x: -96, y: 0.8, z: -72 },
+})
+```
+
+An agent has no rotation, so a model that has a front does not turn to where it goes.
+
 ## Determinism
 
 The field is integer work, so it has the same words on the GPU and on the CPU executor. Steering is F32 and can differ between devices. `Settle` reads one count back, with the latency of the config.

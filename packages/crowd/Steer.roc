@@ -73,6 +73,12 @@ Steer :: [].{
 		5 + (Reduce.levels(n).len() - 1).to_u32_wrap()
 	}
 
+	## The layout of the agents for `Streams.stream` of `draw`, on the ground: x and y of the
+	## field are x and z of the world. `Xy(0)` in place of `Xz(0)` stands the field up. Dead
+	## agents are left out.
+	layout : Steer.Config -> { stride : U32, position : [Xyz(U32), Xy(U32), Xz(U32)], rotation : [NoRotation, Quat(U32)], only : [All, Below({ offset : U32, limit : U32 })] }
+	layout = |c| { stride: 24, position: Xz(0), rotation: NoRotation, only: Below({ offset: 16, limit: c.field.sets }) }
+
 	## The spec, the graph of a step with the field passes (`graph`) and the graph of a step when
 	## the field is settled (`settled`). Both have the kernels of `kernels`, so they can share
 	## pipelines. The store starts with the field streams of `Field`, so `Field.put_cells`,
@@ -1052,4 +1058,10 @@ expect {
 	p = Steer.plan(c) ?? crash "plan"
 	limits = { ..Rg.default_limits, storage_buffers: 5 }
 	Rg.check(p.spec, p.graph, limits).is_ok() and Rg.check(p.spec, p.settled, limits).is_ok()
+}
+
+# The layout for a draw, with the goal of an agent (byte 16) as the test for a dead one.
+expect {
+	c = config(8, 8, 4)
+	Steer.layout(c) == { stride: 24, position: Xz(0), rotation: NoRotation, only: Below({ offset: 16, limit: c.field.sets }) }
 }

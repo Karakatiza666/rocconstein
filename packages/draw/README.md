@@ -10,7 +10,7 @@ The images, fonts and texts come from a `Book` of the package `text`. One pipeli
 # In a load task, with `built` from `Book.build`
 made = RoccoGpu.make!(gpu, Draw.kit(config, built))?
 art = Draw.handles(parts, built, made)
-# Then upload the pixels: `built.pictures` and the sheets on `Pictures` to `art.pictures`, the sheets on `Fields` to `art.fields`
+# Then upload the pixels: `built.pictures` and the sheets on `Pictures` to `art.pictures`, the sheets on `Fields` to `art.fields`. The README of `text` has the steps for images of packs
 
 # An entity draws itself
 Rock := { at : Store.Pose }.{
@@ -29,6 +29,7 @@ s2 = s1
 - Sprites and text do not write their depth. In a `Deep` view, things of the phase `Opaque` hide them.
 - An icon and a glyph take the colour of the tint. A picture in a text and an emoji take only its alpha.
 - Pass the values for `paint` as its argument. A function that captures values allocates.
+- Pixel art (`Book.pixels`) and images of asset packs (`Book.packed`) go into the same batch as all others.
 - `Draw.show_as` changes the picture of an image at run time, for example the button icons for another gamepad.
 
 ### Formats
@@ -144,7 +145,7 @@ The vertex stage reads the buffers as storage buffers: one for `stream` and `lis
 | Images and glyphs of a book | 65,535 cells in one page array for pictures and one for fields |
 | Inks | 255 |
 | Place on a line of text | 127 em to each side of the anchor |
-| Pictures | no mip levels: below half of their size they flicker. The filter is always linear |
+| Pictures | no mip levels: below half of their size they flicker |
 | Sprites in 3D | they face the camera and do not turn |
 | Rotation of a sprite | in steps of 1 / 65,536 of a turn |
 | `Models` | 32,767 materials in a model, and `Library.Config.materials` below 65,535 |

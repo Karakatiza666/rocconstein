@@ -4,6 +4,7 @@ import Sheet
 import Shelf
 import Tiny
 import assets.Handle
+import assets.Pack
 import "widths.txt" as widths_text : Str
 
 ## The images, fonts and texts of a game picture. The game declares them in one constant, a
@@ -46,8 +47,14 @@ Book :: {
 	## The built-in icons for buttons, drawn for this project.
 	Icon : [ButtonA, ButtonB, ButtonX, ButtonY, Cross, Circle, Square, Triangle, PadUp, PadDown, PadLeft, PadRight, Stick, Menu, L1, R1, L2, R2, LeftMouse, RightMouse, Key]
 
-	## An image of the spec. `Picture`: the loader gives its size to `build`.
-	Art : { name : Str, from : [Picture, Icon(Book.Icon)], border : Book.Border }
+	## | Source of an image | Pixels |
+	## | --- | --- |
+	## | `Picture` | the loader gives its size to `build` and uploads it |
+	## | `Packed` | an image of an asset pack. A white box stands for it until its pixels arrive |
+	## | `Icon` | built in |
+	##
+	## `Pixels` is the filter for pixel art: each texel has a sharp edge at any size and place.
+	Art : { name : Str, from : [Picture, Packed(Handle.Image), Icon(Book.Icon)], border : Book.Border, filter : [Smooth, Pixels] }
 
 	## Which characters a host draws ahead: those of all texts, the digits and `+-.,:%/`, or these
 	## as well.
@@ -126,7 +133,13 @@ Book :: {
 
 	## `sheets` and `pictures` say where the pixels go, in the order of the lists of `build`.
 	## `picture_layers` and `field_layers` are the sizes of the texture arrays, at least 1.
-	Built : { book : Book, sheets : List(Book.Place), pictures : List(Book.Place), page : U32, picture_layers : U32, field_layers : U32 }
+	## `first_cells` are the records of the cells before a pack has arrived.
+	Built : { book : Book, sheets : List(Book.Place), pictures : List(Book.Place), packed : List(Book.Packed), first_cells : List(U8), page : U32, picture_layers : U32, field_layers : U32 }
+
+	## One layer of a sheet of the asset pack number `pack`. The loader uploads the range `from`
+	## of the file `path` to `place`, then writes each of `cells` at its byte `at` of the buffer
+	## of the cells. The parts do not depend on each other or on a `Library`.
+	Packed : { pack : U32, path : Str, from : Pack.Section, place : Book.Place, cells : List({ at : U64, record : List(U8) }) }
 
 	## The place of a text: `count` entries from `first`, of which `before` lie before the number.
 	## `at`, the place of the number, and `width`, which leaves the number out, are in 1/256 em.
@@ -147,14 +160,23 @@ Book :: {
 	}
 
 	picture : Str -> Book.Art
-	picture = |name| { name, from: Picture, border: Book.no_border }
+	picture = |name| { name, from: Picture, border: Book.no_border, filter: Smooth }
 
 	## An image whose sides keep their size.
 	slice : Str, Book.Border -> Book.Art
-	slice = |name, border| { name, from: Picture, border }
+	slice = |name, border| { name, from: Picture, border, filter: Smooth }
 
 	icon : Str, Book.Icon -> Book.Art
-	icon = |name, i| { name, from: Icon(i), border: Book.no_border }
+	icon = |name, i| { name, from: Icon(i), border: Book.no_border, filter: Smooth }
+
+	## An image of an asset pack, such as `Book.packed("rock", Props.rock)`. For a nine-slice,
+	## set `border` of the result.
+	packed : Str, Handle.Image -> Book.Art
+	packed = |name, handle| { name, from: Packed(handle), border: Book.no_border, filter: Smooth }
+
+	## The same image as pixel art, such as `Book.pixels(Book.picture("hero"))`.
+	pixels : Book.Art -> Book.Art
+	pixels = |art| { ..art, filter: Pixels }
 
 	## A white area, for bars and boxes. It is in every book.
 	white : Book.Image
@@ -202,8 +224,12 @@ Book :: {
 	file_sheet : Str, Book.Request -> Try(Book.Sheet, [BadMetrics(Str)])
 	file_sheet = |json, r| Msdf.sheet(json, r)
 
-	## The book from the sheets of `jobs` and the sizes of the pictures, in the order of the
-	## `Picture` images of the spec.
+	## The index for a spec with no image of a pack.
+	no_packs : Pack.Index
+	no_packs = { packs: [] }
+
+	## The book from the sheets of `jobs`, the sizes of the pictures, in the order of the
+	## `Picture` images of the spec, and the index of the asset packs (`Pack.read_index`).
 	##
 	## | Error | Reason |
 	## | --- | --- |
@@ -211,21 +237,25 @@ Book :: {
 	## | `NoGlyph` | a font of a file lacks a character of a text |
 	## | `BadText` | a text has an unknown `{name}`, a second `{n}`, or over 127 em |
 	## | `BadSheets` | a list has another length than the jobs or the images |
-	build : Book.Spec, (Str -> Str), List(Book.Sheet), List(Book.Size) -> Try(Book.Built, [Full, NoGlyph(Str), BadText(Str), BadSheets(Str)])
-	build = |spec, text_of, sheets, pictures| {
+	## | `BadPack` | the index lacks an image, or its sheet has a format that a book cannot use |
+	build : Book.Spec, (Str -> Str), List(Book.Sheet), List(Book.Size), Pack.Index -> Try(Book.Built, [Full, NoGlyph(Str), BadText(Str), BadSheets(Str), BadPack(Str)])
+	build = |spec, text_of, sheets, pictures, index| {
 		tasks = tasks_of(spec, text_of)
 		counted("sheets", sheets.len(), tasks.len())?
-		counted("pictures", pictures.len(), spec.images.count_if(|i| i.from == Picture))?
+		counted("pictures", pictures.len(), spec.images.count_if(is_picture))?
 		slots = List.repeat({ width: spec.labels.width, height: spec.labels.height }, spec.labels.count.to_u64())
 		(shelf0, labels) = placed(Shelf.new(spec.page), Fields, slots)?
 		(shelf1, picture_places) = placed(Shelf.new(spec.page), Pictures, pictures)?
-		(fields, pages, sheet_places) = place_sheets(shelf0, shelf1, tasks, sheets)?
+		found = packed_images(spec, index)?
+		layers = layers_of(found)
+		(shelf2, layer_places) = placed(shelf1, Pictures, layers.map(|l| l.size))?
+		(fields, pages, sheet_places) = place_sheets(shelf0, shelf2, tasks, sheets)?
 
 		drawn = glyphs_of(spec, tasks, sheets, sheet_places, 1 + spec.images.len() + labels.len())?
 		if drawn.next > 65536 {
 			return Err(Full)
 		}
-		arts = art_cells(spec, picture_places, drawn.icons)
+		arts = art_cells(spec, picture_places, places_in(found, layers, layer_places), drawn.icons)
 		head = solid_cell.concat(arts.cells).concat(List.repeat(0, 32 * labels.len()))
 		texts = lay_out(spec, text_of, drawn.fonts, arts.widths)?
 		tables = drawn.fonts.map(table_of)
@@ -238,7 +268,9 @@ Book :: {
 			inks: ink_records(spec.inks),
 			labels,
 		}
-		Ok({ book, sheets: sheet_places, pictures: picture_places, page: spec.page, picture_layers: pages.layers().max(1), field_layers: fields.layers().max(1) })
+		parts = layers.map2(layer_places, |l, place| { pack: l.pack, path: l.path, from: l.section, place, cells: l.images.map(|i| { at: 32 * (1 + i), record: book.cells.sublist({ start: 32 * (1 + i), len: 32 }) }) })
+		first_cells = parts.fold(book.cells, |bytes, part| part.cells.fold(bytes, |c, cell| replaced(c, cell.at + kind_byte, [0, 0], 0)))
+		Ok({ book, packed: parts, first_cells, sheets: sheet_places, pictures: picture_places, page: spec.page, picture_layers: pages.layers().max(1), field_layers: fields.layers().max(1) })
 	}
 
 	## The job for a text in a label slot, with `px` texels of an em. Start with `label_px`.
@@ -457,7 +489,7 @@ tasks_of = |spec, text_of| {
 	icons = spec.images.keep_oks(
 		|i| match i.from {
 			Icon(name) => Ok(Script.str_of([Tiny.first_icon + icon_index(name)]))
-			Picture => Err({})
+			_ => Err({})
 		},
 	)
 	icon_job = { family: "", weight: 400, px: 40, spread: icon_spread, ink: Field, texts: icons }
@@ -536,6 +568,13 @@ chunks = |page, font, texts| {
 
 # ------------------------------------------------------------ places
 
+is_picture : Book.Art -> Bool
+is_picture = |art|
+	match art.from {
+		Picture => True
+		_ => False
+	}
+
 counted : Str, U64, U64 -> Try({}, [BadSheets(Str)])
 counted = |what, have, want| if (have == want) Ok({}) else Err(BadSheets("${have.to_str()} ${what} for ${want.to_str()}"))
 
@@ -578,6 +617,85 @@ place_sheets = |fields, pages, tasks, sheets| {
 	Ok(($fields, $pages, $out))
 }
 
+# ------------------------------------------------------------ packs
+
+# An image of a pack: `image` is its number in the spec, and `x`, `y`, `width` and `height` its
+# rectangle in the layer.
+InPack : { image : U64, pack : U32, sheet : U32, layer : U32, x : U32, y : U32, width : U32, height : U32, path : Str, section : Pack.Section, size : Book.Size }
+
+# A layer that has images of the book.
+Layer : { pack : U32, sheet : U32, layer : U32, path : Str, section : Pack.Section, size : Book.Size, images : List(U64) }
+
+packed_images : Book.Spec, Pack.Index -> Try(List(InPack), [BadPack(Str)])
+packed_images = |spec, index| {
+	var $out = []
+	var $image = 0.U64
+	for art in spec.images {
+		match art.from {
+			Packed(handle) => {
+				$out = $out.append(in_pack(index, $image, handle.id).map_err(|why| BadPack("${art.name}: ${why}"))?)
+			}
+			_ => {}
+		}
+		$image = $image + 1
+	}
+	Ok($out)
+}
+
+in_pack : Pack.Index, U64, U32 -> Try(InPack, Str)
+in_pack = |index, number, id| {
+	pack = id.shr_zf_wrap(16)
+	entry = index.packs.get(pack.to_u64().minus_wrap(1)).map_err(|_| "the index has no pack ${pack.to_str()}")?
+	image = entry.images.get(id.bitwise_and(0xFFFF).to_u64()).map_err(|_| "the pack ${entry.name} has no such image")?
+	sheet = entry.sheets.get(image.sheet.to_u64()).map_err(|_| "the pack ${entry.name} has no such sheet")?
+	plain = sheet.variants.find_first(|v| v.variant == Plain).map_err(|_| "its sheet has no plain variant")?
+	section = plain.layers.get(image.layer.to_u64()).map_err(|_| "its sheet has no such layer")?
+	file = entry.files.get(section.file.to_u64()).map_err(|_| "the pack ${entry.name} has no such file")?
+	# The host uploads a section as one rectangle, so it cannot have more levels behind it.
+	if section.codec != Picture and section.size != 4 * sheet.width.to_u64() * sheet.height.to_u64() {
+		Err("its sheet has more than one mip level")
+	} else {
+		Ok({ image: number, pack, sheet: image.sheet, layer: image.layer, x: image.x, y: image.y, width: image.width, height: image.height, path: file.path, section, size: { width: sheet.width, height: sheet.height } })
+	}
+}
+
+is_on : Layer, InPack -> Bool
+is_on = |l, i| l.pack == i.pack and l.sheet == i.sheet and l.layer == i.layer
+
+layers_of : List(InPack) -> List(Layer)
+layers_of = |found|
+	found.fold(
+		[],
+		|layers, i|
+			if layers.any(|l| is_on(l, i)) {
+				layers.map(|l| if (is_on(l, i)) { ..l, images: l.images.append(i.image) } else l)
+			} else {
+				layers.append({ pack: i.pack, sheet: i.sheet, layer: i.layer, path: i.path, section: i.section, size: i.size, images: [i.image] })
+			},
+	)
+
+# The rectangles of the images in the pages, in the order of `found`.
+places_in : List(InPack), List(Layer), List(Book.Place) -> List(Book.Place)
+places_in = |found, layers, places|
+	found.map(
+		|i| {
+			at = layers.find_first_index(|l| is_on(l, i)) ?? 0
+			layer = places.get(at) ?? nowhere
+			{ ..layer, x: layer.x + i.x, y: layer.y + i.y, width: i.width, height: i.height }
+		},
+	)
+
+nowhere : Book.Place
+nowhere = { on: Pictures, layer: 0, x: 0, y: 0, width: 0, height: 0 }
+
+# Write `new` over the bytes from `at`.
+replaced : List(U8), U64, List(U8), U64 -> List(U8)
+replaced = |bytes, at, new, i|
+	match new.get(i) {
+		Ok(b) => replaced(bytes.set(at + i, b) ?? [], at, new, i + 1)
+		Err(_) => bytes
+	}
+
 # ------------------------------------------------------------ cells
 
 # The kinds of a cell in the shader.
@@ -593,6 +711,14 @@ kind_field = 2
 # The distance is the median of red, green and blue, and alpha is the true distance.
 kind_many : U32
 kind_many = 3
+
+# Where the 2 bytes of the kind are in a record.
+kind_byte : U64
+kind_byte = 22
+
+# Added to the kind of a picture that is pixel art.
+kind_pixels : U32
+kind_pixels = 0x100
 
 job_kind : Book.Job -> U32
 job_kind = |job|
@@ -704,21 +830,26 @@ pair : Str, Str -> Str
 pair = |left, right| "${left}\u(0)${right}"
 
 # The cells of the images, and their ways on a line of text in em.
-art_cells : Book.Spec, List(Book.Place), List({ cell : List(U8), advance : F32 }) -> { cells : List(U8), widths : List(F32) }
-art_cells = |spec, pictures, icons| {
+art_cells : Book.Spec, List(Book.Place), List(Book.Place), List({ cell : List(U8), advance : F32 }) -> { cells : List(U8), widths : List(F32) }
+art_cells = |spec, pictures, packed, icons| {
 	var $cells = []
 	var $widths = []
 	var $picture = 0.U64
+	var $packed = 0.U64
 	var $icon = 0.U64
 	for art in spec.images {
 		match art.from {
 			Picture => {
-				at = pictures.get($picture) ?? { on: Pictures, layer: 0, x: 0, y: 0, width: 0, height: 0 }
-				# On a line, a picture is as high as an icon.
-				wide = 1.1 * at.width.to_f32() / at.height.max(1).to_f32()
-				$cells = $cells.concat(record(at, { left: 0, bottom: -0.2, right: wide, top: 0.9 }, kind_picture, art.border, 0, art.border.texel))
-				$widths = $widths.append(wide + 0.1)
+				(cell, wide) = picture_cell(art, pictures.get($picture) ?? nowhere)
+				$cells = $cells.concat(cell)
+				$widths = $widths.append(wide)
 				$picture = $picture + 1
+			}
+			Packed(_) => {
+				(cell, wide) = picture_cell(art, packed.get($packed) ?? nowhere)
+				$cells = $cells.concat(cell)
+				$widths = $widths.append(wide)
+				$packed = $packed + 1
 			}
 			Icon(_) => {
 				found = icons.get($icon) ?? { cell: List.repeat(0, 32), advance: 0 }
@@ -729,6 +860,14 @@ art_cells = |spec, pictures, icons| {
 		}
 	}
 	{ cells: $cells, widths: $widths }
+}
+
+# The record of a picture, and its way on a line of text in em. There it is as high as an icon.
+picture_cell : Book.Art, Book.Place -> (List(U8), F32)
+picture_cell = |art, at| {
+	wide = 1.1 * at.width.to_f32() / at.height.max(1).to_f32()
+	kind = kind_picture + (if (art.filter == Pixels) kind_pixels else 0)
+	(record(at, { left: 0, bottom: -0.2, right: wide, top: 0.9 }, kind, art.border, 0, art.border.texel), wide + 0.1)
 }
 
 ink_records : List(Book.Ink) -> List(U8)
@@ -861,8 +1000,8 @@ sheet_with = |width_of, job| {
 half_em : Str -> F32
 half_em = |t| if (t == "1") 0.75 else 0.5 * Script.code_points(t).len().to_f32()
 
-build_with : Book.Spec, (Str -> Str), List(Book.Size) -> Try(Book.Built, [Full, NoGlyph(Str), BadText(Str), BadSheets(Str)])
-build_with = |spec, text_of, pictures| Book.build(spec, text_of, Book.jobs(spec, text_of).map(|j| sheet_with(half_em, j)), pictures)
+build_with : Book.Spec, (Str -> Str), List(Book.Size) -> Try(Book.Built, [Full, NoGlyph(Str), BadText(Str), BadSheets(Str), BadPack(Str)])
+build_with = |spec, text_of, pictures| Book.build(spec, text_of, Book.jobs(spec, text_of).map(|j| sheet_with(half_em, j)), pictures, Book.no_packs)
 
 one_font : Book.Font, Str -> Book.Spec
 one_font = |font, page_of| { ..Book.tiny, fonts: [font], inks: [], words: [{ key: page_of, font: font.name }] }
@@ -1010,7 +1149,7 @@ expect {
 	spec = one_font({ ..host_font("f"), source: File({ metrics: "", image: "" }) }, "k")
 	kerned = |text| {
 		sheets = Book.jobs(spec, |_| text).map(|j| { ..sheet_with(half_em, j), kerns: [{ left: "A", right: "V", advance: -8 }] })
-		b = Book.build(spec, |_| text, sheets, [])?
+		b = Book.build(spec, |_| text, sheets, [], Book.no_packs)?
 		Ok(places_of(b.book, Book.word(spec, "k")))
 	}
 	kerned("AVA") == Ok([0, 64, 192]) and kerned("A{n}V") == Ok([0, 128])
@@ -1028,7 +1167,7 @@ expect widths_text.trim().split_on("\n").all(
 		text = cols.first() ?? ""
 		spec = one_font(host_font("f"), "k")
 		sheets = Book.jobs(spec, |_| text).map(|j| sheet_with(width_of, j))
-		match Book.build(spec, |_| text, sheets, []) {
+		match Book.build(spec, |_| text, sheets, [], Book.no_packs) {
 			Ok(b) => (b.book.run(Book.word(spec, "k")).width.to_f32() - number(1) * 256 / 100000).abs() <= 1
 			Err(_) => False
 		}
@@ -1074,7 +1213,7 @@ expect {
 
 # Errors.
 
-failure : Try(Book.Built, [Full, NoGlyph(Str), BadText(Str), BadSheets(Str)]) -> Str
+failure : Try(Book.Built, [Full, NoGlyph(Str), BadText(Str), BadSheets(Str), BadPack(Str)]) -> Str
 failure = |result|
 	match result {
 		Ok(_) => "none"
@@ -1082,13 +1221,14 @@ failure = |result|
 		Err(NoGlyph(why)) => "glyph ${why}"
 		Err(BadText(why)) => "text ${why}"
 		Err(BadSheets(why)) => "sheets ${why}"
+		Err(BadPack(why)) => "pack ${why}"
 	}
 
-expect failure(Book.build(test_spec, test_text, [], pictures_of_test)) == "sheets 0 sheets for 3" and failure(build_with(test_spec, test_text, [])) == "sheets 0 pictures for 2"
+expect failure(Book.build(test_spec, test_text, [], pictures_of_test, Book.no_packs)) == "sheets 0 sheets for 3" and failure(build_with(test_spec, test_text, [])) == "sheets 0 pictures for 2"
 
 expect {
 	sheets = Book.jobs(test_spec, test_text).map(|j| { ..sheet_with(half_em, j), glyphs: [] })
-	failure(Book.build(test_spec, test_text, sheets, pictures_of_test)) == "sheets 0 glyphs for 1"
+	failure(Book.build(test_spec, test_text, sheets, pictures_of_test, Book.no_packs)) == "sheets 0 glyphs for 1"
 }
 
 expect failure(build_with(test_spec, |_| "{gold}", pictures_of_test)) == "text gold: no image \"gold\""
@@ -1104,7 +1244,7 @@ expect {
 	spec = one_font({ ..host_font("f"), source: File({ metrics: "", image: "" }) }, "k")
 	none = |g| { ..g, w: 0, h: 0, advance: 0 }
 	sheets = Book.jobs(spec, |_| "aQ").map(|j| { ..sheet_with(half_em, j), glyphs: sheet_with(half_em, j).glyphs.map_with_index(|g, i| if (i == 19) none(g) else g) })
-	failure(Book.build(spec, |_| "aQ", sheets, [])) == "glyph k: Q"
+	failure(Book.build(spec, |_| "aQ", sheets, [], Book.no_packs)) == "glyph k: Q"
 }
 
 expect failure(build_with(test_spec, test_text, [{ width: 1025, height: 1 }, { width: 1, height: 1 }])) == "full" and failure(build_with(test_spec, test_text, [{ width: 1024, height: 1024 }, { width: 1, height: 1 }])) == "none"
@@ -1136,3 +1276,68 @@ expect {
 }
 
 expect Book.empty.run(Book.word(test_spec, "go")).count == 0 and Book.empty.ascii(0, 65) == 0
+
+# Images of packs.
+
+stored : U64, Pack.Codec -> Pack.Section
+stored = |at, codec| { file: 1, at, len: 100, size: if (codec == Picture) 9 else 4 * 64 * 32, codec }
+
+# Pack 2 has a sheet with 2 layers, and a sheet for models with more levels.
+two_packs : Pack.Index
+two_packs = {
+	empty = { name: "none", ids: 0, needs: [], files: [], blocks: [], sheets: [], models: [], images: [], sounds: [], fonts: [], clips: [], data: [] }
+	file = |path| { variant: Any, path, size: 1000 }
+	sheet = |format, variant, layers| { width: 64, height: 32, layers: 2, variants: [{ variant, format, levels: 1, layers }] }
+	image = |on, layer, x| { sheet: on, layer, x, y: 3, width: 16, height: 8 }
+	{
+		packs: [
+			empty,
+			{
+				..empty,
+				name: "props",
+				files: [file("a"), file("b")],
+				sheets: [sheet(Rgba8, Plain, [stored(0, Raw), stored(100, Picture)]), sheet(Rgba8Srgb, Plain, [{ ..stored(200, Deflate), size: 9999 }]), sheet(Bc7, Bc, [])],
+				images: [image(0, 0, 0), image(0, 1, 20), image(0, 0, 40), image(1, 0, 0), image(2, 0, 0), image(0, 2, 0)],
+			},
+		],
+	}
+}
+
+in_props : Str, U32 -> Book.Art
+in_props = |name, index| Book.packed(name, { id: 2 * 65536 + index })
+
+pack_spec : Book.Spec
+pack_spec = { ..Book.tiny, images: [in_props("a", 0), Book.picture("coin"), Book.pixels(in_props("b", 1)), { ..in_props("c", 2), border: { left: 1, top: 1, right: 1, bottom: 1, texel: 1 } }], words: [{ key: "k", font: "tiny" }] }
+
+build_packed : Book.Spec, List(Book.Size) -> Try(Book.Built, [Full, NoGlyph(Str), BadText(Str), BadSheets(Str), BadPack(Str)])
+build_packed = |spec, pictures| Book.build(spec, |_| "", Book.jobs(spec, |_| "").map(|j| sheet_with(half_em, j)), pictures, two_packs)
+
+# Each layer goes to the pages once, also with 2 images of the book in it.
+expect {
+	b = build_packed(pack_spec, [{ width: 32, height: 32 }])?
+	b.packed.map(|p| (p.pack, p.path, p.from.at, p.place.on, p.place.width, p.place.height, p.cells.map(|c| c.at))) == [(2, "b", 0, Pictures, 64, 32, [32, 128]), (2, "b", 100, Pictures, 64, 32, [96])]
+}
+
+# The image lies at its rectangle in the place of the layer, and "b" is pixel art.
+expect {
+	b = build_packed(pack_spec, [{ width: 32, height: 32 }])?
+	at = |i| (b.packed.get(i) ?? { pack: 0, path: "", from: stored(0, Raw), place: nowhere, cells: [] }).place
+	(cell_word(b, 4, 0), cell_word(b, 4, 1), cell_word(b, 4, 4)) == (half(at(0).x + 40, at(0).y + 3), half(16, 8), 0x0101_0101) and cell_word(b, 3, 0) == half(at(1).x + 20, at(1).y + 3) and [1.U32, 2, 3, 4].map(|c| cell_word(b, c, 5).shr_zf_wrap(16)) == [1, 1, 0x101, 1]
+}
+
+# Images of packs are white boxes of the same size first. The records for later are those of the book.
+expect {
+	b = build_packed(pack_spec, [{ width: 32, height: 32 }])?
+	bytes = b.book.cells()
+	first = |cell| b.first_cells.sublist({ start: 32 * cell, len: 32 })
+	b.first_cells.len() == bytes.len() and [1.U64, 3, 4].all(|c| first(c) == replaced(bytes.sublist({ start: 32 * c, len: 32 }), 22, [0, 0], 0)) and first(2) == bytes.sublist({ start: 64, len: 32 }) and b.packed.all(|p| p.cells.all(|c| bytes.sublist({ start: c.at, len: 32 }) == c.record))
+}
+
+expect {
+	problem = |index| failure(build_packed({ ..Book.tiny, images: [in_props("a", index)] }, []))
+	problem(3) == "pack a: its sheet has more than one mip level" and problem(4) == "pack a: its sheet has no plain variant" and problem(5) == "pack a: its sheet has no such layer" and problem(6) == "pack a: the pack props has no such image"
+}
+
+expect failure(build_with({ ..Book.tiny, images: [in_props("a", 0)] }, |_| "", [])) == "pack a: the index has no pack 2" and failure(build_packed({ ..Book.tiny, images: [Book.packed("a", { id: 0 })] }, [])) == "pack a: the index has no pack 0"
+
+expect failure(build_packed({ ..pack_spec, page: 63 }, [{ width: 32, height: 32 }])) == "full"

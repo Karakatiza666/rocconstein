@@ -46,7 +46,7 @@ Draw :: [].{
 		buffer = |data| { size: data.len(), usage: [Storage, CopyDst], data }
 		{
 			shapes: [Draw.shape(config, Blend(0)), Draw.shape(config, Over)],
-			buffers: [buffer(built.book.cells()), buffer(built.book.inks())],
+			buffers: [buffer(built.first_cells), buffer(built.book.inks())],
 			textures: [page(built.picture_layers, Rgba8), page(built.field_layers, R8)],
 			samplers: [{ filter: Linear, wrap: Clamp, compare: NoCompare, anisotropy: 1 }],
 			groups: [{ shape: 0, group: 1, entries: [Buf(0), Buf(1), Tex(0), Samp(0), Tex(1)] }],
@@ -118,6 +118,7 @@ Draw :: [].{
 
 	## From this frame on, the first image shows the picture of the second one, also inside of
 	## texts, which keep the room of the first one. For example, a button of another gamepad.
+	## Call it again when the pack of the first image arrives, because that writes its record.
 	show_as : Stage, Draw.Handles, Book.Image, Book.Image -> Stage
 	show_as = |stage, art, image, other| {
 		# Empty for a book that is not loaded, so the stage writes nothing.
@@ -171,7 +172,7 @@ built_of = |text_of| {
 			File({ metrics: _, image: _, request: r }) => Book.tiny_sheet(r).sheet
 		},
 	)
-	match Book.build(spec, text_of, sheets, []) {
+	match Book.build(spec, text_of, sheets, [], Book.no_packs) {
 		Ok(b) => b
 		Err(e) => crash Str.inspect(e)
 	}
@@ -424,9 +425,9 @@ expect {
 # The kit.
 
 expect {
-	kit = Draw.kit(Stage.solid, sample)
+	kit = Draw.kit(Stage.solid, { ..sample, first_cells: [1, 2, 3, 4] })
 	sizes = kit.textures.map(|t| (t.size, t.layers, t.format))
-	sizes == [(Fixed({ width: 1024, height: 1024 }), 1, Rgba8), (Fixed({ width: 1024, height: 1024 }), 1, R8)] and kit.buffers.map(|b| b.data) == [sample.book.cells(), sample.book.inks()] and kit.buffers.all(|b| b.size == b.data.len()) and kit.groups.map(|g| (g.group, g.entries.len())) == [(1, Draw.page_slots.len())]
+	sizes == [(Fixed({ width: 1024, height: 1024 }), 1, Rgba8), (Fixed({ width: 1024, height: 1024 }), 1, R8)] and kit.buffers.map(|b| b.data) == [[1, 2, 3, 4], sample.book.inks()] and kit.buffers.all(|b| b.size == b.data.len()) and kit.groups.map(|g| (g.group, g.entries.len())) == [(1, Draw.page_slots.len())]
 }
 
 # A sprite tests the depth of the world and does not write it. `Over` has no depth.

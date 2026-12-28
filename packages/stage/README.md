@@ -212,7 +212,7 @@ Cascade `i` has the texels from `i * size` to `(i + 1) * size` in x of the atlas
 | Colours of lights | linear. A sun of colour 1 straight onto a white matte face gives 1 |
 | Base colour textures | `*Srgb` formats |
 | Normal and material textures | plain formats |
-| Sprite and glyph pages | `Rgba8`, encoded, premultiplied. Pass the texel to `show_paint` |
+| Pictures of sprites | `Rgba8`, encoded, straight alpha, as `Asset.upload!` writes them. Multiply each texel by its alpha before you mix texels, then call `show_paint` |
 
 ## Limits
 

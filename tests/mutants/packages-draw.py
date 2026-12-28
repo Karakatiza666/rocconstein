@@ -44,6 +44,7 @@ MUTANTS = [
     # Draw.roc
     ("sprites write their depth", "Draw.roc", "if (is_late(phase)) Over else Blend(0), Premultiplied", "if (is_late(phase)) Over else Opaque, Premultiplied"),
     ("the fields have 4 bytes a texel", "Draw.roc", "page(built.field_layers, R8)", "page(built.field_layers, Rgba8)"),
+    ("no boxes before a pack", "Draw.roc", "buffer(built.first_cells)", "buffer(built.book.cells())"),
     ("the inks are not uploaded", "Draw.roc", "buffer(built.book.inks())]", "buffer(built.book.cells())]"),
     ("the pipelines change places", "Draw.roc", "over: at(made.pipelines, 1)", "over: at(made.pipelines, 0)"),
     ("show_as reads the first image", "Draw.roc", "start: 32 * other.cell()", "start: 32 * image.cell()"),

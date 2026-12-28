@@ -1,4 +1,5 @@
 app [Model, main] {
+	assets: "../../../../packages/assets/main.roc",
 	draw: "../../../../packages/draw/main.roc",
 	math: "../../../../packages/math/main.roc",
 	pf: platform "../../platform/main.roc",
@@ -9,6 +10,7 @@ app [Model, main] {
 }
 
 import pf.App
+import assets.Pack
 import draw.Draw
 import draw.Pen
 import math.Camera
@@ -20,7 +22,7 @@ import text.Book
 #
 # | Case | Name | What a turn runs |
 # | --- | --- | --- |
-# | 0 | sprites | `batch` of `n` sprites |
+# | 0 | sprites | `batch` of `n` sprites, one half of them pixel art of a pack |
 # | 1 | sprites3 | `batch3` of `n` sprites |
 # | 2 | text | `n` / 5 glyphs, 2,000 of 10,000, in texts, numbers and labels |
 # | 3 | labels3 | a text and a number over each of `n` entities in 3D |
@@ -29,10 +31,16 @@ import text.Book
 Model : { rocks : Store(Rock), stage : Stage, art : Draw.Handles, bytes : U32, n : U64 }
 
 words : Book.Spec
-words = { ..Book.tiny, images: [Book.icon("jump", ButtonA)], words: [{ key: "gold", font: "tiny" }, { key: "press", font: "tiny" }], labels: { count: 1, width: 64, height: 32, font: "tiny" } }
+words = { ..Book.tiny, images: [Book.icon("jump", ButtonA), Book.pixels(Book.packed("hero", { id: 65536 }))], words: [{ key: "gold", font: "tiny" }, { key: "press", font: "tiny" }], labels: { count: 1, width: 64, height: 32, font: "tiny" } }
 
 jump : Book.Image
 jump = Book.image(words, "jump")
+
+hero : Book.Image
+hero = Book.image(words, "hero")
+
+packs : Pack.Index
+packs = { packs: [{ name: "p", ids: 0, needs: [], files: [{ variant: Any, path: "p", size: 1024 }], blocks: [], models: [], sounds: [], fonts: [], clips: [], data: [], images: [{ sheet: 0, layer: 0, x: 0, y: 0, width: 16, height: 16 }], sheets: [{ width: 16, height: 16, layers: 1, variants: [{ variant: Plain, format: Rgba8, levels: 1, layers: [{ file: 0, at: 0, len: 1024, size: 1024, codec: Raw }] }] }] }] }
 
 gold : Book.Word
 gold = Book.word(words, "gold")
@@ -54,7 +62,7 @@ Rock := { x : F32, hits : I64 }.{
 	pose = |r| { x: r.x, y: 1, angle: r.x }
 
 	draw : Rock, Pen, Store.Pose -> Pen
-	draw = |r, pen, at| if (r.hits % 2 == 0) pen.sprite({ image: jump, w: 2, h: 2, tint: 0xFFFF_FFFF }, at) else pen.glow({ image: Book.white, w: 1, h: 2, tint: 0xFF00_FFFF }, at)
+	draw = |r, pen, at| if (r.hits % 2 == 0) pen.sprite({ image: hero, w: 2, h: 2, tint: 0xFFFF_FFFF }, at) else pen.glow({ image: Book.white, w: 1, h: 2, tint: 0xFF00_FFFF }, at)
 
 	pose3 : Rock -> Store.Pose3
 	pose3 = |r| { x: r.x, y: 1, z: 2, qx: 0, qy: 0, qz: 0, qw: 1 }
@@ -79,7 +87,7 @@ init = |case, n| {
 			File(f) => Book.tiny_sheet(f.request).sheet
 		},
 	)
-	built = match Book.build(words, text_of, sheets, []) {
+	built = match Book.build(words, text_of, sheets, [], packs) {
 		Ok(b) => b
 		Err(_) => {
 			crash "draw: no book"

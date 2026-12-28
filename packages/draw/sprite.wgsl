@@ -22,7 +22,7 @@ struct Cell {
   high : u32,
   // The sides of a nine-slice in texels: left, top, right, bottom, 4 x u8.
   border : u32,
-  // The layer in 16 bits, the kind in 16 bits.
+  // The layer in 16 bits, the kind in 8 bits, 1 for pixel art in 8 bits.
   layer : u32,
   // Texels from the outline to the end of a field.
   spread : f32,
@@ -67,6 +67,8 @@ struct Out {
   @location(2) @interpolate(flat) colour : u32,
   // A picture: the size of the box in texels. A field: the pixels of a texel and of an em.
   @location(3) @interpolate(flat) scale : vec2<f32>,
+  // The box in device pixels.
+  @location(4) @interpolate(flat) size : vec2<f32>,
 };
 
 fn halves(word : u32) -> vec2<f32> {
@@ -84,7 +86,7 @@ fn vertex(@builtin(vertex_index) v : u32, @builtin(instance_index) i : u32) -> O
   let flags = a.w >> 24u;
   let cell = cells[a.w & 0xffffu];
   let ink = inks[(a.w >> 16u) & 0xffu];
-  let kind = cell.layer >> 16u;
+  let kind = (cell.layer >> 16u) & 0xffu;
   let corner = vec2<f32>(f32(v & 1u), f32(v >> 1u));
   var clip = clip_of(bitcast<vec3<f32>>(a.xyz));
   var out : Out;
@@ -117,9 +119,11 @@ fn vertex(@builtin(vertex_index) v : u32, @builtin(instance_index) i : u32) -> O
     }
     offset = (place + mix(vec2<f32>(low.x, -high.y), vec2<f32>(high.x, -low.y), corner)) * height;
     out.scale = vec2<f32>(height / max(cell.scale, 1.0), height);
+    out.size = (high - low) * height;
   } else {
     let size = vec2<f32>(bitcast<f32>(b.x) * unit, height);
     var reach = vec2<f32>(1.0);
+    out.size = size;
     if (kind == FIELD) {
       // The ink fills the box, so the space around it lies outside.
       let texels = halves(cell.size);
@@ -139,21 +143,32 @@ fn vertex(@builtin(vertex_index) v : u32, @builtin(instance_index) i : u32) -> O
   return out;
 }
 
-// The texel of a nine-slice along one axis: `at` and `size` in texels of the box, `length` in
-// texels of the picture. The sides keep their size, and shrink when the box is too small.
-fn slice(at : f32, size : f32, low : f32, high : f32, length : f32) -> f32 {
+// The texel of a nine-slice along one axis, and its change for a step of 1 of `at`: `at` and
+// `size` in texels of the box, `length` in texels of the picture. The sides keep their size, and
+// shrink when the box is too small.
+fn slice(at : f32, size : f32, low : f32, high : f32, length : f32) -> vec2<f32> {
   let shrink = min(1.0, size / max(low + high, 1e-6));
   let first = low * shrink;
   let last = high * shrink;
   if (at < first) {
-    return at / shrink;
+    return vec2<f32>(at, 1.0) / shrink;
   }
   if (at > size - last) {
-    return length - (size - at) / shrink;
+    return vec2<f32>(length - (size - at) / shrink, 1.0 / shrink);
   }
   // A stretched texel of a side would show as a smear, so the middle takes only its own texels.
-  let middle = low + (at - first) / max(size - first - last, 1e-6) * (length - low - high);
-  return clamp(middle, low + 0.5, max(low, length - high - 1.0) + 0.5);
+  let rate = (length - low - high) / max(size - first - last, 1e-6);
+  let middle = low + (at - first) * rate;
+  return vec2<f32>(clamp(middle, low + 0.5, max(low, length - high - 1.0) + 0.5), rate);
+}
+
+// The place to read a texel of pixel art, so that the mix of two texels is one device pixel
+// wide. `step` is the way of a device pixel in texels. All texels then have the same size, also
+// when a texel is no whole number of pixels, and they do not flicker when they move. A picture
+// that is drawn smaller than its texels gets the smooth filter.
+fn sharp(at : vec2<f32>, step : vec2<f32>) -> vec2<f32> {
+  let edge = floor(at + 0.5);
+  return edge + clamp((at - edge) / clamp(step, vec2<f32>(1e-6), vec2<f32>(1.0)), vec2<f32>(-0.5), vec2<f32>(0.5));
 }
 
 // The picture at the texel `at` of a cell, premultiplied. The texels have straight alpha, so
@@ -209,7 +224,7 @@ fn inked(cell : Cell, kind : u32, ink : Ink, colour : u32, at : vec2<f32>, scale
 fn fragment(in : Out) -> @location(0) vec4<f32> {
   let flags = in.look >> 24u;
   let cell = cells[in.look & 0xffffu];
-  let kind = cell.layer >> 16u;
+  let kind = (cell.layer >> 16u) & 0xffu;
   var paint : vec4<f32>;
   if (kind == FIELD || kind == MANY) {
     paint = inked(cell, kind, inks[(in.look >> 16u) & 0xffu], in.colour, in.at * halves(cell.size), in.scale);
@@ -223,11 +238,17 @@ fn fragment(in : Out) -> @location(0) vec4<f32> {
     if (kind == PICTURE) {
       let texels = halves(cell.size);
       var at = in.at * texels;
+      var step = texels / max(in.size, vec2<f32>(1e-6));
       if (cell.border != 0u && (flags & GLYPH) == 0u) {
         let border = (vec4<u32>(cell.border) >> vec4<u32>(0u, 8u, 16u, 24u)) & vec4<u32>(0xffu);
         let p = in.at * in.scale;
-        at.x = slice(p.x, in.scale.x, f32(border.x), f32(border.z), texels.x);
-        at.y = slice(p.y, in.scale.y, f32(border.y), f32(border.w), texels.y);
+        let x = slice(p.x, in.scale.x, f32(border.x), f32(border.z), texels.x);
+        let y = slice(p.y, in.scale.y, f32(border.y), f32(border.w), texels.y);
+        at = vec2<f32>(x.x, y.x);
+        step = vec2<f32>(x.y, y.y) * in.scale / max(in.size, vec2<f32>(1e-6));
+      }
+      if (cell.layer >= 0x1000000u) {
+        at = sharp(at, step);
       }
       paint *= picture(cell, at);
     }

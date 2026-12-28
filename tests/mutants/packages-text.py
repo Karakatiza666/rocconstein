@@ -27,7 +27,7 @@ MUTANTS = [
     ("the weight is lost", "Book.roc", "family: h.family, weight: h.weight", "family: h.family"),
     # Book.roc: build
     ("too few sheets", "Book.roc", "counted(\"sheets\", sheets.len(), tasks.len())?", ""),
-    ("too few pictures", "Book.roc", "counted(\"pictures\", pictures.len(), spec.images.count_if(|i| i.from == Picture))?", ""),
+    ("too few pictures", "Book.roc", "counted(\"pictures\", pictures.len(), spec.images.count_if(is_picture))?", ""),
     ("too few glyphs", "Book.roc", "counted(\"glyphs\", sheet.glyphs.len(), task.glyphs.len())?", ""),
     ("the glyphs lie on the labels", "Book.roc", "1 + spec.images.len() + labels.len())?", "1 + spec.images.len())?"),
     ("the place of a glyph is that of its sheet", "Book.roc", "x: sheet.x + g.x, y: sheet.y + g.y", "x: sheet.x, y: sheet.y"),
@@ -36,6 +36,15 @@ MUTANTS = [
     ("a space has a cell", "Book.roc", "g.w > 0 and !blank.contains(text)", "g.w > 0"),
     ("the widest digit is the last one", "Book.roc", "fold(0, |a, b| a.max(b))\n\t{ ascii", "fold(0, |_, b| b)\n\t{ ascii"),
     ("the first ink is not empty", "Book.roc", "inks.fold(\n\t\tList.repeat(0, 32),", "inks.fold(\n\t\t[],"),
+    # Book.roc: images of packs
+    ("a pack counts from 0", "Book.roc", "index.packs.get(pack.to_u64().minus_wrap(1))", "index.packs.get(pack.to_u64())"),
+    ("a sheet with levels", "Book.roc", "if section.codec != Picture and section.size !=", "if Bool.False and section.size !="),
+    ("a picture has the size of its pixels", "Book.roc", "if section.codec != Picture and", "if"),
+    ("a layer for each image", "Book.roc", "if layers.any(|l| is_on(l, i)) {", "if Bool.False {"),
+    ("the layers of a sheet are one", "Book.roc", "l.sheet == i.sheet and l.layer == i.layer", "l.sheet == i.sheet"),
+    ("an image lies at the corner of its layer", "Book.roc", "x: layer.x + i.x, y: layer.y + i.y", "x: layer.x, y: layer.y"),
+    ("no box before the pack", "Book.roc", "replaced(c, cell.at + kind_byte, [0, 0], 0)", "c"),
+    ("pixel art is smooth", "Book.roc", "if (art.filter == Pixels) kind_pixels else 0", "0"),
     # Book.roc: layout
     ("from right to left is not turned", "Book.roc", "if (leftward) parts.rev() else parts", "parts"),
     ("the spaces of a text from right to left", "Book.roc", "if (leftward) whole_units(t).rev() else if", "if"),

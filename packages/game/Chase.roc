@@ -137,7 +137,7 @@ near : F32, F32 -> Bool
 near = |a, b| (a - b).abs() < 0.02
 
 # A free way, also over the ground, and without a result of the world.
-expect after([ground], -0.3, 60).far == 6 and after([ground], 0, 60).far == 6
+expect after([ground], -0.3, 60).far == 6 and after([ground], 0.1, 60).far == 6
 expect Chase.new(Chase.tuning).step(Slow.start({ ..Phys.config(8), keep: 1 }), Chase.tuning, { at: head, yaw: 0, pitch: 0, mask: 1, dt: 1 / 60 }).far == 6
 
 # A wall 4 m behind the character: the camera stands 0.3 m before it.

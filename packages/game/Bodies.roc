@@ -405,13 +405,16 @@ expect {
 
 # `phases` and `pair` run the phases in the order that `test_spec` writes out.
 expect {
-	rules = test_spec.phases.drop_first(2).take_first(3)
+	# A rule that counts the steps in which it sees the crate below its start.
+	sees : Game.Phase(W, List(Crate), {}, [Nothing], X)
+	sees = Game.each("sees", crates, |c, _| if (c.body.at.y < 9) { ..c, hp: c.hp + 1 } else c)
+	rules = [sees].concat(test_spec.phases.drop_first(2).take_first(3))
 	spec : Game.Spec(W, List(Crate), {}, [Nothing], X)
 	spec = { ..test_spec, phases: Bodies.phases(sim_of, |g, _, _| g, [Bodies.pair("crates", crates, sim_of)], rules) }
 	run = |s| [[], [], [], []].fold(Game.start(s, world_of(8, [{ ..crate_at(1), kick: 2, dies: Early(3) }, crate_at(5)])), |state, input| Game.one(s, state, input, Loop.lend({}, Open, Vsync, {}, [])).0).user
 	made = run(spec)
-	wanted = run({ ..test_spec, phases: test_spec.phases.take_first(6).append(Loop.seal("seal", sim_of)) })
-	facts = |w| bodies_of(w).map(|b| (b.at, b.v, b.id()))
+	wanted = run({ ..test_spec, phases: test_spec.phases.take_first(2).concat(rules).concat([Bodies.drive("drive", crates, sim_of), Loop.seal("seal", sim_of)]) })
+	facts = |w| w.crates.fold([], |l, _, c| l.append((c.hp, c.body.at, c.body.v, c.body.id())))
 	facts(made) == facts(wanted) and Slow.changes(made.sim) == Slow.changes(wanted.sim) and bodies_of(made).len() == 1
 }
 

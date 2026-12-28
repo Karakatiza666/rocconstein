@@ -190,7 +190,7 @@ Stats : {
 
 # The gameplay worlds a and b, the effects world and its mirrors of world a, then the match, the
 # numbers of the line under the picture and the entities. `serving`: the server world runs in this
-# step. `readbacks`: those of the frame, for the effects world on the GPU.
+# step.
 W : {
 	ports : { a : U32, b : U32, open : U64 },
 	armed : Bool,
@@ -201,7 +201,6 @@ W : {
 	filled : Bool,
 	serving : Bool,
 	debris : U64,
-	readbacks : Frame.Arrivals,
 	game : Match,
 	stats : Stats,
 	things : Store(Thing),
@@ -412,15 +411,15 @@ prefill = |b, step|
 # Start the worlds of the mode, when the mode is picked and both ports are open.
 arm : W -> W
 arm = |w| {
-	{ ports, armed, a, b, fx, mirror, filled, serving, debris, readbacks, game: g, stats, things: t, bits: bt } = w
+	{ ports, armed, a, b, fx, mirror, filled, serving, debris, game: g, stats, things: t, bits: bt } = w
 	if armed or g.mode == Menu or ports.open < 2 {
-		return { ports, armed, a, b, fx, mirror, filled, serving, debris, readbacks, game: g, stats, things: t, bits: bt }
+		return { ports, armed, a, b, fx, mirror, filled, serving, debris, game: g, stats, things: t, bits: bt }
 	}
 	(ca, cb) = configs(g.mode)
 	(a1, roles) = Hunt.arena(start_of(ca, Port.new(ports.a)))
 	(b1, _) = Hunt.arena(start_of(cb, Port.new(ports.b)))
 	game1 = { ..g, roles, book_a: prefill(g.book_a, 1), book_b: prefill(g.book_b, 1) }
-	{ ports, armed: True, a: a1, b: b1, fx, mirror, filled, serving, debris, readbacks, game: game1, stats, things: t, bits: bt }
+	{ ports, armed: True, a: a1, b: b1, fx, mirror, filled, serving, debris, game: game1, stats, things: t, bits: bt }
 }
 
 set_port : W, [A, B], U32 -> W
@@ -443,9 +442,9 @@ install_fx = |w, chosen| { ..w, fx: start_of(fx_config, chosen), mirror: Mirror.
 # ---- the frame order
 
 # Start a turn: take the results, then what the loopback brings in this frame.
-turned : W, [Vsync, Arrival(U32)], Frame.Arrivals -> W
-turned = |w, kind, mail| {
-	{ ports, armed, a, b, fx, mirror, filled, serving, debris, readbacks, game: g, stats, things: t, bits: bt } = w
+turned : W, [Vsync, Arrival(U32)], Frame.Arrivals, Frame.Arrivals -> W
+turned = |w, kind, mail, readbacks| {
+	{ ports, armed, a, b, fx, mirror, filled, serving, debris, game: g, stats, things: t, bits: bt } = w
 	a1 = Link.turn(a, kind, mail)
 	b1 = Link.turn(b, kind, mail)
 	fx1 = Link.turn(fx, kind, readbacks)
@@ -455,7 +454,7 @@ turned = |w, kind, mail| {
 		Lockstep => {
 			(to_a1, book_a1) = drain_pads(to_a, book_a, now, Hider)
 			(to_b1, book_b1) = drain_pads(to_b, book_b, now, Hunter)
-			{ ports, armed, a: a1, b: b1, fx: fx1, mirror, filled, serving, debris, readbacks, game: { mode, roles, score_a, score_b, face, frame: now, book_a: book_a1, book_b: book_b1, seen_b, to_a: to_a1, to_b: to_b1, parcel, remote, predicted, last_pad }, stats, things: t, bits: bt }
+			{ ports, armed, a: a1, b: b1, fx: fx1, mirror, filled, serving, debris, game: { mode, roles, score_a, score_b, face, frame: now, book_a: book_a1, book_b: book_b1, seen_b, to_a: to_a1, to_b: to_b1, parcel, remote, predicted, last_pad }, stats, things: t, bits: bt }
 		}
 		Server => {
 			(to_b1, book_b1, seen_b1) = drain_inputs(to_b, book_b, seen_b, now)
@@ -467,9 +466,9 @@ turned = |w, kind, mail| {
 					NoSnapshot => parcel
 				}
 			(a2, parcel2, stats1) = receive(a1, parcel1, predicted, roles, stats, now)
-			{ ports, armed, a: a2, b: b2, fx: fx1, mirror, filled, serving, debris, readbacks, game: { mode, roles, score_a, score_b, face, frame: now, book_a, book_b: book_b1, seen_b: seen_b1, to_a: to_a1, to_b: to_b1, parcel: parcel2, remote: remote1, predicted, last_pad }, stats: stats1, things: t, bits: bt }
+			{ ports, armed, a: a2, b: b2, fx: fx1, mirror, filled, serving, debris, game: { mode, roles, score_a, score_b, face, frame: now, book_a, book_b: book_b1, seen_b: seen_b1, to_a: to_a1, to_b: to_b1, parcel: parcel2, remote: remote1, predicted, last_pad }, stats: stats1, things: t, bits: bt }
 		}
-		_ => { ports, armed, a: a1, b: b1, fx: fx1, mirror, filled, serving, debris, readbacks, game: { mode, roles, score_a, score_b, face, frame: now, book_a, book_b, seen_b, to_a, to_b, parcel, remote, predicted, last_pad }, stats, things: t, bits: bt }
+		_ => { ports, armed, a: a1, b: b1, fx: fx1, mirror, filled, serving, debris, game: { mode, roles, score_a, score_b, face, frame: now, book_a, book_b, seen_b, to_a, to_b, parcel, remote, predicted, last_pad }, stats, things: t, bits: bt }
 	}
 }
 
@@ -533,9 +532,9 @@ receive = |a, parcel, predicted, roles, stats, now|
 # True when every running gameplay world is ready and, in lockstep, both pads of the step came.
 ready : W -> (W, Bool)
 ready = |w| {
-	{ ports, armed, a, b, fx, mirror, filled, serving, debris, readbacks, game: g, stats, things: t, bits: bt } = w
+	{ ports, armed, a, b, fx, mirror, filled, serving, debris, game: g, stats, things: t, bits: bt } = w
 	if !armed {
-		return ({ ports, armed, a, b, fx, mirror, filled, serving, debris, readbacks, game: g, stats, things: t, bits: bt }, False)
+		return ({ ports, armed, a, b, fx, mirror, filled, serving, debris, game: g, stats, things: t, bits: bt }, False)
 	}
 	(a1, ga) = Link.ready(a)
 	match g.mode {
@@ -544,20 +543,20 @@ ready = |w| {
 			(_, ia) = Hunt.entry(g.book_a, a1.now())
 			(_, ib) = Hunt.entry(g.book_b, b1.now())
 			waits = ga and gb and !(ia and ib)
-			({ ports, armed, a: a1, b: b1, fx, mirror, filled, serving, debris, readbacks, game: g, stats: { ..stats, net_holds: if (waits) stats.net_holds + 1 else stats.net_holds }, things: t, bits: bt }, ga and gb and ia and ib)
+			({ ports, armed, a: a1, b: b1, fx, mirror, filled, serving, debris, game: g, stats: { ..stats, net_holds: if (waits) stats.net_holds + 1 else stats.net_holds }, things: t, bits: bt }, ga and gb and ia and ib)
 		}
 		Server => {
 			(b1, gb) = Link.ready(b)
-			({ ports, armed, a: a1, b: b1, fx, mirror, filled, serving, debris, readbacks, game: g, stats, things: t, bits: bt }, ga and gb)
+			({ ports, armed, a: a1, b: b1, fx, mirror, filled, serving, debris, game: g, stats, things: t, bits: bt }, ga and gb)
 		}
-		_ => ({ ports, armed, a: a1, b, fx, mirror, filled, serving, debris, readbacks, game: g, stats, things: t, bits: bt }, ga)
+		_ => ({ ports, armed, a: a1, b, fx, mirror, filled, serving, debris, game: g, stats, things: t, bits: bt }, ga)
 	}
 }
 
 # Gate the gameplay worlds: lockstep compares the two view hashes; server mode keeps the client view.
 gate : W, List(Phys.Event) -> (W, List(Phys.Event))
 gate = |w, events| {
-	{ ports, armed, a, b, fx, mirror, filled, serving, debris, readbacks, game: g, stats, things: t, bits: bt } = w
+	{ ports, armed, a, b, fx, mirror, filled, serving, debris, game: g, stats, things: t, bits: bt } = w
 	(a1, found, dropped) = Link.gate(a, events)
 	(b1, got_b) = if (g.mode == Local) (b, Ready(0)) else b.gate()
 	lost_b =
@@ -573,7 +572,7 @@ gate = |w, events| {
 	stats1 = { ..stats, lost, compared: if (pair) stats.compared + 1 else stats.compared, different: if (differ) stats.different + 1 else stats.different, contacts: stats.contacts + begins(found, 0, 0) }
 	{ mode, roles, score_a, score_b, face, frame, book_a, book_b, seen_b, to_a, to_b, parcel, remote, predicted, last_pad } = g
 	predicted1 = if (mode == Server) note_view(predicted, a1, roles) else predicted
-	({ ports, armed, a: a1, b: b1, fx, mirror, filled, serving, debris, readbacks, game: { mode, roles, score_a, score_b, face, frame, book_a, book_b, seen_b, to_a, to_b, parcel, remote, predicted: predicted1, last_pad }, stats: stats1, things: t, bits: bt }, found)
+	({ ports, armed, a: a1, b: b1, fx, mirror, filled, serving, debris, game: { mode, roles, score_a, score_b, face, frame, book_a, book_b, seen_b, to_a, to_b, parcel, remote, predicted: predicted1, last_pad }, stats: stats1, things: t, bits: bt }, found)
 }
 
 begins : List(Phys.Event), U64, U64 -> U64
@@ -612,26 +611,26 @@ react = |w, c| {
 			Server => server_step(w, c)
 			Menu => w
 		}
-	{ ports, armed, a, b, fx, mirror, filled, serving, debris, readbacks, game: g, stats, things: t, bits: bt } = next
+	{ ports, armed, a, b, fx, mirror, filled, serving, debris, game: g, stats, things: t, bits: bt } = next
 	t1 = Link.follow(t, a)
 	bt1 = Link.follow(bt, fx)
-	{ ports, armed, a, b, fx, mirror, filled, serving, debris, readbacks, game: g, stats, things: t1, bits: bt1 }
+	{ ports, armed, a, b, fx, mirror, filled, serving, debris, game: g, stats, things: t1, bits: bt1 }
 }
 
 local_step : W, Game.Ctx(Actions(Act)) -> W
 local_step = |w, c| {
-	{ ports, armed, a, b, fx, mirror, filled, serving, debris, readbacks, game: g, stats, things: t, bits: bt } = w
+	{ ports, armed, a, b, fx, mirror, filled, serving, debris, game: g, stats, things: t, bits: bt } = w
 	{ mode, roles, score_a, score_b, face, frame, book_a, book_b, seen_b, to_a, to_b, parcel, remote, predicted, last_pad } = g
 	pad = key_pad(c.input, face)
 	bot = Hunt.bot(a.now(), a, roles)
 	(a1, score_a1) = Hunt.play(a, roles, score_a, pad, bot)
-	{ ports, armed, a: a1, b, fx, mirror, filled, serving, debris, readbacks, game: { mode, roles, score_a: score_a1, score_b, face: pad.face, frame, book_a, book_b, seen_b, to_a, to_b, parcel, remote, predicted, last_pad }, stats, things: t, bits: bt }
+	{ ports, armed, a: a1, b, fx, mirror, filled, serving, debris, game: { mode, roles, score_a: score_a1, score_b, face: pad.face, frame, book_a, book_b, seen_b, to_a, to_b, parcel, remote, predicted, last_pad }, stats, things: t, bits: bt }
 }
 
 # Lockstep: each peer books its pad for `input_delay` steps later, sends it, and plays its book.
 lock_step : W, Game.Ctx(Actions(Act)) -> W
 lock_step = |w, c| {
-	{ ports, armed, a, b, fx, mirror, filled, serving, debris, readbacks, game: g, stats, things: t, bits: bt } = w
+	{ ports, armed, a, b, fx, mirror, filled, serving, debris, game: g, stats, things: t, bits: bt } = w
 	{ mode, roles, score_a, score_b, face, frame, book_a, book_b, seen_b, to_a, to_b, parcel, remote, predicted, last_pad } = g
 	m = a.now()
 	pad = key_pad(c.input, face)
@@ -645,13 +644,13 @@ lock_step = |w, c| {
 	(eb, _) = Hunt.entry(book_b1, b.now())
 	(a1, score_a1) = Hunt.play(a, roles, score_a, ea.hunter, ea.hider)
 	(b1, score_b1) = Hunt.play(b, roles, score_b, eb.hunter, eb.hider)
-	{ ports, armed, a: a1, b: b1, fx, mirror, filled, serving, debris, readbacks, game: { mode, roles, score_a: score_a1, score_b: score_b1, face: pad.face, frame, book_a: book_a1, book_b: book_b1, seen_b, to_a: to_a1, to_b: to_b1, parcel, remote, predicted, last_pad }, stats, things: t, bits: bt }
+	{ ports, armed, a: a1, b: b1, fx, mirror, filled, serving, debris, game: { mode, roles, score_a: score_a1, score_b: score_b1, face: pad.face, frame, book_a: book_a1, book_b: book_b1, seen_b, to_a: to_a1, to_b: to_b1, parcel, remote, predicted, last_pad }, stats, things: t, bits: bt }
 }
 
 # Server mode: the client (a) predicts and sends its pads; the server (b) validates shots and sends states and snapshots.
 server_step : W, Game.Ctx(Actions(Act)) -> W
 server_step = |w, c| {
-	{ ports, armed, a, b, fx, mirror, filled, serving: _, debris, readbacks, game: g, stats, things: t, bits: bt } = w
+	{ ports, armed, a, b, fx, mirror, filled, serving: _, debris, game: g, stats, things: t, bits: bt } = w
 	{ mode, roles, score_a, score_b, face, frame, book_a, book_b, seen_b, to_a, to_b, parcel, remote, predicted, last_pad } = g
 	m = a.now()
 	pad = key_pad(c.input, face)
@@ -667,7 +666,7 @@ server_step = |w, c| {
 	at = if (seen > 0 and seen <= newest and seen + 30 >= newest) seen else newest
 	(b1, score_b1, to_a1) = if (serving) serve(b, at, roles, score_b, pad_s, frame, to_a) else (b, score_b, to_a)
 	late = if (serving and !got) stats.late_inputs + 1 else stats.late_inputs
-	{ ports, armed, a: a1, b: b1, fx, mirror, filled, serving, debris, readbacks, game: { mode, roles, score_a: score_a1, score_b: score_b1, face: pad.face, frame, book_a, book_b, seen_b, to_a: to_a1, to_b: to_b1, parcel, remote, predicted, last_pad: pad_s }, stats: { ..stats, late_inputs: late }, things: t, bits: bt }
+	{ ports, armed, a: a1, b: b1, fx, mirror, filled, serving, debris, game: { mode, roles, score_a: score_a1, score_b: score_b1, face: pad.face, frame, book_a, book_b, seen_b, to_a: to_a1, to_b: to_b1, parcel, remote, predicted, last_pad: pad_s }, stats: { ..stats, late_inputs: late }, things: t, bits: bt }
 }
 
 serve : Sim(Port), U64, Hunt.Roles, Hunt.Score, Hunt.Pad, U64, Net(Msg) -> (Sim(Port), Hunt.Score, Net(Msg))
@@ -688,7 +687,7 @@ serve = |b, at, roles, score, pad, frame, net| {
 # allocations, a request of 9,220 bytes). The next step that runs places them at the pose of then.
 seal : W, RoccoFrame.Lent -> (W, RoccoFrame.Lent)
 seal = |w, x| {
-	{ ports, armed, a, b, fx, mirror, filled, serving, debris, readbacks, game: g, stats, things: t, bits: bt } = w
+	{ ports, armed, a, b, fx, mirror, filled, serving, debris, game: g, stats, things: t, bits: bt } = w
 	{ post, mail, kind, cache, events, go, view: seen, lost, step } = x
 	fx1 = if (filled) fx else fill(fx)
 	(gated, got) = fx1.gate()
@@ -698,11 +697,11 @@ seal = |w, x| {
 	fx3 = burst(fx2, g.score_a, debris, 0)
 	(a1, post1) = Link.seal(a, post, mail)
 	(b1, post2) = if (g.mode == Lockstep or serving) Link.seal(b, post1, mail) else (b, post1)
-	(fx4, post3, found) = if (held) (fx3, post2, events.clear()) else fx_step(fx3, post2, readbacks, events.clear())
+	(fx4, post3, found) = if (held) (fx3, post2, events.clear()) else fx_step(fx3, post2, cache.readbacks, events.clear())
 	debris1 = if (hit) (debris + burst_size) % debris_count else debris
 	stats1 = { ..stats, bursts: if (hit) stats.bursts + 1 else stats.bursts, sparks: stats.sparks + begins(found, 0, 0), mirrors: mirror1.count(), fx_gpu: if (fx4.caps().determinism == Device) 1 else 0, fx_steps: fx4.now() }
 	(
-		{ ports, armed, a: a1, b: b1, fx: fx4, mirror: mirror1, filled: True, serving, debris: debris1, readbacks, game: g, stats: stats1, things: t, bits: bt },
+		{ ports, armed, a: a1, b: b1, fx: fx4, mirror: mirror1, filled: True, serving, debris: debris1, game: g, stats: stats1, things: t, bits: bt },
 		{ post: post3, mail, kind, cache, events: found, go, view: seen, lost, step },
 	)
 }
@@ -778,7 +777,7 @@ worlds : Game.Phase(W, Actions(Act), Ev, Cue, RoccoFrame.Lent)
 worlds = Game.custom(
 	{
 		name: "worlds",
-		turn: |w, x| (turned(w, x.kind, x.mail), x),
+		turn: |w, x| (turned(w, x.kind, x.mail, RoccoFrame.readbacks(x)), x),
 		ready: |w, x, _| {
 			(w1, go) = ready(w)
 			(w1, x, go)
@@ -848,7 +847,6 @@ start = |_| {
 		filled: False,
 		serving: False,
 		debris: 0,
-		readbacks: Frame.Arrivals.empty({}),
 		game: {
 			mode: Menu,
 			roles: { hunter: Phys.Body.make(4, 0), hider: Phys.Body.make(3, 0), first_prop: 5 },
@@ -873,7 +871,7 @@ start = |_| {
 }
 
 app_spec : Kit.Spec(W, Act, Ev, Cue)
-app_spec = { canvas: "board", picture: { ..Stage.flat, clear: { r: 0.05, g: 0.06, b: 0.1, a: 1 } }, keys, game, start, show }
+app_spec = { canvas: "board", picture: { ..Stage.flat, clear: { r: 0.05, g: 0.06, b: 0.1, a: 1 } }, keys, game, start, show, no_gpu: Kit.run_without_gpu }
 
 Model : { kit : Kit(W, Act, Ev, Cue), note : Str }
 
@@ -881,27 +879,9 @@ kit : Lens(Model, Kit(W, Act, Ev, Cue))
 kit = Lens.new(|m| m.kit, |m, f| { ..m, kit: f(m.kit) })
 
 loop : Frame.Loop(Model)
-loop = Frame.loop(RoccoFrame.spec("board", "kit", game), kit, turn, Kit.out)
+loop = Kit.loop(app_spec, "kit", kit)
 
 main = App.{ init!, view, game: loop, services: [RoccoWorker.phys] }
-
-# A turn of `Kit`, with two differences. The effects world needs the readbacks of the frame,
-# which `Kit` does not lend to the phases. And the game also runs with no GPU: it then draws
-# nothing.
-turn : Kit(W, Act, Ev, Cue), Frame.Input -> Kit(W, Act, Ev, Cue)
-turn = |k, i| {
-	given = with_readbacks(k, i.readbacks)
-	done =
-		match given.status {
-			Failed(_) => Kit.quiet(Kit.step(app_spec, given, i))
-			_ => Kit.turn(app_spec, given, i)
-		}
-	# The list goes back to the host, which else makes a new one.
-	with_readbacks(done, Frame.Arrivals.empty({}))
-}
-
-with_readbacks : Kit(W, Act, Ev, Cue), Frame.Arrivals -> Kit(W, Act, Ev, Cue)
-with_readbacks = |k, readbacks| { ..k, game: { ..k.game, user: { ..k.game.user, readbacks } } }
 
 init! : Str, Ctx(Model) => Model
 init! = |_flags, ctx| {
@@ -943,7 +923,7 @@ effects! = |io| {
 			},
 	)?
 	match loaded {
-		Failed(why) => io.write!(|m| { ..m, note: "no GPU: ${why}" })
+		Failed(why) => io.write!(|m| { ..m, note: why })
 		Ready => {
 			match on_device!(io) {
 				Ok({ chosen, note }) => io.write!(|m| { ..with_user(m, |w| install_fx(w, chosen)), note })

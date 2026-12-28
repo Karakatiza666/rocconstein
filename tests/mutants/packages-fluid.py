@@ -121,4 +121,11 @@ MUTANTS = [
     ("the splat count is not written", "Smoke.roc", ".u32(splats)\n", ".u32(0)\n"),
     ("every splat in the first slot", "Smoke.roc", "256 + 32 * splats.to_u64(), 32)", "256, 32)"),
     ("a splat swaps vx and vy", "Smoke.roc", ".u32(s.vx.to_bits())\n\t\t\t\t.u32(s.vy.to_bits())", ".u32(s.vy.to_bits())\n\t\t\t\t.u32(s.vx.to_bits())"),
+    ("the particle layout skips a word", "Sph.roc", "layout = { stride: 32, position: Xyz(0)", "layout = { stride: 32, position: Xyz(4)"),
+    ("the dye draw takes the first buffer", "Dye.roc", "if (smoke.side() == A) h.a else h.b", "h.a"),
+    ("the dye draw takes the world pipeline on the screen", "Dye.roc", "Over | Screen => h.over", "Over | Screen => h.world"),
+    ("the dye draws in the shadows", "Dye.roc", "Casters => 0", "Casters => h.world"),
+    ("columns and rows of a dye are swapped", "Smoke.roc", "grid = |fx| { cols: fx.cfg.width, rows: fx.cfg.height }", "grid = |fx| { cols: fx.cfg.height, rows: fx.cfg.width }"),
+    ("the place of a dye counts bytes", "Dye.roc", "first = (room.offset // sheet_bytes).to_u32_wrap()", "first = room.offset.to_u32_wrap()"),
+    ("the dye groups are swapped", "Dye.roc", "a: group(0), b: group(1) }", "a: group(1), b: group(0) }"),
 ]

@@ -12,8 +12,8 @@ import SmokeKernels
 ## solve the pressure by Jacobi turns, project (the velocity then has no divergence) and advect
 ## the dye. The pressure of the last step is the first guess of the next one.
 ##
-## In a fixed step: `splat` for each input, then `step`, on the same pen. The dye is a buffer of `width * height` colours of four
-## floats (r, g, b, unused), which `draw` `Field` draws.
+## In a fixed step: `splat` for each input, then `step`, on the same pen. The dye is a buffer of
+## `width * height` colours of four floats (r, g, b, unused), which `Dye` draws.
 ##
 ## ```roc
 ## (fx1, list1) = fx.splat(enc.reset(), { x: 64, y: 90, radius: 6, vx: 0, vy: -40, r: 1, g: 0.5, b: 0 })
@@ -155,6 +155,10 @@ Smoke(b, p) :: {
 			Ok(c) => if (c.id == fx.buffers.a.id) A else B
 			Err(_) => A
 		}
+
+	## The columns and rows of the grid.
+	grid : Smoke(b, p) -> { cols : U32, rows : U32 }
+	grid = |fx| { cols: fx.cfg.width, rows: fx.cfg.height }
 
 	## Add an input to the next step: it writes it into `pen`. Past `max_splats` of one step it
 	## is left out. It makes no allocation.

@@ -156,6 +156,11 @@ Sph(b, p) :: {
 		$g
 	}
 
+	## The layout of the particles for `Streams.stream` of `draw`. They are in the coordinates of
+	## the box, so the draw also needs `origin` of the config.
+	layout : { stride : U32, position : [Xyz(U32), Xy(U32), Xz(U32)], rotation : [NoRotation, Quat(U32)], only : [All, Below({ offset : U32, limit : U32 })] }
+	layout = { stride: 32, position: Xyz(0), rotation: NoRotation, only: All }
+
 	## The most colliders of a step: `colliders`, at most `capacity`.
 	collider_limit : Sph.Config -> U32
 	collider_limit = |c| c.colliders.min(c.capacity)
@@ -272,8 +277,7 @@ Sph(b, p) :: {
 		}
 
 	## The slots that hold a particle: they are 0 to `filled - 1`, because the ring fills from
-	## slot 0 and no particle dies. A draw of this many records needs no rule for dead slots
-	## (`Solid.stream` draws every record up to its count).
+	## slot 0 and no particle dies. So this is the count for a draw.
 	filled : Sph(b, p) -> U32
 	filled = |fx| fx.used.to_u32_wrap()
 
@@ -982,6 +986,17 @@ expect {
 		$i = $i + 1
 	}
 	$inside and $inner > 100 and near($sum / $inner, 1000, 50) and r.cpu.faults() == []
+}
+
+# The layout reads the positions of the records.
+expect {
+	r = seed_with(run_of(bare(4)), [still(0.5, 0.25, 0.75)])
+	at = match Sph.layout.position {
+		Xyz(byte) => byte.to_u64()
+		_ => 99
+	}
+	bytes = bytes_now(r)
+	Sph.layout.stride == 32 and [0, 4, 8].map(|axis| Words.get_f32(bytes, at + axis)) == [0.5, 0.25, 0.75]
 }
 
 # A physics backend that runs nothing: the poses of a new world are those of the specs.

@@ -10,8 +10,41 @@
 | `Sph` neighbours | at most 64 per cell; at most 262,144 cells |
 | `Sph` colliders | at most `colliders` per step (default 16), spheres and boxes |
 | `Smoke` splats | at most 8 per step |
-| Draw | the package has none; use `Solid.stream` or `Field` of `draw` |
 | Game use | nothing is read back |
+
+## Draw
+
+`Streams.stream` of `draw` draws the particles of `Sph` as balls. Make a group (`Streams.stream_group`) for each of the two `buffers`.
+
+```roc
+s2 = Streams.stream(s1, streams, handles, library, {
+	group: if (water.side() == A) group_a else group_b,
+	offset: 0,
+	count: water.filled(),
+	layout: Sph.layout,
+	look: Look.ball(0.026, 0xFFFF_9020),
+	casts: Bool.True,
+	origin: cfg.origin,
+})
+```
+
+`Dye` draws the dye of `Smoke` as a rectangle in the world or on the screen, in every picture of `stage`.
+
+```roc
+# In a load task: `ids` are the handles of `smoke.buffers()`
+dye = Dye.handles(parts, RoccoGpu.make!(gpu, Dye.kit(config, ids))?)
+
+# Each frame that draws, after the step
+s2 = Dye.draw(s1, dye, smoke, Blend(3), {
+	at: { x: -2, y: 3, z: 0 },
+	right: { x: 4, y: 0, z: 0 },
+	down: { x: 0, y: -3, z: 0 },
+	gain: 1,
+	cover: 1,
+})
+```
+
+With `cover` 0 the dye adds its light to what is behind it, like fire. With a larger `cover` it also hides what is behind it, like ink. Draw a rectangle of your own behind it for a background.
 
 ## Passes
 

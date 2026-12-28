@@ -69,4 +69,4 @@ A pass with `items: Indirect({ window, most })` runs as many workgroups as words
 
 ## Determinism
 
-The CPU executor runs each pass with the Roc twin of its kernel. The GPU twin check compares the buffers on WebGPU (SwiftShader): a word is equal, or two F32 are within 1e-4. `AppendSorted` and `PerSlot` event streams keep a fixed order; `Append` does not.
+The CPU executor runs each pass with the Roc twin of its kernel. The GPU twin check runs the kernels on WebGPU. On SwiftShader every word is equal. On a hardware GPU, integer kernels give equal words, and the F32 results of one dispatch differ by rounding, which can grow over many steps. `AppendSorted` and `PerSlot` event streams keep a fixed order; `Append` does not.

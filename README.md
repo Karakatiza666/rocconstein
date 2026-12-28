@@ -243,8 +243,11 @@ need `zig build -Droc=tools/roc/roc host` there. Each runs as `tests/<name>/run.
 The GPU twin check runs on WebGPU (SwiftShader, headless Chromium). A module
 `tests/gpu/<Name>Cases.roc` runs a graph on the CPU executor with the recording pen of
 `tests/gpu/Rec.roc` and prints one case per `dbg`. `tests/gpu/run.mjs` replays the commands on the
-GPU and compares each buffer after each step: a word is equal, or two F32 are within 1e-4.
-`GPU=hw tests/gpu/run.sh` runs the same cases on the Vulkan device of the machine.
+GPU. On SwiftShader every word of each buffer is equal after each step. On both devices a run also
+keeps the rules of its case (`tests/gpu/Holds.roc`), e.g. that no body is below the floor.
+`GPU=hw tests/gpu/run.sh` runs the cases on the Vulkan device of the machine, which rounds in its
+own way. There each dispatch starts from the CPU state: an integer kernel gives equal words, and an
+F32 differs by no more than rounding explains (`tests/gpu/steps.mjs`).
 `CONTROL='from=>to' tests/gpu/run.sh` changes that text in each kernel, to see that the check fails.
 
 | To add | Change |

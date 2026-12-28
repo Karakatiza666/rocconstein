@@ -389,6 +389,11 @@ Stage :: {
 		{ now: { ..now, parts: made, ready: Bool.True }, out, side, draws, keys, spans, lamps }
 	}
 
+	## The parts of the last `install`, for GPU objects that are made after the load, such as
+	## those of `particles`. `no_parts` before it.
+	installed : Stage -> Stage.Parts
+	installed = |s| s.now.parts
+
 	## Start a turn, also one that draws nothing. The lights of the last frame are gone.
 	turn : Stage -> Stage
 	turn = |s| {
@@ -1209,6 +1214,8 @@ expect {
 
 # The sun of a frame does not stay for the next one.
 expect ops(opened(Stage.light_solid, Deep(camera)).light(daylight).finish().turn().begin(Deep(camera), hd).finish()).count_if(|op| op == 0x0101) == 1
+
+expect Stage.installed(Stage.new(Stage.solid)).records == 0 and Stage.installed(Stage.new(Stage.solid).install({ ..Stage.no_parts, records: 7 })).records == 7
 
 # A turn with no `begin`, or before `install`, has the side records only.
 expect {

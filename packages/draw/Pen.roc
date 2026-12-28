@@ -27,6 +27,11 @@ Pen :: { out : Stage.Bytes, left : U32, book : Book }.{
 	sprite : Pen, Pen.Sprite, Store.Pose -> Pen
 	sprite = |pen, s, at| quad(pen, s, { x: at.x, y: at.y, z: 0 }, at.angle, flag_world)
 
+	## The sprite cut to the ellipse that fills its box, with a smooth edge. With `Book.white` it
+	## is a filled circle in the colour of the tint.
+	disc : Pen, Pen.Sprite, Store.Pose -> Pen
+	disc = |pen, s, at| quad(pen, s, { x: at.x, y: at.y, z: 0 }, at.angle, flag_world + flag_round)
+
 	## A sprite that adds its light to the picture behind it.
 	glow : Pen, Pen.Sprite, Store.Pose -> Pen
 	glow = |pen, s, at| quad(pen, s, { x: at.x, y: at.y, z: 0 }, at.angle, flag_world + flag_add)
@@ -133,7 +138,8 @@ Pen :: { out : Stage.Bytes, left : U32, book : Book }.{
 # Word 3 of a record: the cell in 16 bits, the ink in 8 bits, then these flags. `flag_world`:
 # the size is in units of the phase and not in CSS pixels. `flag_glyph`: the box is the one of
 # the cell on a line of text, and word 4 has the place on the line. `flag_add`: the record adds
-# its colour. `flag_middle` and `flag_end`: where the anchor of a label is.
+# its colour. `flag_middle` and `flag_end`: where the anchor of a label is. `flag_round`: only
+# the ellipse in the box shows.
 flag_world : U32
 flag_world = 0x0100_0000
 
@@ -148,6 +154,9 @@ flag_middle = 0x0800_0000
 
 flag_end : U32
 flag_end = 0x1000_0000
+
+flag_round : U32
+flag_round = 0x2000_0000
 
 # One record. `place` is the place on the line of a glyph, or the bits of the width of a sprite.
 put : Stage.Bytes, Pen.At, U32, U32, F32, U32, U32 -> Stage.Bytes

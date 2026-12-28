@@ -7,6 +7,7 @@ MUTANTS = [
     # Pen.roc: sprites
     ("a sprite ignores its angle", "Pen.roc", "{ x: at.x, y: at.y, z: 0 }, at.angle, flag_world)\n\n\t## A sprite that", "{ x: at.x, y: at.y, z: 0 }, 0, flag_world)\n\n\t## A sprite that"),
     ("glow covers", "Pen.roc", "flag_world + flag_add)", "flag_world)"),
+    ("a disc is a box", "Pen.roc", "flag_world + flag_round)", "flag_world)"),
     ("a sprite in 3D is flat", "Pen.roc", "{ x: at.x, y: at.y, z: at.z }, 0, flag_world)", "{ x: at.x, y: at.y, z: 0 }, 0, flag_world)"),
     ("a turn goes past 16 bits", "Pen.roc", ".to_i64_wrap().to_u32_wrap().bitwise_and(0xFFFF)", ".to_i64_wrap().to_u32_wrap()"),
     ("a sprite does not count", "Pen.roc", "s.h, s.tint, turn), left: left - 1", "s.h, s.tint, turn), left"),

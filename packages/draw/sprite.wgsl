@@ -53,6 +53,7 @@ const GLYPH = 2u;
 const ADD = 4u;
 const MIDDLE = 8u;
 const END = 16u;
+const ROUND = 32u;
 
 // The kinds of a cell. Any other kind is a white box.
 const PICTURE = 1u;
@@ -252,6 +253,11 @@ fn fragment(in : Out) -> @location(0) vec4<f32> {
       }
       paint *= picture(cell, at);
     }
+  }
+  if ((flags & ROUND) != 0u) {
+    // The distance to the ellipse, about one device pixel wide at the edge.
+    let from_middle = length(2.0 * in.at - 1.0);
+    paint *= clamp((1.0 - from_middle) * 0.5 * min(in.size.x, in.size.y) + 0.5, 0.0, 1.0);
   }
   if ((flags & ADD) != 0u) {
     paint.a = 0.0;

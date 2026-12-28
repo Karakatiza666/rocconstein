@@ -267,6 +267,7 @@ expect {
 }
 
 expect painted(|pen| pen.glow(white(1, 1), here)).map(|r| word_of(r, 3)) == [0x0500_0000]
+expect painted(|pen| pen.disc(white(1, 1), here)).map(|r| word_of(r, 3)) == [0x2100_0000]
 
 # Negative angles and angles over a turn.
 expect [(-1.571, 49150), (7.855, 16394)].all(|(angle, want)| painted(|pen| pen.sprite(white(1, 1), { ..here, angle })).map(|r| word_of(r, 7)) == [want])

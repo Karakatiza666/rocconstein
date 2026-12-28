@@ -177,3 +177,10 @@ expect {
 expect Sim.start(flat, Auto.choose(one, Web, gpu_back, Err(Unavailable), Inline.new([])) ?? crash "refused").is_ok()
 expect Sim.start(flat, Auto.choose(one, Web, Err(Unavailable), Ok(Port.new(0)), Inline.new([])) ?? crash "refused").is_ok()
 expect Sim.start(flat, Auto.choose(one, Ios, Err(Unavailable), Ok(Port.new(0)), Inline.new([])) ?? crash "refused").is_ok()
+
+# The GPU arm saves no physics state: `checkpoint` holds nothing, and `resume` refuses.
+expect {
+	sim = Sim.start(flat, Auto.choose(one, Web, gpu_back, Err(Unavailable), Inline.new([])) ?? crash "refused") ?? crash "refused"
+	asked = sim.checkpoint()
+	!asked.awaiting() and asked.freeze().is_err() and sim.resume([1, 2, 3]).map_ok(|_| {}) == Err(Other)
+}

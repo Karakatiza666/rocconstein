@@ -95,7 +95,7 @@ show = |w, s| if (w.one_draw) scene(s).actors(w.lefts).actors(w.rights) else two
 two_draws : W, Show -> Show
 two_draws = |w, s| {
 	seen = scene(s).actors(w.lefts).parts()
-	(drawn, stage) = seen.models.draw(seen.stage, seen.art.models)
+	(drawn, stage) = seen.models.draw(seen.stage, seen.art.models())
 	Show.make({ ..seen, stage, models: drawn.begin(seen.library, stage.eye_of()) }).actors(w.rights)
 }
 

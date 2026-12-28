@@ -533,7 +533,7 @@ def _idle_bodies(project):
                 bodies = bodies or (f, f.line[i])
             if t == "phases" and f.at(i + 1) == ":":
                 spec = True
-    if bodies and spec and not used & {"follow", "drive", "Link"}:
+    if bodies and spec and not used & {"follow", "drive", "pair", "Link"}:
         yield bodies
 
 
@@ -564,10 +564,10 @@ def check_project(files):
                                   "Write: append one item first, or append all of them "
                                   "(`for x in more { buf = buf.append(x) }` in a function of its own)")
     for f, line in _idle_bodies(project):
-        report(f, line, "L5", "the entities have bodies, and the app has neither `Bodies.follow` nor `Bodies.drive`: "
-                              "they stand still with no message. Write: both phases in `phases`, "
-                              "`Bodies.follow(name, store, sim)` before the rules and `Bodies.drive(name, store, sim)` "
-                              "after them")
+        report(f, line, "L5", "the entities have bodies, and the app has none of `Bodies.pair`, `Bodies.follow` and `Bodies.drive`: "
+                              "they stand still with no message. Write: `phases: Bodies.phases(sim, touch, "
+                              "[Bodies.pair(name, store, sim)], [..the rules..])`, or `Bodies.follow(name, store, sim)` "
+                              "before the rules and `Bodies.drive(name, store, sim)` after them")
     return sorted(set(found))
 
 

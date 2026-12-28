@@ -18,7 +18,7 @@ A finding names the file, the line, the rule, the cost and the form to write. A 
 | L2 | a part that `read` gave is still used after that part changes, `over_with` reads the part that it changes, the arguments of a change read it, or `edit` puts it into a second field | the same |
 | L3 | in `packages/core` and `packages/game`: `for` over a field of a value other than `spec`, or a `for` loop that changes a store it carries | with `--opt=speed` the next change can copy the list |
 | L4 | `concat` onto a list from `clear` or `List.with_capacity` | the result is the other list and the room is lost. A buffer that each turn reuses allocates in every turn, and so does the list it came from |
-| L5 | entities with `with_body`, and neither `Bodies.follow` nor `Bodies.drive` | the entities stand still with no message |
+| L5 | entities with `with_body`, and none of `Bodies.pair`, `Bodies.follow` and `Bodies.drive` | the entities stand still with no message |
 
 The cases of `tests/copies/cases/lint` hold the forms of L1, L2 and L4 and forms that look like them. `tests/copies/run.sh x64 wasm32 lint` measures that each marked case copies and that no other one does. The self-test checks that the lint reports exactly the marked lines. So a compiler that stops copying a form shows in the copy check, and the rule can go.
 

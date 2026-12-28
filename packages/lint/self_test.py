@@ -32,6 +32,7 @@ SOURCES = [
     ("app.roc", BODIES % "Game.run(\"rules\", rules)", ["L5"]),
     ("app.roc", BODIES % "Bodies.follow(\"f\", c, sim), Bodies.drive(\"d\", c, sim)", []),
     ("app.roc", BODIES % "Bodies.drive(\"d\", c, sim)", []),
+    ("app.roc", BODIES % "Bodies.pair(\"c\", c, sim)", []),
     # Without both phases the game stops with a message of its own, so this is not the trap.
     ("app.roc", BODIES % "Game.run(\"rules\", rules)" + "go = |w| Link.seal(w)\n", []),
     ("packages/core/A.roc", "f = |q| {\n\tfor x in q.items {\n\t\tdbg x\n\t}\n\tq\n}\n", ["L3"]),

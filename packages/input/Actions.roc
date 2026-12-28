@@ -7,17 +7,20 @@
 ## motion are there in the first step only. `merge` keeps them over a frame that runs no step
 ## (it is the `merge` of the game spec).
 ##
+## The field `of` is always `Any`. It uses `a`, because `--opt=speed` can crash on a type
+## parameter that its type does not use (roc-lang/roc#14731).
+##
 ## ```roc
 ## step = |e, c| if (c.input.pressed(Jump)) jump(e) else move(e, c.input.axis2(Move))
 ## ```
-Actions(a) :: { down_bits : U64, pressed_bits : U64, released_bits : U64, axes : Axes }.{
+Actions(a) :: { of : [Any, One(a)], down_bits : U64, pressed_bits : U64, released_bits : U64, axes : Axes }.{
 
 	## The value of an action: the sum of its bindings, and the part of it that is motion.
 	Value : { x : F32, y : F32, mx : F32, my : F32 }
 
 	## No action down.
 	none : Actions(a)
-	none = { down_bits: 0, pressed_bits: 0, released_bits: 0, axes: no_axes }
+	none = { of: Any, down_bits: 0, pressed_bits: 0, released_bits: 0, axes: no_axes }
 
 	## Whether the action is down.
 	down : Actions(a), a -> Bool where [a.index : a -> U64]
@@ -60,7 +63,7 @@ Actions(a) :: { down_bits : U64, pressed_bits : U64, released_bits : U64, axes :
 
 	## Make from the three masks (bit i is the action of index i). The values start at 0.
 	of_masks : { down : U64, pressed : U64, released : U64 } -> Actions(a)
-	of_masks = |m| { down_bits: m.down, pressed_bits: m.pressed, released_bits: m.released, axes: no_axes }
+	of_masks = |m| { of: Any, down_bits: m.down, pressed_bits: m.pressed, released_bits: m.released, axes: no_axes }
 
 	down_mask : Actions(a) -> U64
 	down_mask = |s| s.down_bits
@@ -71,7 +74,7 @@ Actions(a) :: { down_bits : U64, pressed_bits : U64, released_bits : U64, axes :
 	## The view of the later steps of a frame: the levels, no edges and no motion. `held` is the
 	## mask of the actions that stay down.
 	later : Actions(a), U64 -> Actions(a)
-	later = |s, held| { down_bits: held, pressed_bits: 0, released_bits: 0, axes: map_slots(s.axes, |v| { x: v.x - v.mx, y: v.y - v.my, mx: 0, my: 0 }) }
+	later = |s, held| { of: Any, down_bits: held, pressed_bits: 0, released_bits: 0, axes: map_slots(s.axes, |v| { x: v.x - v.mx, y: v.y - v.my, mx: 0, my: 0 }) }
 
 	## Append `next` as a change from `prev`, for a replay or a packet: 1 byte for an unchanged
 	## step. No bit of a value is lost. A multiple of 1/1024 up to 31.99 takes 2 bytes, others 4.
@@ -172,7 +175,7 @@ Actions(a) :: { down_bits : U64, pressed_bits : U64, released_bits : U64, axes :
 				$s = $s + 1
 			}
 		}
-		Ok({ actions: { down_bits: $down, pressed_bits: $pressed, released_bits: $released, axes: $axes }, at: $at })
+		Ok({ actions: { of: Any, down_bits: $down, pressed_bits: $pressed, released_bits: $released, axes: $axes }, at: $at })
 	}
 
 	## Join the view of a frame that ran no step (`kept`) with the next one, so that no press, no
@@ -194,6 +197,7 @@ Actions(a) :: { down_bits : U64, pressed_bits : U64, released_bits : U64, axes :
 			$i = $i + 1
 		}
 		{
+			of: Any,
 			down_bits: next.down_bits.bitwise_or(kept.pressed_bits),
 			pressed_bits: kept.pressed_bits.bitwise_or(next.pressed_bits),
 			released_bits: kept.released_bits.bitwise_or(next.released_bits),

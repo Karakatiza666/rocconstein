@@ -201,11 +201,12 @@ table_rows = |contexts| {
 	var $rows = []
 	var $layer = 0.U64
 	for c in contexts {
+		layer = $layer
 		for b in c.bindings {
 			parts = b.parts()
 			also = parts.also.map(Source.code)
 			one = |source, x, y| {
-				layer: $layer,
+				layer,
 				index: parts.action.index(),
 				code: Source.code(source),
 				saved: Source.code(source),

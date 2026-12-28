@@ -8,17 +8,19 @@ import Actions
 ## jumps = w.grounded and buffer.within(Act.Jump, 8)
 ## { ..w, buffer: if (jumps) buffer.consume(Act.Jump) else buffer }
 ## ```
-Buffer(a) :: { a : U64, b : U64, c : U64, d : U64 }.{
+##
+## The field `of` is always `Any`, for the reason given at `Actions`.
+Buffer(a) :: { of : [Any, One(a)], a : U64, b : U64, c : U64, d : U64 }.{
 
 	## No press.
 	none : Buffer(a)
-	none = { a: empty, b: empty, c: empty, d: empty }
+	none = { of: Any, a: empty, b: empty, c: empty, d: empty }
 
 	## Once per fixed step: the ages grow by one, and a press of this step has age 0.
 	step : Buffer(a), Actions(a) -> Buffer(a)
 	step = |s, input| {
 		mask = input.pressed_mask()
-		{ a: older(s.a, mask, 0), b: older(s.b, mask, 8), c: older(s.c, mask, 16), d: older(s.d, mask, 24) }
+		{ of: Any, a: older(s.a, mask, 0), b: older(s.b, mask, 8), c: older(s.c, mask, 16), d: older(s.d, mask, 24) }
 	}
 
 	## Whether the action was pressed in the last `steps` steps, this one included (up to 254).

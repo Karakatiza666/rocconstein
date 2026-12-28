@@ -1470,3 +1470,124 @@ expect {
 	m = Actions.merge(k.first, n.first)
 	m.pressed(Act.Jump) and m.released(Act.Jump) and m.down(Act.Jump) and m.axis2(Act.Look) == { x: 3, y: 0 }
 }
+
+# ------------------------------------------------------------ the shared input block
+
+# `input_block.txt` is a copy of tests/unit/input_block.txt of roc-boink, where core reads the
+# same block. Its `word` lines are the input block, its `source` lines what `input` gives.
+import "input_block.txt" as shared_block : Str
+
+Shared := [A(U64)].{
+	index : Shared -> U64
+	index = |A(n)| n
+}
+
+shared_rows : List(List(Str))
+shared_rows = shared_block.split_on("\n").map(|line| line.split_on("\t"))
+
+# The input block is words 14 to 199 of the words that the file gives.
+shared_words : Block
+shared_words = shared_rows.fold(
+	zeros(full),
+	|b, row|
+		match row {
+			["word", i, value, _] => {
+				n = U64.from_str(i) ?? 0
+				if (n < 14) b else put_word(b, n - 14, shared_hex(value))
+			}
+			_ => b
+		},
+)
+
+shared_hex : Str -> U32
+shared_hex = |s| s.to_utf8().drop_first(2).fold(0.U32, |n, d| n * 16 + (if (d >= 65) d - 55 else d - 48).to_u32())
+
+# The frame before: KeyW, Primary, Secondary, virtual 5, East and R2 of gamepad 0, North of
+# gamepad 2.
+shared_before : Block
+shared_before = [(0, 0x400000), (20, 3), (35, 32), (40, 0x70013), (41, 0x82), (56, 0x10005), (57, 8)].fold(zeros(full), |b, (i, w)| put_word(b, i, w))
+
+shared_digital : List((Str, Source.Source))
+shared_digital = [
+	("Key KeyW", Key(KeyW)),
+	("Key KeyE", Key(KeyE)),
+	("Key F13", Key(F13)),
+	("Button Primary", Button(Primary)),
+	("Button Forward", Button(Forward)),
+	("Button Secondary", Button(Secondary)),
+	("Virtual 3", Virtual(3)),
+	("Virtual 5", Virtual(5)),
+	("Pad South", Pad(South)),
+	("Pad East", Pad(East)),
+	("Pad R2", Pad(R2)),
+	("Pad North", Pad(North)),
+	("StickTo Left Up", StickTo(Left, Up)),
+	("StickTo Left ToRight", StickTo(Left, ToRight)),
+	("StickTo Right Down", StickTo(Right, Down)),
+	("Notch Up", Notch(Up)),
+	("Notch ToRight", Notch(ToRight)),
+	("Notch Down", Notch(Down)),
+]
+
+# The action of each `source` line. The first four hold two axes.
+shared_names : List((Str, Shared))
+shared_names = shared_digital
+	.map_with_index(|(name, _), i| (name, Shared.A(20 + i)))
+	.concat([("Tap KeyE 4 ms", A(50)), ("Tap KeyE 6 ms", A(51)), ("MouseDelta", A(0)), ("Wheel", A(1)), ("Stick Left without dead zone", A(2)), ("Stick Right without dead zone", A(3))])
+
+shared_map : Bindings(Shared)
+shared_map = Bindings.new(
+	shared_names,
+	[
+		{
+			name: "play",
+			modal: False,
+			bindings: shared_digital.map_with_index(|(_, source), i| Binding.on(Shared.A(20 + i), source)).concat([
+				Binding.on(A(50), Key(KeyE)).tap(4),
+				Binding.on(A(51), Key(KeyE)).tap(6),
+				Binding.on(A(0), MouseDelta),
+				Binding.on(A(1), Wheel),
+				Binding.on(A(2), Stick(Left)).dead_zone(0, 1),
+				Binding.on(A(3), Stick(Right)).dead_zone(0, 1),
+			]),
+		},
+	],
+)
+
+hundredths : F32 -> Str
+hundredths = |x| Str.inspect((x * 100 + (if (x < 0) -0.5 else 0.5)).to_i32_wrap().to_f32() / 100)
+
+# The `source` lines that one frame of 16 ms with the block gives.
+shared_read : {} -> List(List(Str))
+shared_read = |{}| {
+	one = Mapper.eval(Mapper.new({}), shared_map, shared_before, 16_000_000)
+	out = Mapper.eval(one.mapper, shared_map, shared_words, 16_000_000)
+	lines = shared_names.map(
+		|(name, action)| {
+			value = if action.index() < 4 {
+				v = out.first.axis2(action)
+				"${hundredths(v.x)} ${hundredths(v.y)}"
+			} else {
+				set = [(out.later.down(action), "down"), (out.first.pressed(action), "pressed"), (out.first.released(action), "released")].keep_if(|(on, _)| on).map(|(_, s)| s)
+				if (set == []) "-" else Str.join_with(set, " ")
+			}
+			[name, value]
+		},
+	)
+	lines.append(["device", device_line(out.mapper.device())])
+}
+
+device_line : Mapper.Device -> Str
+device_line = |device|
+	match device {
+		Gamepad(pad, family) => "gamepad ${pad.to_str()} ${Str.inspect(family)}"
+		_ => "other"
+	}
+
+expect shared_read({}) == shared_rows.keep_oks(
+	|row|
+		match row {
+			["source", name, value] => Ok([name, value])
+			_ => Err(NoRow)
+		},
+)

@@ -58,5 +58,6 @@ MUTANTS = [
     ("the indices lose the high byte", "Cloth.roc", "v.shr_zf_wrap(8).to_u8_wrap()", "0"),
     ("mirror_all keeps the old colliders", "Cloth.roc", "bodies.fold(c.clear_colliders(),", "bodies.fold(c,"),
     ("mirror_all mirrors nothing", "Cloth.roc", "|acc, (body, shape)| acc.mirror(world, body, shape)", "|acc, (_, _)| acc"),
-    ("the mesh layout skips a word", "Cloth.roc", "mesh_layout = { position: { stride: 16, offset: 0 }, normal: { stride: 16, offset: 0 } }", "mesh_layout = { position: { stride: 16, offset: 0 }, normal: { stride: 16, offset: 4 } }"),
+    ("the layout of a draw skips a word", "Cloth.roc", "layout = { offset: 0, stride: 16, at: 0 }", "layout = { offset: 0, stride: 16, at: 4 }"),
+    ("the draw side is the first", "Cloth.roc", "Ok(now) => if (now.id == c.buffers.a.id) A else B", "Ok(_) => A"),
 ]

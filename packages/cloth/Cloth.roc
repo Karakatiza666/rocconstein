@@ -17,10 +17,8 @@ import Kernels
 ## start: `init`. In a fixed step: `clear_colliders`, `add_collider` or `mirror` (or `mirror_all`
 ## for both), `set_wind`, then `step`, before the first render pass.
 ##
-## To draw, make an index buffer of `indices` once, and pass `positions`, `normals`,
-## `index_count` and `mesh_layout` to `Solid.mesh_stream` of `draw` after the step. The
-## buffer of `positions` can change with a step, so take it each frame. `examples/cloth` shows
-## this.
+## `Streams.mesh` of `draw` draws it after the step, from the buffer of `side`, the normals and
+## an index buffer of `indices`. The README shows how.
 ##
 ## Limits: at most 128 by 128 vertices; no self collision; no tearing; colliders do not give
 ## their speed or a friction to the cloth; a vertex is tested, not the triangles, so a small or
@@ -140,10 +138,10 @@ Cloth(b, p) :: {
 		$out
 	}
 
-	## Where a draw reads the three floats of a vertex in the buffers of `positions` and
-	## `normals`: the layout of `Solid.mesh_shape`.
-	mesh_layout : { position : { stride : U32, offset : U32 }, normal : { stride : U32, offset : U32 } }
-	mesh_layout = { position: { stride: 16, offset: 0 }, normal: { stride: 16, offset: 0 } }
+	## Where a draw reads the three floats of a vertex, in the buffer of `positions` and in that
+	## of `normals` (for `Streams.mesh`).
+	layout : { offset : U64, stride : U32, at : U32 }
+	layout = { offset: 0, stride: 16, at: 0 }
 
 	## The most colliders of a step.
 	collider_limit : Cloth.Config -> U32
@@ -268,6 +266,14 @@ Cloth(b, p) :: {
 	## The two vertex buffers, `a` then `b`, for draws.
 	buffers : Cloth(b, p) -> { a : { buf : b, id : U64 }, b : { buf : b, id : U64 } }
 	buffers = |c| c.buffers
+
+	## The buffer that holds the vertices after the last step (`A` or `B` of `buffers`).
+	side : Cloth(b, p) -> [A, B]
+	side = |c|
+		match c.store.current(0) {
+			Ok(now) => if (now.id == c.buffers.a.id) A else B
+			Err(_) => A
+		}
 
 	## The vertex buffer after the last step (16 bytes a vertex: x, y, z, inverse mass).
 	positions : Cloth(b, p) -> Try({ buf : b, id : U64 }, [NoStream])
@@ -944,7 +950,19 @@ expect {
 	$ok and $area == 361
 }
 
-expect Cloth.mesh_layout == { position: { stride: 16, offset: 0 }, normal: { stride: 16, offset: 0 } }
+expect Cloth.layout == { offset: 0, stride: 16, at: 0 }
+
+# `side` names the buffer of `positions`, before and after steps.
+expect {
+	named = |r| {
+		pair = r.cloth.buffers()
+		side = if (r.cloth.side() == A) pair.a else pair.b
+		(r.cloth.positions() ?? { buf: side.buf, id: 0 }).id == side.id
+	}
+	r0 = start({ ..bare(3, 3), substeps: 1, iterations: 2 })
+	r1 = advance(r0, 0.01, 1)
+	named(r0) and named(r1) and r0.cloth.side() != r1.cloth.side()
+}
 
 # The params and colliders are written only when they change: a mark in each buffer stays over a
 # step with the same input, and goes when the wind, the length or a collider changes.

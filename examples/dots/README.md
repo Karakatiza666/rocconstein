@@ -34,3 +34,6 @@ and its adapter: `scripts/rocco-adapter.sh`. Then, in this folder:
 ```
 
 `tests/dots/run.sh` builds the game and plays it in a headless browser.
+
+A checkout has the host with checks, so `boink build` makes a wasm of 778 KB there (307 KB with
+gzip). On the released platform the same command makes 686 KB (269 KB with gzip).

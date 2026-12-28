@@ -33,6 +33,11 @@ Kernels :: [].{
 	finish = kernel(finish_source, [(Read, 0), (Read, 16), (ReadWrite, 16), (ReadWrite, 16)], finish_twin)
 }
 
+# A squared length up to this counts as 0. It is a normal F32, so a GPU that flushes denormal
+# numbers to 0 takes the same branch and does not divide by 0.
+tiny : F32
+tiny = 1.0e-30
+
 kernel : Str, List(([Read, ReadWrite, Surface], U32)), Rg.Twin -> Rg.Kernel
 kernel = |source, bindings, twin| {
 	gpu: { contract: 1, source, entry: "main", workgroup: 64, bindings: bindings.map_with_index(|(access, stride), i| { slot: i.to_u32_wrap(), access, stride }) },
@@ -203,8 +208,9 @@ solve_twin = |d, windows| {
 						dx = b.x - a.x
 						dy = b.y - a.y
 						dz = b.z - a.z
-						len = Math.sqrt(dx * dx + dy * dy + dz * dz)
-						if len > 0 and weight > 0 {
+						len2 = dx * dx + dy * dy + dz * dz
+						len = Math.sqrt(len2)
+						if len2 > tiny and weight > 0 {
 							alpha = compliance_of(params, $slot)
 							old = Words.get_f32(lambda_in, 48 * i + 4 * $slot)
 							dl = (-(len - rest_of(params, $slot)) - alpha * old) / (weight + alpha)
@@ -265,7 +271,7 @@ from_point = |p, c, reach| {
 		p
 	} else {
 		d = Math.sqrt(d2)
-		if d > 0 {
+		if d2 > tiny {
 			{ x: c.x + dx / d * reach, y: c.y + dy / d * reach, z: c.z + dz / d * reach }
 		} else {
 			{ x: c.x, y: c.y + reach, z: c.z }
@@ -331,7 +337,7 @@ meet = |p, o, m, thickness| {
 		abz = f(6) - cz
 		long = abx * abx + aby * aby + abz * abz
 		t =
-			if long > 0 {
+			if long > tiny {
 				(((p.x - cx) * abx + (p.y - cy) * aby + (p.z - cz) * abz) / long).max(0).min(1)
 			} else {
 				0
@@ -450,9 +456,10 @@ finish_twin = |d, windows| {
 			if up and right {
 				$s = face($s, p, vertex(input, i + 1), vertex(input, i - cols))
 			}
-			len = Math.sqrt($s.x * $s.x + $s.y * $s.y + $s.z * $s.z)
+			len2 = $s.x * $s.x + $s.y * $s.y + $s.z * $s.z
+			len = Math.sqrt(len2)
 			facing =
-				if len > 0 {
+				if len2 > tiny {
 					set4(normals, i, $s.x / len, $s.y / len, $s.z / len, 0)
 				} else {
 					set4(normals, i, 0, 0, 0, 0)

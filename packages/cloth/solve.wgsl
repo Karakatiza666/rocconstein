@@ -4,6 +4,11 @@
 // constraint is scaled by `omega` over the larger constraint count of its two ends. Then each free
 // vertex is pushed out of the colliders, in their order, and above the ground plane;
 // `thickness` is the distance that a vertex keeps.
+
+// A squared length up to this counts as 0. It is a normal F32, so a GPU that flushes denormal
+// numbers to 0 takes the same branch and does not divide by 0.
+const TINY : f32 = 1.0e-30;
+
 struct Params {
   h : f32,
   gx : f32,
@@ -117,7 +122,7 @@ fn from_point(p : vec3<f32>, c : vec3<f32>, reach : f32) -> vec3<f32> {
     return p;
   }
   let d = sqrt(d2);
-  if (d > 0.0) {
+  if (d2 > TINY) {
     return vec3<f32>(c.x + dx / d * reach, c.y + dy / d * reach, c.z + dz / d * reach);
   }
   return vec3<f32>(c.x, c.y + reach, c.z);
@@ -160,7 +165,7 @@ fn pushed(start : vec3<f32>) -> vec3<f32> {
       let abz = o.ez - o.cz;
       let long = abx * abx + aby * aby + abz * abz;
       var t = 0.0;
-      if (long > 0.0) {
+      if (long > TINY) {
         t = clamp(((p.x - o.cx) * abx + (p.y - o.cy) * aby + (p.z - o.cz) * abz) / long, 0.0, 1.0);
       }
       p = from_point(p, vec3<f32>(o.cx + abx * t, o.cy + aby * t, o.cz + abz * t), o.r + params.thickness);
@@ -201,8 +206,9 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
         let dx = b.x - a.x;
         let dy = b.y - a.y;
         let dz = b.z - a.z;
-        let len = sqrt(dx * dx + dy * dy + dz * dz);
-        if (len > 0.0 && weight > 0.0) {
+        let len2 = dx * dx + dy * dy + dz * dz;
+        let len = sqrt(len2);
+        if (len2 > TINY && weight > 0.0) {
           let alpha = compliance_of(k);
           let dl = (-(len - rest_of(k)) - alpha * lam.v[k]) / (weight + alpha);
           let s = params.omega / f32(max(own, degree(nc, nr)));

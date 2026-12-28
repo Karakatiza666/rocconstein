@@ -382,6 +382,11 @@ follow_twin = |d, windows| {
 	[params, agents, directions, $want]
 }
 
+# A squared length up to this counts as 0. It is a normal F32, so a GPU that flushes denormal
+# numbers to 0 takes the same branch and does not divide by 0.
+tiny : F32
+tiny = 1.0e-30
+
 Near : { apart : Vec, push : Vec, velocity : Vec, centre : Vec, count : U32 }
 
 # Agent j as a neighbour of agent i.
@@ -395,7 +400,7 @@ meet = |sum, p, a, b, before| {
 	}
 	d = Math.sqrt(d2)
 	n =
-		if d > 0 {
+		if d2 > tiny {
 			{ x: dx / d, y: dy / d }
 		} else if before {
 			{ x: -1, y: 0 }
@@ -571,7 +576,7 @@ clear = |cells, p, at, v| {
 			dx = $at.x - near.x
 			dy = $at.y - near.y
 			d2 = dx * dx + dy * dy
-			if d2 < p.radius * p.radius and d2 > 0 {
+			if d2 < p.radius * p.radius and d2 > tiny {
 				far = Math.sqrt(d2)
 				n = { x: dx / far, y: dy / far }
 				$at = { x: near.x + n.x * p.radius, y: near.y + n.y * p.radius }
@@ -589,10 +594,11 @@ clear = |cells, p, at, v| {
 # A velocity against the push of the neighbours loses that part.
 stopped : Vec, Vec -> Vec
 stopped = |v, push| {
-	len = Math.sqrt(push.x * push.x + push.y * push.y)
-	if !(len > 0) {
+	len2 = push.x * push.x + push.y * push.y
+	if !(len2 > tiny) {
 		return v
 	}
+	len = Math.sqrt(len2)
 	n = { x: push.x / len, y: push.y / len }
 	into = v.x * n.x + v.y * n.y
 	if into < 0 {
@@ -963,6 +969,22 @@ expect near4(pair({ ..unit, separation: 1 }).1, (-0.05, 0))
 expect near4(pair({ ..unit, alignment: 100, speed: 3 }).0, (3, 0))
 
 expect near4(pair({ ..unit, alignment: 1, dt: 0.5 }).0, (1, 0))
+
+# Two agents 1e-20 apart part along x by slot, as on one point.
+expect {
+	steered = |off| {
+		agents = bytes_of_agents([still(1, 0), still(1, off)])
+		win(steer_twin(one_group, [bytes_of_params({ ..unit, separation: 1 }), agents, Words.bytes_of([0, 2]), Words.bytes_of([0, 1]), List.repeat(0, 32)]), 4)
+	}
+	steered(1.0e-20) == steered(0) and near4((float(steered(0), 0), float(steered(0), 1)), (-1, 0))
+}
+
+# A push of 1e-20 takes no velocity, and 1e-20 from a wall is on the wall.
+expect {
+	p = { ..unit, width: 2, height: 2 }
+	cells = Words.bytes_of([1, 1, 1, 1])
+	stopped({ x: 3, y: 1 }, { x: -1.0e-20, y: 0 }) == { x: 3, y: 1 } and clear(cells, p, { x: 1.0e-20, y: 1 }, { x: -3, y: 1 }) == ({ x: 1.0e-20, y: 1 }, { x: -3, y: 1 })
+}
 
 # Agents at the distance `near` or more do not see each other.
 expect pair({ ..unit, separation: 1, near: 0.5 }) == ((0, 0), (0, 0))

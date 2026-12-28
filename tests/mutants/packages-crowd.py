@@ -4,6 +4,7 @@
 PACKAGE = "packages/crowd"
 
 MUTANTS = [
+    ("1e-20 apart is not one point", "Steer.roc", "tiny = 1.0e-30", "tiny = 0.0"),
     ("a diagonal costs as a straight step", "Field.roc", "weight = |d| if (d >= 4) 7 else 5", "weight = |d| if (d >= 4) 5 else 5"),
     ("a diagonal squeezes past the cell beside in x", "Field.roc", "open(g, x + dx, y + dy) and open(g, x + dx, y) and open(g, x, y + dy)", "open(g, x + dx, y + dy) and open(g, x, y + dy)"),
     ("a diagonal squeezes past the cell beside in y", "Field.roc", "open(g, x + dx, y + dy) and open(g, x + dx, y) and open(g, x, y + dy)", "open(g, x + dx, y + dy) and open(g, x + dx, y)"),

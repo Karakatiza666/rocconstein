@@ -23,6 +23,12 @@ Kernels :: [].{
 	gone : F32
 	gone = F32.lowest
 
+	## A squared length up to this counts as 0. It is a normal F32, so a GPU that flushes denormal
+# numbers to 0 takes the same branch and does not divide by 0.
+	## divide by 0.
+	tiny : F32
+	tiny = 1.0e-30
+
 	body_words : U32
 	body_words = 6
 
@@ -70,9 +76,10 @@ Kernels :: [].{
 		if si.form == 1 and sj.form == 1 {
 			dx = bj.x - bi.x
 			dy = bj.y - bi.y
-			dist = (dx * dx + dy * dy).sqrt()
+			d2 = dx * dx + dy * dy
+			dist = d2.sqrt()
 			depth = si.a + sj.a - dist
-			if dist > 0.0 {
+			if d2 > Kernels.tiny {
 				{ nx: dx / dist, ny: dy / dist, depth }
 			} else {
 				{ nx: if (i < j) 1.0 else -1.0, ny: 0.0, depth }
@@ -234,7 +241,7 @@ circle_box = |cx, cy, r, bx, by, b| {
 	dy = ly - qy
 	d2 = dx * dx + dy * dy
 	(nx, ny, depth) =
-		if d2 > 0.0 {
+		if d2 > Kernels.tiny {
 			dist = d2.sqrt()
 			(dx / dist, dy / dist, r - dist)
 		} else {
@@ -581,8 +588,9 @@ ray_circle = |ox, oy, dx, dy, cx, cy, r| {
 		t = -b - disc.sqrt()
 		nx = mx + dx * t
 		ny = my + dy * t
-		len = (nx * nx + ny * ny).sqrt()
-		if (len > 0.0) { nx: nx / len, ny: ny / len, t } else { nx: 0.0, ny: 0.0, t }
+		len2 = nx * nx + ny * ny
+		len = len2.sqrt()
+		if (len2 > Kernels.tiny) { nx: nx / len, ny: ny / len, t } else { nx: 0.0, ny: 0.0, t }
 	}
 }
 
@@ -641,10 +649,11 @@ hit_of = |q, bj, sj|
 			}
 		ax = lx - qx
 		ay = ly - qy
-		dist = (ax * ax + ay * ay).sqrt()
+		d2 = ax * ax + ay * ay
+		dist = d2.sqrt()
 		gap = dist - radius
 		if gap <= q.w {
-			(lnx, lny) = if (dist > 0.0) (ax / dist, ay / dist) else (0.0, 0.0)
+			(lnx, lny) = if (d2 > Kernels.tiny) (ax / dist, ay / dist) else (0.0, 0.0)
 			(sx, sy) = if (gap > 0.0) (qx + lnx * radius, qy + lny * radius) else (lx, ly)
 			t = gap.max(0.0)
 			if boxed {
@@ -672,13 +681,15 @@ answer_twin = |_, w| {
 		f = |i| Words.get_f32(asks, at + 4 * i)
 		what = u(1)
 		(dx0, dy0) = (f(2), f(3))
-		dlen = (dx0 * dx0 + dy0 * dy0).sqrt()
-		(dx, dy) = if (dlen > 0.0) (dx0 / dlen, dy0 / dlen) else (dx0, dy0)
+		dlen2 = dx0 * dx0 + dy0 * dy0
+		dlen = dlen2.sqrt()
+		directed = dlen2 > Kernels.tiny
+		(dx, dy) = if (directed) (dx0 / dlen, dy0 / dlen) else (dx0, dy0)
 		q = { what, w: f(4), fx: f(5), fy: f(6), dx, dy }
 		mask = u(8)
 		var $best = none
 		var $hit = { t: far, x: 0.0, y: 0.0, nx: 0.0, ny: 0.0 }
-		if what != 1 or dlen > 0.0 {
+		if what != 1 or directed {
 			var $j = 0.U64
 			while $j < p.n.to_u64() {
 				sj = Kernels.shape_at(shapes, $j)
@@ -744,6 +755,17 @@ head_twin = |_, w| {
 # Cells round down, also below 0; keys wrap on both axes.
 expect Kernels.cell_of(-0.5, 0.0, 1.0) == -1 and Kernels.cell_of(2.5, 1.0, 0.5) == 3 and Kernels.cell_of(-2.0, 0.0, 1.0) == -2
 expect Kernels.key_of(-1, 0, 8, 4) == 7 and Kernels.key_of(8, -1, 8, 4) == 24 and Kernels.key_of(3, 2, 8, 4) == 19
+
+# Two circles 1e-20 apart part along x by slot, as on one point. A box as small as a point, 1e-20
+# from the centre of a circle, has a unit normal. An overlap ask 1e-20 from a centre has none.
+expect {
+	at = |y| { x: 0.0, y, vx: 0.0, vy: 0.0, ox: 0.0, oy: 0.0 }
+	circle = { kind: 3, form: 1, gen: 1, flags: 0, layer: 1, mask: 1, a: 0.5, b: 0.0, inv_mass: 1.0, c: 1.0, s: 0.0 }
+	pair = |off| Kernels.contact_of(0, at(0.0), circle, 1, at(off), circle)
+	speck = circle_box(0.0, 3.0e-20, 0.5, 0.0, 0.0, { ..circle, form: 2, a: 1.0e-20, b: 1.0e-20 })
+	asked = hit_of({ what: 2, w: 0.1, fx: 0.0, fy: 1.0e-20, dx: 0.0, dy: 0.0 }, at(0.0), circle)
+	pair(1.0e-20) == { nx: 1.0, ny: 0.0, depth: 1.0 } and pair(0.0) == pair(1.0e-20) and speck == { nx: 0.0, ny: 1.0, depth: 0.5 } and (asked.nx, asked.ny) == (0.0, 0.0)
+}
 
 # The params window round-trips.
 expect {

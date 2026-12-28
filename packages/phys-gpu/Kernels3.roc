@@ -450,9 +450,10 @@ point = |a, b| { a, b }
 spheres : V, F32, V, F32, F32 -> Kernels3.Points
 spheres = |pa, ra, pb, rb, gap| {
 	d = sub(pb, pa)
-	dist = dot(d, d).sqrt()
+	d2 = dot(d, d)
+	dist = d2.sqrt()
 	depth = ra + rb - dist
-	n = if (dist > 0.0) div(d, dist) else v3(1.0, 0.0, 0.0)
+	n = if (d2 > Kernels.tiny) div(d, dist) else v3(1.0, 0.0, 0.0)
 	if depth > -gap {
 		{ n, pts: [point(add(pa, scale(n, ra)), sub(pb, scale(n, rb)))] }
 	} else {
@@ -469,7 +470,7 @@ sphere_box = |c, r, bb, h, gap| {
 	d = sub(l, q)
 	d2 = dot(d, d)
 	(nl, ql, depth) =
-		if d2 > 0.0 {
+		if d2 > Kernels.tiny {
 			dist = d2.sqrt()
 			(div(d, dist), q, r - dist)
 		} else {
@@ -498,7 +499,7 @@ box_depth = |c, r, bb, h| {
 	l = Kernels3.unrot(bb.q, sub(c, bb.x))
 	d = v3(l.x - clamp(l.x, -h.x, h.x), l.y - clamp(l.y, -h.y, h.y), l.z - clamp(l.z, -h.z, h.z))
 	d2 = dot(d, d)
-	if d2 > 0.0 {
+	if d2 > Kernels.tiny {
 		r - d2.sqrt()
 	} else {
 		r + (h.x - l.x.abs()).min(h.y - l.y.abs()).min(h.z - l.z.abs())
@@ -656,12 +657,12 @@ closest = |p0, p1, q0, q1| {
 	b = dot(d1, d2)
 	den = a * e - b * b
 	s0 = if (den > 0.0000001) clamp((b * f - c * e) / den, 0.0, 1.0) else 0.0
-	t0 = if (e > 0.0) (b * s0 + f) / e else 0.0
+	t0 = if (e > Kernels.tiny) (b * s0 + f) / e else 0.0
 	(s, t) =
 		if t0 < 0.0 {
-			(if (a > 0.0) clamp(-c / a, 0.0, 1.0) else 0.0, 0.0)
+			(if (a > Kernels.tiny) clamp(-c / a, 0.0, 1.0) else 0.0, 0.0)
 		} else if t0 > 1.0 {
-			(if (a > 0.0) clamp((b - c) / a, 0.0, 1.0) else 0.0, 1.0)
+			(if (a > Kernels.tiny) clamp((b - c) / a, 0.0, 1.0) else 0.0, 1.0)
 		} else {
 			(s0, t0)
 		}
@@ -1503,8 +1504,8 @@ ray_sphere = |o, d, c, r| {
 	} else {
 		t = -b - disc.sqrt()
 		nv = add(m, scale(d, t))
-		len = dot(nv, nv).sqrt()
-		if (len > 0.0) { n: div(nv, len), t } else { n: zero, t }
+		len2 = dot(nv, nv)
+		if (len2 > Kernels.tiny) { n: div(nv, len2.sqrt()), t } else { n: zero, t }
 	}
 }
 
@@ -1563,10 +1564,11 @@ hit_of = |q, bj, sj|
 				(r, sj.h.x, zero)
 			}
 		a = sub(l, qc)
-		dist = dot(a, a).sqrt()
+		d2 = dot(a, a)
+		dist = d2.sqrt()
 		gap = dist - radius
 		if gap <= q.w {
-			ln = if (dist > 0.0) div(a, dist) else zero
+			ln = if (d2 > Kernels.tiny) div(a, dist) else zero
 			sp = if (gap > 0.0) add(qc, scale(ln, radius)) else l
 			t = gap.max(0.0)
 			if boxed {
@@ -1594,13 +1596,14 @@ answer_twin = |_, w| {
 		f = |i| Words.get_f32(asks, at + 4 * i)
 		what = u(1)
 		d0 = v3(f(2), f(3), f(4))
-		dlen = dot(d0, d0).sqrt()
-		d = if (dlen > 0.0) div(d0, dlen) else d0
+		dlen2 = dot(d0, d0)
+		directed = dlen2 > Kernels.tiny
+		d = if (directed) div(d0, dlen2.sqrt()) else d0
 		q = { what, w: f(5), from: v3(f(6), f(7), f(8)), d }
 		mask = u(9)
 		var $best = none
 		var $hit = miss
-		if what != 1 or dlen > 0.0 {
+		if what != 1 or directed {
 			var $j = 0.U64
 			while $j < p.n.to_u64() {
 				sj = Kernels3.shape_at(shapes, $j)
@@ -1747,6 +1750,23 @@ expect {
 	got = Kernels3.points_of(at_rest(v3(0.0, 0.0, 0.0), ident), { ..cube(1.0), h: v3(2.0, 0.5, 2.0) }, at_rest(v3(0.2, 0.9, 0.1), ident), ball, 0.01)
 	pt = got.pts.first() ?? point(zero, zero)
 	got.pts.len() == 1 and near(got.n.y, 1.0, 0.0) and near(dot(sub(pt.a, pt.b), got.n), 0.1, 0.0001) and near(pt.a.y, 0.5, 0.0001)
+}
+
+# Two spheres 1e-20 apart part along x, as on one point. A ray of the length 1e-20 has no
+# direction, and an overlap ask 1e-20 from the centre has no normal.
+expect {
+	ball = { ..cube(0.5), form: 1 }
+	pair = |off| Kernels3.points_of(at_rest(zero, ident), ball, at_rest(v3(0.0, off, 0.0), ident), ball, 0.01)
+	(got, same) = (pair(1.0e-20), pair(0.0))
+	got.n == v3(1.0, 0.0, 0.0) and got.n == same.n and got.pts.len() == 1 and hit_of({ what: 2, w: 0.1, from: v3(0.0, 1.0e-20, 0.0), d: zero }, at_rest(zero, ident), ball).n == zero
+}
+
+# A box as small as a point, 1e-20 from the centre of a sphere, has a unit normal and the depth
+# of the radius.
+expect {
+	speck = v3(1.0e-20, 1.0e-20, 1.0e-20)
+	got = sphere_box(v3(0.0, 3.0e-20, 0.0), 0.25, at_rest(zero, ident), speck, 0.01)
+	near(dot(got.n, got.n), 1.0, 0.0) and near(box_depth(v3(0.0, 3.0e-20, 0.0), 0.25, at_rest(zero, ident), speck), 0.25, 0.0001)
 }
 
 # A sphere centre inside a box goes out by the nearest face.

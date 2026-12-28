@@ -1,6 +1,11 @@
 // Moves each agent by its velocity and push, at most 0.9 radius, keeps it inside the field, and
 // keeps its circle out of the wall cells. A velocity into a neighbour that pushes, or into a wall, is
 // lost; the rest slides.
+
+// A squared length up to this counts as 0. It is a normal F32, so a GPU that flushes denormal
+// numbers to 0 takes the same branch and does not divide by 0.
+const TINY : f32 = 1.0e-30;
+
 struct Params {
   dt : f32,
   speed : f32,
@@ -97,9 +102,9 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
   if (a.goal < params.sets) {
     var v = want[i].xy;
     let push = want[i].zw;
-    let pushed = sqrt(push.x * push.x + push.y * push.y);
-    if (pushed > 0.0) {
-      let away = push / pushed;
+    let pushed2 = push.x * push.x + push.y * push.y;
+    if (pushed2 > TINY) {
+      let away = push / sqrt(pushed2);
       let into = v.x * away.x + v.y * away.y;
       if (into < 0.0) {
         v = v - away * into;
@@ -127,7 +132,7 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
         let dx = p.x - near.x;
         let dy = p.y - near.y;
         let d2 = dx * dx + dy * dy;
-        if (d2 < params.radius * params.radius && d2 > 0.0) {
+        if (d2 < params.radius * params.radius && d2 > TINY) {
           let far = sqrt(d2);
           let n = vec2<f32>(dx / far, dy / far);
           p = near + n * params.radius;

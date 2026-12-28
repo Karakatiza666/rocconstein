@@ -109,6 +109,11 @@ Steps :: [].{
 	}
 }
 
+# A squared length up to this counts as 0. It is a normal F32, so a GPU that flushes denormal
+# numbers to 0 takes the same branch and does not divide by 0.
+tiny : F32
+tiny = 1.0e-30
+
 Moving : { x : F32, y : F32, z : F32, vx : F32, vy : F32, vz : F32 }
 
 # One mirror against one particle. A particle in the middle of a mirror leaves it toward -y.
@@ -121,9 +126,10 @@ meet = |p, m, radius, bounce| {
 	d2 = dx * dx + dy * dy + dz * dz
 	if d2 < reach * reach {
 		d = d2.sqrt()
-		nx = if (d > 0) dx / d else 0
-		ny = if (d > 0) dy / d else -1
-		nz = if (d > 0) dz / d else 0
+		apart = d2 > tiny
+		nx = if (apart) dx / d else 0
+		ny = if (apart) dy / d else -1
+		nz = if (apart) dz / d else 0
 		into = (p.vx - m.vx) * nx + (p.vy - m.vy) * ny + (p.vz - m.vz) * nz
 		change = if (into < 0) (1 + bounce) * into else 0
 		{ x: m.x + nx * reach, y: m.y + ny * reach, z: m.z + nz * reach, vx: p.vx - change * nx, vy: p.vy - change * ny, vz: p.vz - change * nz }
@@ -138,7 +144,7 @@ wall = |x, v, low, high, bounce|
 	if x < low {
 		{ at: low, speed: v.abs() * bounce }
 	} else if x > high {
-		{ at: high, speed: 0 - v.abs() * bounce }
+		{ at: high, speed: -(v.abs() * bounce) }
 	} else {
 		{ at: x, speed: v }
 	}
@@ -164,8 +170,9 @@ part = |sum, dx, dy, near, lower| {
 	d2 = dx * dx + dy * dy
 	if d2 < near * near {
 		d = d2.sqrt()
-		nx = if (d > 0) dx / d else if (lower) -1 else 1
-		ny = if (d > 0) dy / d else 0
+		apart = d2 > tiny
+		nx = if (apart) dx / d else if (lower) -1 else 1
+		ny = if (apart) dy / d else 0
 		half = (near - d) * 0.5
 		{ x: sum.x + nx * half, y: sum.y + ny * half }
 	} else {

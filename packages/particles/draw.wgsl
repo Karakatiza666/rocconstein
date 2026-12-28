@@ -2,6 +2,10 @@
 // StepsGpu.roc. One strip of 4 vertices for each slot, which faces the camera. A dead slot has
 // no area.
 
+// A squared length up to this counts as 0. It is a normal F32, so a GPU that flushes denormal
+// numbers to 0 takes the same branch and does not divide by 0.
+const TINY : f32 = 1.0e-30;
+
 // Particles.roc writes the styles.
 struct Style {
   // The width of a young and of an old particle.
@@ -61,10 +65,11 @@ fn vertex(@builtin(vertex_index) v : u32, @builtin(instance_index) i : u32) -> O
   let velocity = vec3<f32>(p.vx, p.vy, p.vz);
   // The velocity in the plane of the picture. A stretched particle lies along it.
   let seen = vec2<f32>(dot(velocity, view.right.xyz), dot(velocity, view.up.xyz));
-  let speed = length(seen);
+  let speed2 = dot(seen, seen);
+  let speed = sqrt(speed2);
   var along = vec2<f32>(1.0, 0.0);
   var reach = size;
-  if (style.stretch > 0.0 && speed > 0.0) {
+  if (style.stretch > 0.0 && speed2 > TINY) {
     along = seen / speed;
     reach = size + style.stretch * speed;
   }

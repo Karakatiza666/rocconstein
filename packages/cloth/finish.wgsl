@@ -2,6 +2,11 @@
 // then the normal of the vertex from the positions of its grid neighbours: the sum of the cross
 // products of the pairs, scaled to length 1. A grid with columns toward +x and rows toward -y
 // faces +z. The velocity reads the normal of the step before, then the new one replaces it.
+
+// A squared length up to this counts as 0. It is a normal F32, so a GPU that flushes denormal
+// numbers to 0 takes the same branch and does not divide by 0.
+const TINY : f32 = 1.0e-30;
+
 struct Params {
   h : f32,
   gx : f32,
@@ -98,8 +103,9 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
   if (up && right) {
     s = add(s, face(p, input[i + 1u], input[i - params.cols]));
   }
-  let len = sqrt(s.x * s.x + s.y * s.y + s.z * s.z);
-  if (len > 0.0) {
+  let len2 = s.x * s.x + s.y * s.y + s.z * s.z;
+  if (len2 > TINY) {
+    let len = sqrt(len2);
     normals[i] = Motion(s.x / len, s.y / len, s.z / len, 0.0);
   } else {
     normals[i] = Motion(0.0, 0.0, 0.0, 0.0);

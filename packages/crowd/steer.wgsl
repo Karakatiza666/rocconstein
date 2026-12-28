@@ -1,6 +1,11 @@
 // The new velocity of each agent: toward the wanted one, away from and along with the agents
 // within `near` in the 3 by 3 cells around it (the first 32 of a cell), at most the speed
 // limit. The push takes half of each overlap of two bodies.
+
+// A squared length up to this counts as 0. It is a normal F32, so a GPU that flushes denormal
+// numbers to 0 takes the same branch and does not divide by 0.
+const TINY : f32 = 1.0e-30;
+
 struct Params {
   dt : f32,
   speed : f32,
@@ -69,7 +74,7 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
             if (i < j) {
               n.x = -1.0;
             }
-            if (d > 0.0) {
+            if (d2 > TINY) {
               n = vec2<f32>(dx / d, dy / d);
             }
             apart = apart + n * (1.0 - d / params.near);

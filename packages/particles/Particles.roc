@@ -776,6 +776,14 @@ expect {
 	a.x < 3.5 and a.y < 3.5 and close(a.x, a.y) and close(a.vy, a.y - 3.5) and b.x > 4.5 and close(b.x + a.x, 8) and is_at(one(r, 2), vec(-1, 0, 0), vec(-1, 0, 0)) and is_at(one(r, 3), vec(1, 0, 0), vec(1, 0, 0))
 }
 
+# Two particles 1e-20 apart part by slot, and one 1e-20 from the middle of a mirror leaves it
+# toward -y, as on one point.
+expect {
+	r = pushed([still(5, 1.0e-20, 0), still(5, 0, 0)])
+	hit = one(advance(mirrored(seed_with(run_of(bare(4)), [still(1.0e-20, 3, 0)]), [ball(0, 3, 0, 2)]), 0.5), 0)
+	is_at(one(r, 0), vec(4, 0, 0), vec(-1, 0, 0)) and is_at(one(r, 1), vec(6, 0, 0), vec(1, 0, 0)) and is_at(hit, Vec3.zero, Vec3.zero)
+}
+
 # Two that only touch and a dead one inside another stay.
 expect {
 	r = pushed([still(5, 5, 0), still(7, 5, 0), { ..still(0, 0, 0), life: -1 }, still(0.5, 0, 0)])

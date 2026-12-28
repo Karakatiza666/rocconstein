@@ -4,6 +4,7 @@
 PACKAGE = "packages/phys-gpu"
 
 MUTANTS = [
+    ("1e-20 apart is not one point", "Kernels.roc", "tiny = 1.0e-30", "tiny = 0.0"),
     ("3D: the params window skips a word", "Kernels3.roc", "\t\t\t.u32(p.substeps)\n", ""),
     ("a world above the limit is planned", "GpuBack.roc", "c.capacity > GpuBack.max_capacity", "Bool.False"),
     # Kernels.roc

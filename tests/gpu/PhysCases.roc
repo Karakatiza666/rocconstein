@@ -182,7 +182,39 @@ scene = |s| world("scene ${Scenes.name(s)}", Scenes.config(s), Rig.options, Scen
 scene3 : Scenes.Scene -> Str
 scene3 = |s| world("scene ${Scenes.name(s)}", Scenes.config(s), Rig.options_of(Scenes.config(s)), Scenes.steps(s), [], |sim, _| Scenes.play(sim, s), in_place)
 
+# Two circles or spheres, and one in a small box, at one point or 1e-20 apart. A ray as short as
+# that and an overlap ask at the same place. The square of such a distance is a denormal number,
+# which a GPU can flush to 0.
+meet : Str, Phys.Config, GpuBack.Options, F32 -> Str
+meet = |name, base, options, off| {
+	config = { ..base, gravity: { x: 0.0, y: 0.0, z: 0.0 }, step_ns: 16666667, events_cap: 16, asks_cap: 4, out: { poses: All, velocities: Bool.True } }
+	ball = Sphere({ r: 0.3 })
+	speck = 1.0e-20
+	adds = [
+		body(Dynamic, ball, 0.0, 0.0, Bool.True),
+		body(Dynamic, ball, 0.0, off, Bool.True),
+		body(Static, Box({ hx: speck, hy: speck, hz: speck }), 2.0, 0.0, Bool.True),
+		body(Dynamic, ball, 2.0, off * 2, Bool.True),
+	]
+	asks = |sim, _| {
+		(s1, _) = sim.ask({ what: Ray({ dx: 0.0, dy: off, dz: 0.0, len: 5.0 }), from: xy(0.0, -2.0), mask: 1, at: Now })
+		(s2, _) = s1.ask({ what: Overlap({ r: 0.5 }), from: xy(2.0, off), mask: 1, at: Now })
+		s2
+	}
+	world(name, config, options, 2, adds, asks, |r| turns(r).append(Holds.range("a body is finite", { ..r, live: All, words: r.stride // 4 }, -100, 100)))
+}
+
+meet2 : Str, F32 -> Str
+meet2 = |name, off| meet("2D ${name}", { ..Phys.config(4), dims: D2 }, { ..GpuBack.options, cell: 1.0, grid: { w: 8, h: 8 } }, off)
+
+meet3 : Str, F32 -> Str
+meet3 = |name, off| meet("3D ${name}", Phys.config(4), { ..GpuBack.options, cell: 1.0, grid: { w: 8, h: 8 }, depth: 8, origin: { x: -4.0, y: -4.0 }, origin_z: -4.0 }, off)
+
 expect {
+	dbg meet2("on one point", 0)
+	dbg meet2("1e-20 apart", 1.0e-20)
+	dbg meet3("on one point", 0)
+	dbg meet3("1e-20 apart", 1.0e-20)
 	dbg pile("pile 24", 24, 40)
 	dbg pile("pile 60", 60, 20)
 	dbg pile3d("pile3d 30", 30, 40)

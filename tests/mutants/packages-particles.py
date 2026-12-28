@@ -4,6 +4,7 @@
 PACKAGE = "packages/particles"
 
 MUTANTS = [
+    ("1e-20 apart is not one point", "Steps.roc", "tiny = 1.0e-30", "tiny = 0.0"),
     ("gravity x is y", "Steps.roc", "k.gx * pull", "k.gy * pull"),
     ("no gravity y", "Steps.roc", "(p.vy + k.gy * pull)", "p.vy"),
     ("no gravity z", "Steps.roc", "(p.vz + k.gz * pull)", "p.vz"),
@@ -21,7 +22,7 @@ MUTANTS = [
     ("the high y wall has no radius", "Steps.roc", "k.high_y - k.radius", "k.high_y"),
     ("the z walls are the y walls", "Steps.roc", "k.low_z + k.radius, k.high_z - k.radius", "k.low_y + k.radius, k.high_y - k.radius"),
     ("the low wall keeps the speed", "Steps.roc", "speed: v.abs() * bounce", "speed: v * bounce"),
-    ("the high wall keeps the speed", "Steps.roc", "speed: 0 - v.abs() * bounce", "speed: v * bounce"),
+    ("the high wall keeps the speed", "Steps.roc", "speed: -(v.abs() * bounce)", "speed: v * bounce"),
     ("a mirror has no particle radius", "Steps.roc", "reach = m.r + radius", "reach = m.r"),
     ("a mirror ignores the depth", "Steps.roc", "dx * dx + dy * dy + dz * dz", "dx * dx + dy * dy"),
     ("a mirror gives no speed", "Steps.roc", "(p.vx - m.vx) * nx", "p.vx * nx"),

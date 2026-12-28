@@ -4,6 +4,10 @@
 // that its entry uses. Vector helpers write each sum out, so the order of the operations is that
 // of the twins.
 
+// A squared length up to this counts as 0. It is a normal F32, so a GPU that flushes denormal
+// numbers to 0 takes the same branch and does not divide by 0.
+const TINY : f32 = 1.0e-30;
+
 struct Params {
 	n : u32,
 	step_lo : u32,
@@ -237,10 +241,11 @@ fn weight(s : Shape, q : vec4<f32>, r : vec3<f32>, n : vec3<f32>) -> f32 {
 fn spheres(pa : vec3<f32>, ra : f32, pb : vec3<f32>, rb : f32, gap : f32) -> Points {
 	var out : Points;
 	let d = pb - pa;
-	let dist = sqrt(dot3(d, d));
+	let d2 = dot3(d, d);
+	let dist = sqrt(d2);
 	let depth = ra + rb - dist;
 	var n = vec3<f32>(1.0, 0.0, 0.0);
-	if (dist > 0.0) {
+	if (d2 > TINY) {
 		n = div3(d, dist);
 	}
 	out.n = n;
@@ -263,7 +268,7 @@ fn sphere_box(c : vec3<f32>, r : f32, bb : Body, h : vec3<f32>, gap : f32) -> Po
 	var nl = vec3<f32>(0.0, 0.0, 0.0);
 	var ql = q;
 	var depth = 0.0;
-	if (d2 > 0.0) {
+	if (d2 > TINY) {
 		let dist = sqrt(d2);
 		nl = div3(d, dist);
 		depth = r - dist;
@@ -301,7 +306,7 @@ fn box_depth(c : vec3<f32>, r : f32, bb : Body, h : vec3<f32>) -> f32 {
 	let l = unrot(bb.q, c - bb.x);
 	let d = vec3<f32>(l.x - clampf(l.x, -h.x, h.x), l.y - clampf(l.y, -h.y, h.y), l.z - clampf(l.z, -h.z, h.z));
 	let d2 = dot3(d, d);
-	if (d2 > 0.0) {
+	if (d2 > TINY) {
 		return r - sqrt(d2);
 	}
 	return r + min(min(h.x - abs(l.x), h.y - abs(l.y)), h.z - abs(l.z));
@@ -463,20 +468,20 @@ fn closest(p0 : vec3<f32>, p1 : vec3<f32>, q0 : vec3<f32>, q1 : vec3<f32>) -> Se
 		s0 = clampf((b * f - c * e) / den, 0.0, 1.0);
 	}
 	var t0 = 0.0;
-	if (e > 0.0) {
+	if (e > TINY) {
 		t0 = (b * s0 + f) / e;
 	}
 	var s = s0;
 	var t = t0;
 	if (t0 < 0.0) {
 		s = 0.0;
-		if (a > 0.0) {
+		if (a > TINY) {
 			s = clampf(-c / a, 0.0, 1.0);
 		}
 		t = 0.0;
 	} else if (t0 > 1.0) {
 		s = 0.0;
-		if (a > 0.0) {
+		if (a > TINY) {
 			s = clampf((b - c) / a, 0.0, 1.0);
 		}
 		t = 1.0;
@@ -1383,9 +1388,9 @@ fn ray_sphere(o : vec3<f32>, d : vec3<f32>, c : vec3<f32>, r : f32) -> vec4<f32>
 	}
 	let t = -b - sqrt(disc);
 	let nv = m + d * t;
-	let len = sqrt(dot3(nv, nv));
-	if (len > 0.0) {
-		return vec4<f32>(div3(nv, len), t);
+	let len2 = dot3(nv, nv);
+	if (len2 > TINY) {
+		return vec4<f32>(div3(nv, sqrt(len2)), t);
 	}
 	return vec4<f32>(0.0, 0.0, 0.0, t);
 }
@@ -1451,11 +1456,12 @@ fn hit_of(what : u32, w : f32, org : vec3<f32>, d : vec3<f32>, bj : Body, sj : S
 		qc = vec3<f32>(clampf(l.x, -sj.hx, sj.hx), clampf(l.y, -sj.hy, sj.hy), clampf(l.z, -sj.hz, sj.hz));
 	}
 	let a = l - qc;
-	let dist = sqrt(dot3(a, a));
+	let d2 = dot3(a, a);
+	let dist = sqrt(d2);
 	let gap = dist - radius;
 	if (gap <= w) {
 		var ln = vec3<f32>(0.0, 0.0, 0.0);
-		if (dist > 0.0) {
+		if (d2 > TINY) {
 			ln = div3(a, dist);
 		}
 		var sp = l;
@@ -1484,14 +1490,15 @@ fn answer(@builtin(global_invocation_id) gid : vec3<u32>) {
 	let w = bitcast<f32>(asks[q + 5u]);
 	let org = vec3<f32>(bitcast<f32>(asks[q + 6u]), bitcast<f32>(asks[q + 7u]), bitcast<f32>(asks[q + 8u]));
 	let mask = asks[q + 9u];
-	let dlen = sqrt(dot3(d0, d0));
+	let dlen2 = dot3(d0, d0);
+	let directed = dlen2 > TINY;
 	var d = d0;
-	if (dlen > 0.0) {
-		d = div3(d0, dlen);
+	if (directed) {
+		d = div3(d0, sqrt(dlen2));
 	}
 	var best = NONE;
 	var hit = Hit(FAR, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 0.0));
-	if (what != 1u || dlen > 0.0) {
+	if (what != 1u || directed) {
 		for (var j = 0u; j < params.n; j++) {
 			let sj = shape[j];
 			if (sj.kind == 0u || (mask & sj.layer) == 0u) {

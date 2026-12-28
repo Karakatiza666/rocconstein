@@ -31,6 +31,11 @@ SphKernels :: [].{
 	force = kernel(force_source, [(Read, 0), (Read, 32), (Read, 4), (Read, 4), (ReadWrite, 32), (Read, 40), (ReadWrite, 4)], force_twin)
 }
 
+# A squared length up to this counts as 0. It is a normal F32, so a GPU that flushes denormal
+# numbers to 0 takes the same branch and does not divide by 0.
+tiny : F32
+tiny = 1.0e-30
+
 kernel : Str, List(([Read, ReadWrite, Surface], U32)), Rg.Twin -> Rg.Kernel
 kernel = |source, bindings, twin| {
 	gpu: { contract: 1, source, entry: "main", workgroup: 64, bindings: bindings.map_with_index(|(access, stride), i| { slot: i.to_u32_wrap(), access, stride }) },
@@ -294,7 +299,7 @@ force_twin = |d, windows| {
 						if d2 < h * h {
 							r = Math.sqrt(d2)
 							(nx, ny, nz) =
-								if r > 0 {
+								if d2 > tiny {
 									(dx / r, dy / r, dz / r)
 								} else {
 									(if (i < j) -1 else 1, 0, 0)
@@ -358,7 +363,7 @@ meet = |s, p, colliders, c| {
 		d2 = dx * dx + dy * dy + dz * dz
 		if d2 < reach * reach {
 			d = Math.sqrt(d2)
-			(nx, ny, nz) = if (d > 0) (dx / d, dy / d, dz / d) else (0, 1, 0)
+			(nx, ny, nz) = if (d2 > tiny) (dx / d, dy / d, dz / d) else (0, 1, 0)
 			into = bounced(s, (p.vx - cvx) * nx + (p.vy - cvy) * ny + (p.vz - cvz) * nz, 0)
 			{ ..p, x: cx + nx * reach, y: cy + ny * reach, z: cz + nz * reach, vx: p.vx - into * nx, vy: p.vy - into * ny, vz: p.vz - into * nz }
 		} else {

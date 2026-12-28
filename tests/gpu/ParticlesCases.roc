@@ -71,7 +71,49 @@ shower = |name, cfg, mirrored, steps| {
 	Rec.case({ name: "particles ${name}", faults: cpu.faults().len(), kernels: graph.kernels, buffers: Rec.zeroed(cpu, ids), frames: $frames, extra: "" })
 }
 
+# Two particles, and a third with a mirror, at one point or 1e-20 apart. The square of such a
+# distance is a denormal number, which a GPU can flush to 0.
+meet : Str, F32 -> Str
+meet = |name, off| {
+	cfg = { ..cloud, capacity: 4, styles: [{ ..Particles.style, gravity: 0 }], space: Flat, contacts: Contacts({ stiffness: 0.2 }) }
+	r = Particles.on_cpu(cfg) ?? crash "cpu"
+	ids = (Rg.layout(Particles.spec(cfg)) ?? crash "layout").map_with_index(|_, i| i.to_u64() + 1)
+	burst = |x, y| { at: { x, y, z: 0 }, toward: { x: 1, y: 0, z: 0 }, spread: 0, speed: { min: 0, max: 0 }, life: { min: 1, max: 1 }, style: 0, count: 1, seed: 1 }
+	(fx1, rec1) = r.fx.emit(Rec.new(r.cpu), burst(0, 2))
+	(fx2, rec2) = fx1.emit(rec1, burst(off, 2))
+	(fx3, rec3) = fx2.emit(rec2, burst(off, 1))
+	(fx4, rec) = fx3.mirror_at({ x: 0, y: 1, z: 0, r: 0.3, vx: 0, vy: 0, vz: 0 }).step(rec3, 0.016666667)
+	(cpu, _) = rec.executor().end_frame()
+	words = |id| Holds.range("a particle is finite", { buffer: id, stride: 32, first: 0, count: 3, at: 8, words: 6, live: All }, -5, 5)
+	Rec.case({ name: "particles ${name}", faults: cpu.faults().len(), kernels: Particles.graph(cfg).kernels, buffers: Rec.zeroed(cpu, ids), frames: [rec.with_cpu(cpu).frame_with(ids, [words(fx4.ids().a), words(fx4.ids().b)])], extra: "" })
+}
+
+# Particles at rest between walls of no thickness, which push them from side to side.
+squeezed : Str
+squeezed = {
+	cfg = { ..cloud, capacity: 4, styles: [{ ..Particles.style, gravity: 0 }], walls: Walls({ low: { x: -3, y: 0, z: 0 }, high: { x: 3, y: 4, z: 0 } }) }
+	r = Particles.on_cpu(cfg) ?? crash "cpu"
+	ids = (Rg.layout(Particles.spec(cfg)) ?? crash "layout").map_with_index(|_, i| i.to_u64() + 1)
+	(fx0, rec0) = r.fx.emit(Rec.new(r.cpu), { at: { x: 0, y: 2, z: 0 }, toward: { x: 1, y: 0, z: 0 }, spread: 0, speed: { min: 0, max: 0 }, life: { min: 1, max: 1 }, style: 0, count: 4, seed: 1 })
+	var $fx = fx0
+	var $rec = rec0
+	var $frames = []
+	for _ in 0.U32..<3 {
+		(fx, rec) = $fx.step($rec, 0.016666667)
+		$fx = fx
+		(cpu, _) = rec.executor().end_frame()
+		$rec = rec.with_cpu(cpu)
+		$frames = $frames.append($rec.frame(ids))
+		$rec = $rec.cleared()
+	}
+	cpu = $rec.executor()
+	Rec.case({ name: "particles between walls of no thickness", faults: cpu.faults().len(), kernels: Particles.graph(cfg).kernels, buffers: Rec.zeroed(cpu, ids), frames: $frames, extra: "" })
+}
+
 expect {
+	dbg squeezed
+	dbg meet("on one point", 0)
+	dbg meet("1e-20 apart", 1.0e-20)
 	dbg shower("4096 in a box", cloud, Bool.False, 8)
 	dbg shower("4096 with mirrors", cloud, Bool.True, 8)
 	dbg shower("4096 with contacts", { ..cloud, space: Flat, contacts: Contacts({ stiffness: 0.2 }) }, Bool.True, 4)

@@ -4,6 +4,7 @@
 PACKAGE = "packages/fluid"
 
 MUTANTS = [
+    ("1e-20 apart is not one point", "SphKernels.roc", "tiny = 1.0e-30", "tiny = 0.0"),
     ("a dead particle gets a cell", "SphKernels.roc", "key_of = |s, p|\n\tif p.rho > 0 {", "key_of = |s, p|\n\tif p.rho >= 0 {"),
     ("the cell ignores z", "SphKernels.roc", "(index_of(p.z, s.cell, s.deps) * s.rows", "(0 * s.rows"),
     ("the cell row is the column", "SphKernels.roc", "+ index_of(p.y, s.cell, s.rows)) * s.cols", "+ index_of(p.x, s.cell, s.rows)) * s.cols"),

@@ -3,6 +3,10 @@
 // Every binding has one number in this module, so a pass binds only the slots that its entry
 // uses (bind by Binding.slot). Bodies do not turn: a box keeps the angle of its pose.
 
+// A squared length up to this counts as 0. It is a normal F32, so a GPU that flushes denormal
+// numbers to 0 takes the same branch and does not divide by 0.
+const TINY : f32 = 1.0e-30;
+
 struct Params {
 	n : u32,
 	step_lo : u32,
@@ -105,7 +109,7 @@ fn circle_box(cx : f32, cy : f32, r : f32, bx : f32, by : f32, b : Shape) -> vec
 	var nx = 0.0;
 	var ny = 0.0;
 	var depth = 0.0;
-	if (d2 > 0.0) {
+	if (d2 > TINY) {
 		let dist = sqrt(d2);
 		nx = dx / dist;
 		ny = dy / dist;
@@ -136,9 +140,10 @@ fn contact_of(i : u32, bi : Body, si : Shape, j : u32, bj : Body, sj : Shape) ->
 	if (si.form == 1u && sj.form == 1u) {
 		let dx = bj.x - bi.x;
 		let dy = bj.y - bi.y;
-		let dist = sqrt(dx * dx + dy * dy);
+		let d2 = dx * dx + dy * dy;
+		let dist = sqrt(d2);
 		let depth = si.a + sj.a - dist;
-		if (dist > 0.0) {
+		if (d2 > TINY) {
 			return vec3<f32>(dx / dist, dy / dist, depth);
 		}
 		return vec3<f32>(select(-1.0, 1.0, i < j), 0.0, depth);
@@ -478,8 +483,9 @@ fn ray_circle(ox : f32, oy : f32, dx : f32, dy : f32, cx : f32, cy : f32, r : f3
 	let t = -b - sqrt(disc);
 	let nx = mx + dx * t;
 	let ny = my + dy * t;
-	let len = sqrt(nx * nx + ny * ny);
-	if (len > 0.0) {
+	let len2 = nx * nx + ny * ny;
+	if (len2 > TINY) {
+		let len = sqrt(len2);
 		return vec3<f32>(nx / len, ny / len, t);
 	}
 	return vec3<f32>(0.0, 0.0, t);
@@ -546,15 +552,17 @@ fn answer(@builtin(global_invocation_id) gid : vec3<u32>) {
 	let mask = asks[q + 8u];
 	var dx = bitcast<f32>(asks[q + 2u]);
 	var dy = bitcast<f32>(asks[q + 3u]);
-	let dlen = sqrt(dx * dx + dy * dy);
+	let dlen2 = dx * dx + dy * dy;
+	let directed = dlen2 > TINY;
 	var best = NONE;
 	var bt = FAR;
 	var px = 0.0;
 	var py = 0.0;
 	var nx = 0.0;
 	var ny = 0.0;
-	if (what != 1u || dlen > 0.0) {
-		if (dlen > 0.0) {
+	if (what != 1u || directed) {
+		if (directed) {
+			let dlen = sqrt(dlen2);
 			dx = dx / dlen;
 			dy = dy / dlen;
 		}
@@ -600,12 +608,13 @@ fn answer(@builtin(global_invocation_id) gid : vec3<u32>) {
 				}
 				let ax = lx - qx;
 				let ay = ly - qy;
-				let dist = sqrt(ax * ax + ay * ay);
+				let d2 = ax * ax + ay * ay;
+				let dist = sqrt(d2);
 				let gap = dist - radius;
 				if (gap <= w) {
 					var lnx = 0.0;
 					var lny = 0.0;
-					if (dist > 0.0) {
+					if (d2 > TINY) {
 						lnx = ax / dist;
 						lny = ay / dist;
 					}

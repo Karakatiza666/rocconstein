@@ -94,7 +94,28 @@ expect {
 	Bool.True
 }
 
+# Two particles, and a third with a collider, at one point or 1e-20 apart. The square of such a
+# distance is a denormal number, which a GPU can flush to 0.
+meet : Str, F32 -> Str
+meet = |name, off| {
+	cfg = { ..Sph.config(4), gravity: { x: 0, y: 0, z: 0 }, substeps: 1 }
+	r = Sph.on_cpu(cfg) ?? crash "cpu"
+	ids = (Rg.layout(Sph.spec(cfg)) ?? crash "layout").map_with_index(|_, i| i.to_u64() + 1)
+	at = |x, y| { x, y, z: 0.5, nx: 1, ny: 1, nz: 1, vx: 0, vy: 0, vz: 0, jitter: 0, seed: 7 }
+	start = r.fx.sphere({ x: 0, y: 0.5, z: 0.5, r: 0.1, vx: 0, vy: 0, vz: 0 })
+	(fx1, rec1) = start.emit(Rec.new(r.cpu), at(0.5, 0))
+	(fx2, rec2) = fx1.emit(rec1, at(0.5, off))
+	(fx3, rec3) = fx2.emit(rec2, at(off, 0.5))
+	(fx4, rec) = fx3.step(rec3, 0.016666667)
+	(cpu, _) = rec.executor().end_frame()
+	pair = fx4.buffers()
+	words = { buffer: if (fx4.side() == A) pair.a.id else pair.b.id, stride: 32, first: 0, count: 3, at: 0, words: 6, live: All }
+	Rec.case({ name: "fluid ${name}", faults: cpu.faults().len(), kernels: Sph.graph(cfg).kernels, buffers: Rec.zeroed(cpu, ids), frames: [rec.with_cpu(cpu).frame_with(ids, [Holds.range("a particle is finite", words, -5, 5)])], extra: "" })
+}
+
 expect {
+	dbg meet("Sph on one point", 0)
+	dbg meet("Sph 1e-20 apart", 1.0e-20)
 	dbg pour("D3 512", { ..Sph.config(512), substeps: 2, bounds: { width: 0.6, height: 0.6, depth: 0.6 } }, 8)
 	dbg pour("D2 256", { ..Sph.config(256), dims: D2, substeps: 2, bounds: { width: 0.6, height: 0.6, depth: 0.6 } }, 8)
 	Bool.True

@@ -3,6 +3,11 @@
 // opposite forces. Then the particle moves by that speed (at most max_speed), is pushed out of
 // the colliders (spheres and axis aligned boxes, which may move) and is kept inside the walls.
 // The key of its new cell is written for the grid of the next substep (as `sph_keys.wgsl`).
+
+// A squared length up to this counts as 0. It is a normal F32, so a GPU that flushes denormal
+// numbers to 0 takes the same branch and does not divide by 0.
+const TINY : f32 = 1.0e-30;
+
 struct Params {
   dt : f32,
   gx : f32,
@@ -69,7 +74,7 @@ fn meet(p0 : Particle, c : Collider) -> Particle {
       var nx = 0.0;
       var ny = 1.0;
       var nz = 0.0;
-      if (d > 0.0) {
+      if (d2 > TINY) {
         nx = dx / d;
         ny = dy / d;
         nz = dz / d;
@@ -155,7 +160,7 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
                 if (i < j) {
                   nx = -1.0;
                 }
-                if (r > 0.0) {
+                if (d2 > TINY) {
                   nx = dx / r;
                   ny = dy / r;
                   nz = dz / r;

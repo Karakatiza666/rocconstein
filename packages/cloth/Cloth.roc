@@ -799,6 +799,23 @@ expect {
 	at_point(collided(cfg, [], { x: 0, y: 0, z: 0 }), 0, 1.1, 0) and close(one(r2, 0).y, 1.1) and close(one(r2, 3).y, 1.1) and close(one(r2, 1).y, 1)
 }
 
+# Two vertices, a vertex and a collider, and the ends of a capsule 1e-20 apart act as on one
+# point: no force between the two, and straight up out of the collider.
+expect {
+	run = |off| {
+		r = start({ ..bare(3, 2), origin: { x: 0, y: 0, z: 0 }, thickness: 0.05 })
+		met = place(r, 0, { x: 0.1, y: 0, z: off }, 1)
+		cloth = met.cloth.add_collider(Sphere({ at: { x: 0.2, y: 0, z: 0 - off }, r: 0.01 })).add_collider(Capsule({ a: { x: 0.2, y: -0.1, z: 0 }, b: { x: 0.2, y: -0.1, z: off }, r: 0.01 }))
+		advance({ ..met, cloth }, 0.0167, 2)
+	}
+	(same, off) = (run(0), run(1.0e-20))
+	alike = [0, 1, 2, 3, 4, 5].all(|i| {
+		p = one(same, i)
+		at_point(one(off, i), p.x, p.y, p.z)
+	})
+	alike and finite(same) and finite(off)
+}
+
 # A pinned vertex is not pushed.
 expect at_point(one(advance({ ..start({ ..thick, pins: [0] }), cloth: start({ ..thick, pins: [0] }).cloth.add_collider(Sphere({ at: { x: -0.05, y: 2, z: 0 }, r: 1 })) }, 0.0167, 1), 0), -0.05, 2, 0)
 

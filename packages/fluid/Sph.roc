@@ -800,6 +800,17 @@ expect {
 	is_at(up, 0.5, 0.625, 0.5) and is_at(side_y, 0.5, 0.475, 0.5) and close(side_y.vy, -0.25) and is_at(side_z, 0.5, 0.5, 0.475) and close(side_z.vz, -0.25)
 }
 
+# 1e-20 from the centre of a sphere acts as its centre: the particle leaves it upward.
+expect is_at(after_one(bare(2), still(0, 0.5, 1.0e-20), |fx| fx.sphere(ball(0, 0.5, 0, 0.1, 0))), 0.025, 0.625, 0.025)
+
+# Two particles 1e-20 apart part along x by slot, as on one point.
+expect {
+	run = |off| advance(seed_with(run_of(bare(2)), [still(0.5, off, 0.5), still(0.5, 0, 0.5)]), 0.01)
+	(same, off) = (run(0), run(1.0e-20))
+	(a, b) = (one(off, 0), one(off, 1))
+	a.vx < 0 and b.vx > 0 and goes(a, one(same, 0).vx, 0, 0) and goes(b, one(same, 1).vx, 0, 0)
+}
+
 # A box gives a particle out through its nearest face, on each of the six sides.
 expect {
 	box = |fx| fx.box({ x: 0.5, y: 0.5, z: 0.5, hx: 0.1, hy: 0.2, hz: 0.3, vx: 0, vy: 0, vz: 0 })

@@ -112,10 +112,10 @@ Fx : Cloth(GpuDevice.Buffer, Encoder.Pipeline)
 # compiler keeps the lists of the cloth shared, and each step allocates.
 Drape : [Loading, On(Curtain)]
 
-Curtain : { fx : Fx, set : Box(Set), placed : Bool }
+Curtain : { fx : Fx, set : Box(Gear), placed : Bool }
 
 # What draws the curtain. It is in a box, so that a turn does not copy it into the new model.
-Set : { handles : Models.Handles, streams : Streams.Handles, a : { positions : U64, normals : U64 }, b : { positions : U64, normals : U64 }, indices : U64, count : U32 }
+Gear : { handles : Models.Handles, streams : Streams.Handles, a : { positions : U64, normals : U64 }, b : { positions : U64, normals : U64 }, indices : U64, count : U32 }
 
 Play : {
 	stage : Stage,

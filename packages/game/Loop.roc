@@ -26,12 +26,12 @@ Loop :: [].{
 	## What a frame lends to its steps. `post`: the command encoder. `mail`: the arrivals of the
 	## frame. `cache`: what else the phases of the game need and a rollback must not touch, such as
 	## streamed cells (`Game.run_with`). The rest is the room of the engine.
-	Lent(p, m, k) : { post : p, mail : m, kind : [Vsync, Arrival(U32)], cache : k, events : List(Phys.Event), go : Bool, view : U64, lost : Bool }
+	Lent(p, m, k) : { post : p, mail : m, kind : [Vsync, Arrival(U32)], cache : k, events : List(Phys.Event), go : Bool, view : U64, lost : Bool, step : U64 }
 
 	## `events`: an empty list with room for the events of one step. Give the `events` of the last
 	## turn, so that no turn makes a new list.
 	lend : p, m, [Vsync, Arrival(U32)], k, List(Phys.Event) -> Loop.Lent(p, m, k)
-	lend = |post, mail, kind, cache, events| { post, mail, kind, cache, events, go: True, view: 0, lost: False }
+	lend = |post, mail, kind, cache, events| { post, mail, kind, cache, events, go: True, view: 0, lost: False, step: 0 }
 
 	## The first phase of a gameplay world. The step waits until the world has the result that it
 	## needs (`Game.held`). `react` gets each event of the results since the last step, once.
@@ -69,7 +69,9 @@ Loop :: [].{
 				(g2, y) = gate_of(sim, g, x, g.read(read_note))
 				view = y.view
 				lost = y.lost
-				g3 = g2.over(note, |n| n.push_new(ctx.tick, view, lost))
+				# The step of the `Sim`, not `ctx.tick`: after a load, the `Sim` counts from 1.
+				step = y.step
+				g3 = g2.over(note, |n| n.push_new(step, view, lost))
 				(react_all(g3, react, ctx, y.events, 0), y)
 			},
 		},
@@ -91,9 +93,9 @@ Loop :: [].{
 		]
 	seal = |name, sim| Game.run_with(
 		name,
-		|g, x, _| g.through(sim, x, |s, { post, mail, kind, cache, events, go, view, lost }| {
+		|g, x, _| g.through(sim, x, |s, { post, mail, kind, cache, events, go, view, lost, step }| {
 			(s2, post2) = Link.seal(s, post, mail)
-			(s2, { post: post2, mail, kind, cache, events, go, view, lost })
+			(s2, { post: post2, mail, kind, cache, events, go, view, lost, step })
 		}),
 	)
 
@@ -111,9 +113,9 @@ Loop :: [].{
 			turn: |w, x| turn_of(sim, w, x),
 			ready: |w, x, _| (w, x, True),
 			run: |g, x, ctx| {
-				(g2, y) = g.through(sim, x, |s, { post, mail, kind, cache, events, go, view, lost }| {
+				(g2, y) = g.through(sim, x, |s, { post, mail, kind, cache, events, go, view, lost, step }| {
 					(s2, post2, found) = Link.fx(s, post, mail, events.clear())
-					(s2, { post: post2, mail, kind, cache, events: found, go, view, lost })
+					(s2, { post: post2, mail, kind, cache, events: found, go, view, lost, step })
 				})
 				(react_all(g2, react, ctx, y.events, 0), y)
 			},
@@ -144,10 +146,11 @@ ready_of = |sim, w, x, note| {
 }
 
 gate_of : Game.Lens(w, Sim(b), Loop.Lent(p, m, k), Loop.Lent(p, m, k)), Game.World(w, ev, c), Loop.Lent(p, m, k), Replay -> (Game.World(w, ev, c), Loop.Lent(p, m, k))
-gate_of = |sim, g, x, note| g.through(sim, x, |s, { post, mail, kind, cache, events, go, view: _, lost: _ }| {
+gate_of = |sim, g, x, note| g.through(sim, x, |s, { post, mail, kind, cache, events, go, view: _, lost: _, step: _ }| {
+	step = s.now()
 	(s2, found, lost) = Link.gate_replay(s, note, events.clear())
 	view = s2.view_step()
-	(s2, { post, mail, kind, cache, events: found, go, view, lost })
+	(s2, { post, mail, kind, cache, events: found, go, view, lost, step })
 })
 
 react_all : Game.World(w, ev, c), (Game.World(w, ev, c), Game.Ctx(i), Phys.Event -> Game.World(w, ev, c)), Game.Ctx(i), List(Phys.Event), U64 -> Game.World(w, ev, c)

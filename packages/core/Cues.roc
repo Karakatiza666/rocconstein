@@ -25,11 +25,11 @@ Cues(c) :: {
 	## A cue that goes out: its number, the step that made it, and what it is.
 	Cue(c) : { id : U32, tick : U64, what : c }
 
-	## `Stop`: the cue with this id went out in an earlier frame, and a rollback took it back.
-	## A consumer of short effects may ignore `Stop`.
+	## `Stop`: the cue with this id went out in an earlier frame, and a rollback or a load took it
+	## back. A consumer of short effects may ignore `Stop`.
 	News(c) : [Start(Cues.Cue(c)), Stop(U32)]
 
-	Item(c) : { id : U32, tick : U64, key : U64, state : [New, Sent, Doubt], what : c }
+	Item(c) : { id : U32, tick : U64, key : U64, state : [New, Sent, Doubt, Stopped], what : c }
 
 	## `room`: the most cues in the list. `window`: the most steps that a rollback goes back, 0
 	## for a game without one.
@@ -50,6 +50,9 @@ Cues(c) :: {
 					$acc = f($acc, Start({ id, tick, what }))
 				}
 				Ok({ id, tick, key: _, state: Doubt, what: _ }) => if tick <= q.tick {
+					$acc = f($acc, Stop(id))
+				}
+				Ok({ id, tick: _, key: _, state: Stopped, what: _ }) => {
 					$acc = f($acc, Stop(id))
 				}
 				_ => {}
@@ -104,7 +107,7 @@ Cues(c) :: {
 			while $i < n {
 				match $items.get($i) {
 					Ok(c) => {
-						stopped = c.state == Doubt and c.tick <= tick
+						stopped = c.state == Stopped or (c.state == Doubt and c.tick <= tick)
 						if c.tick + window > tick and !stopped {
 							$items = $items.set($kept, { ..c, state: if (c.state == New) Sent else c.state }) ?? []
 							$doubts = $doubts + (if (c.state == Doubt) 1 else 0)
@@ -117,6 +120,29 @@ Cues(c) :: {
 			}
 			{ items: truncate($items, $kept), tick, next, window, room, doubts: $doubts, seek: 0, lost }
 		}
+	}
+
+	## Engine: a save was loaded, and `tick` is the step of its world. Nothing that the old world
+	## asked for happens: a cue that did not go out is forgotten, and each cue that went out gets a
+	## `Stop` in the next frame.
+	load : Cues(c), U64 -> Cues(c)
+	load = |q, tick| {
+		{ items, tick: _, next, window, room, doubts: _, seek: _, lost } = q
+		n = items.len()
+		var $items = items
+		var $kept = 0.U64
+		var $i = 0.U64
+		while $i < n {
+			match $items.get($i) {
+				Ok(c) => if c.state != New {
+					$items = $items.set($kept, { ..c, tick, state: Stopped }) ?? []
+					$kept = $kept + 1
+				}
+				Err(_) => {}
+			}
+			$i = $i + 1
+		}
+		{ items: truncate($items, $kept), tick, next, window, room, doubts: 0, seek: 0, lost }
 	}
 
 	## Engine: the steps after `tick` did not happen. What went out for them is in doubt until the
@@ -132,7 +158,7 @@ Cues(c) :: {
 		while $i < n {
 			match $items.get($i) {
 				Ok(c) => {
-					undone = c.tick > tick
+					undone = c.tick > tick and c.state != Stopped
 					if !undone or c.state != New {
 						$items = $items.set($kept, { ..c, state: if (undone) Doubt else c.state }) ?? []
 						$doubts = $doubts + (if (undone) 1 else 0)
@@ -266,3 +292,16 @@ expect {
 	at_once = at_step(at_step(small(0), 1, [B, B]).sent(), 2, [B, B])
 	full.dropped() == 1 and told(full).len() == 2 and later.dropped() == 2 and told(free) == [Began(3, 4)] and at_once.dropped() == 0
 }
+
+# After a load, each cue that went out stops in the next frame, also one of a step after the
+# loaded tick, and a cue that did not go out is forgotten. New cues of the same source go out.
+expect {
+	q = fresh({}).begin(8).put(1, A(0)).sent().begin(9).put(2, B)
+	for_older = q.load(3)
+	for_later = q.load(100)
+	later = for_older.sent().begin(4).put(1, A(0))
+	told(for_older) == [Ended(1)] and told(for_later) == [Ended(1)] and told(later) == [Began(3, 4)]
+}
+
+# A rollback between the load and the frame keeps the stop.
+expect told(fresh({}).begin(8).put(1, A(0)).sent().load(20).rewind(5)) == [Ended(1)]

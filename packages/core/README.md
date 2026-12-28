@@ -43,6 +43,10 @@ Two rules keep a step free of allocations:
 | `Late` answers | `k` (or `max`) is 1 or more, and `k + 2 + max_steps` is at most 127 |
 | Lost answers | a stall of more than `stall_frames` vsync turns gives `Lost` |
 
+## Load
+
+`Game.load` puts the world, the events and the tick of a save into a game. The cues of the old game stop, and `Rewind.back` gives `Gone` for the steps from before.
+
 ## Determinism
 
 Steps have a fixed length, so the same input per step gives the same world. `core` does no IO.

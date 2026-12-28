@@ -18,7 +18,7 @@ sections = |_| [
 ]
 
 bytes = Save.write_game(sections({}), state)          # sections, events that wait, tick
-match Save.read_game(sections({}), state, bytes) {
+match Save.read_game(sections({}), new_state, bytes) {   # the running state with a new world
 	Ok(loaded) => ..
 	Err(NotASave) => ..
 	Err(Damaged(why)) => ..                           # `why` is for a log
@@ -53,10 +53,10 @@ A section that is missing leaves its part unchanged, so give `read` the world of
 
 | Not restored | What to do |
 | --- | --- |
-| The physics world: contacts, sleeping bodies, impulses of the solver, joints | Put a new `Sim.start(config, backend)` in the world record. The next step makes a body for each entity. Make the joints, floors and walls again |
+| The physics world: contacts, sleeping bodies, impulses of the solver, joints | Load with `Reload.game` of `game`. It starts from a new world, and the first step makes a body for each entity |
 | Velocities that only the physics world had | A `Body` of `game` keeps `at`, `v` and `spin`. Without it, keep the velocity in the entity |
-| `Mirror`, `Owners`, `Replay` of `game` | Make them new (`Mirror.new`, `Owners.new`, `Replay.new`) |
-| `Rewind` | Make a new one. Its rows are of the game before the load |
+| `Mirror`, `Owners`, `Replay` of `game` | `Reload.game` takes them from the new world |
+| `Rewind` | Keep it. It gives no step from before the load |
 | Cues | Not saved. The cues that the old game sent stop (see below) |
 | The cache of `stream` | Call `Cells.restart(seed)`. Save the seed as a value |
 | The camera, the HUD, sounds that play, anything outside the world record | Make it from the world |
@@ -65,9 +65,9 @@ A pile of bodies at rest stays at rest or settles for some steps. A pile that mo
 
 Do not put a raw `Phys.Body` or joint handle in a saved type: it names a body of the old world.
 
-`read_game` stops all cues of steps up to the loaded tick with the next frame. After the load of an older save, a cue of a step after the loaded tick stops only when the game reaches that step again. Stop long sounds at a load.
+`read_game` loads by `Game.load`: each cue that the old game sent gets a `Stop` in the next frame, and `Rewind` gives no step from before the load. A cue older than `cues.window` steps is no longer in the list, so stop long sounds that the game started itself.
 
-A `Sim` counts its steps from the start, and a loaded game keeps its tick. `contacts_noted` and `Replay.play` compare the two, so do not use them in a loaded game.
+A game with a physics world loads with `Reload.game` of `game`, which lists what differs after a load.
 
 ## Large worlds
 
@@ -91,7 +91,7 @@ match writer.more(1000) {
 }
 ```
 
-The writer holds the world as it was at `start`, so the steps after it do not change the file. The first change of each list of the world record after `start` copies that list once, also a list that is not saved. A piece is one entity, one value, or 256 bytes of the checksum at the end.
+The writer holds the world as it was at `start`, so the steps after it do not change the file. The first change of each list of the world record after `start` copies that list once, also a list that is not saved. The first step after `start`, with a store of 10,000 entities of about 50 bytes, takes 0.1 ms on average and at most 0.5 ms (the same machine). A world record that holds a large physics world copies that too, which is not measured. A piece is one entity, one value, or 256 bytes of the checksum at the end.
 
 A read has no such split: load behind a loading screen.
 

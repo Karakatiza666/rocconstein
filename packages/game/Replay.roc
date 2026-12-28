@@ -21,15 +21,24 @@ Replay :: { words : List(U64), len : U64 }.{
 	## Run the steps after the present one, with `inputs` from the first step of the game on:
 	## `inputs[0]` is that of step 1. It ends after the last input, or when a step is held, because
 	## the result of a worker is not there. Then call it again with the mail of the next turn.
+	##
+	## A note counts the steps of the `Sim`. To replay a run that started with a load, load the same
+	## save again, put the note of the run into the new world, and call `play_from`.
 	play : Game.Spec(w, i, ev, c, x), Game.State(w, i, ev, c), List(i), x -> (Game.State(w, i, ev, c), x)
 	# A loop and no recursion: with a recursive `play` in the program, nightly-2026-12-16 copied the
 	# world in each turn, also in turns with no replay.
-	play = |spec, state, inputs, lent| {
+	play = |spec, state, inputs, lent| Replay.play_from(spec, state, 1, inputs, lent)
+
+	## `play` for inputs that start later: `inputs[0]` is that of step `first`, such as the step
+	## after a loaded save.
+	play_from : Game.Spec(w, i, ev, c, x), Game.State(w, i, ev, c), U64, List(i), x -> (Game.State(w, i, ev, c), x)
+	play_from = |spec, state, first, inputs, lent| {
 		var $state = state
 		var $lent = lent
 		var $more = True
 		while $more {
-			match inputs.get(Game.tick($state)) {
+			# Past the end of the list also when the next step is before `first`.
+			match inputs.get(Game.tick($state).plus_wrap(1).minus_wrap(first)) {
 				Ok(input) => {
 					(next, lent2) = Game.one(spec, $state, input, $lent)
 					$more = !Game.held(next)

@@ -8,12 +8,12 @@ MUTANTS = [
     ("no turn of the worlds", "Loop.roc", "(Link.turn(s, y.kind, y.mail), y)", "(s, y)"),
     ("contacts skip the first event", "Loop.roc", "(react_all(g2, react, ctx, y.events, 0), y)\n\t\t\t},\n\t\t},\n\t)\n\n\t## `contacts` for a world", "(react_all(g2, react, ctx, y.events, 1), y)\n\t\t\t},\n\t\t},\n\t)\n\n\t## `contacts` for a world"),
     ("contacts_noted gives no events", "Loop.roc", "react_all(g3, react, ctx, y.events, 0)", "g3"),
-    ("the note has the wrong view", "Loop.roc", "n.push_new(ctx.tick, view, lost)", "n.push_new(ctx.tick, 0, lost)"),
+    ("the note has the wrong view", "Loop.roc", "n.push_new(step, view, lost)", "n.push_new(step, 0, lost)"),
     ("the step runs without the result", "Loop.roc", "(s2, { ..z, go })", "(s2, { ..z, go: Bool.True })"),
     ("ready does not look into the mail", "Loop.roc", "if (s.can_run()) s else s.take(z.mail)", "s"),
     ("ready ignores the note", "Loop.roc", "ready_of(sim, w, x, read_note(w))", "ready_of(sim, w, x, Replay.none)"),
     ("the events of the last step come again", "Loop.roc", "Link.gate_replay(s, note, events.clear())", "Link.gate_replay(s, note, events)"),
-    ("effects give no events", "Loop.roc", "events: found, go, view, lost })\n\t\t\t\t})", "events: found.clear(), go, view, lost })\n\t\t\t\t})"),
+    ("effects give no events", "Loop.roc", "(react_all(g2, react, ctx, y.events, 0), y)\n\t\t\t},\n\t\t},\n\t)\n}", "(g2, y)\n\t\t\t},\n\t\t},\n\t)\n}"),
     ("drive reaches no body", "Loop.roc", "(all.fold(s, f), {})", "(s, {})"),
     ("seal sends nothing", "Loop.roc", "(s2, post2) = Link.seal(s, post, mail)", "(s2, post2) = (s, post)"),
     # Bodies.roc
@@ -78,4 +78,8 @@ MUTANTS = [
     ("one bit a step", "Replay.roc", "((noted_steps % 32) * 2)", "(noted_steps % 32)"),
     ("the note reads lag 0 as a view", "Replay.roc", "if (lag == 0) Free else At(step - lag)", "At(step - lag)"),
     ("update_as keeps the home shape", "Mirror.roc", "shape: proxy_of(shape), material: 0,", "shape, material: 0,"),
+    ("a note after a load goes by the tick", "Loop.roc", "n.push_new(step, view, lost)", "n.push_new(ctx.tick, view, lost)"),
+    ("play_from takes the inputs from the first step", "Replay.roc", "plus_wrap(1).minus_wrap(first)", "plus_wrap(1).minus_wrap(1)"),
+    ("a load keeps the running world", "Reload.roc", "read({ ..running, user: fresh({}) })?", "read(running)?"),
+    ("a load does not rejoin", "Reload.roc", "Ok(Game.between(loaded, rejoin))", "Ok(loaded)"),
 ]

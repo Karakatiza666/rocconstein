@@ -12,7 +12,7 @@ import Store
 ##
 ## A store that `copy` forgets gives the right world, but the next change of it copies its lists.
 Rewind(w, ev) :: { rows : List(Rewind.Row(w, ev)) }.{
-	Row(w, ev) : { tick : U64, kept : Game.Kept(w, ev) }
+	Row(w, ev) : { tick : U64, loads : U64, kept : Game.Kept(w, ev) }
 
 	## Room for the last `n` steps, at least 1. `empty` makes a world whose stores have the room of
 	## the stores of the game.
@@ -22,7 +22,7 @@ Rewind(w, ev) :: { rows : List(Rewind.Row(w, ev)) }.{
 		var $rows = List.with_capacity(count)
 		var $i = 0.U64
 		while $i < count {
-			$rows = $rows.append({ tick: no_tick, kept: empty({}) })
+			$rows = $rows.append({ tick: no_tick, loads: 0, kept: empty({}) })
 			$i = $i + 1
 		}
 		{ rows: $rows }
@@ -33,16 +33,18 @@ Rewind(w, ev) :: { rows : List(Rewind.Row(w, ev)) }.{
 	keep = |{ rows }, state, copy| {
 		tick = Game.tick(state)
 		n = rows.len()
-		{ rows: rows.update(tick % n, |r| { tick, kept: Game.copy_kept(r.kept, Game.kept(state), copy) }) ?? [] }
+		loads = Game.loads(state)
+		{ rows: rows.update(tick % n, |r| { tick, loads, kept: Game.copy_kept(r.kept, Game.kept(state), copy) }) ?? [] }
 	}
 
 	## The game as it was after step `tick`. The cues of later steps are in doubt until the steps
-	## run again (`Game.one`). `Gone`: the step is too old, was not kept, or did not run yet.
+	## run again (`Game.one`). `Gone`: the step is too old, was not kept, did not run yet, or was
+	## kept before the last load of a save.
 	back : Rewind(w, ev), Game.State(w, i, ev, c), U64, (w, w -> w) -> Try(Game.State(w, i, ev, c), [Gone])
 	back = |{ rows }, state, tick, copy|
 		match rows.get(tick % rows.len()) {
 			# Rows after the present step are left from a run that was taken back.
-			Ok(r) => if (r.tick == tick and tick <= Game.tick(state)) Ok(Game.restore(state, r.kept, tick, copy)) else Err(Gone)
+			Ok(r) => if (r.tick == tick and tick <= Game.tick(state) and r.loads == Game.loads(state)) Ok(Game.restore(state, r.kept, tick, copy)) else Err(Gone)
 			Err(_) => Err(Gone)
 		}
 }
@@ -205,4 +207,12 @@ expect {
 	r = run_to(begun(4), 10, usual)
 	gone = |run, tick| run.ring.back(run.game, tick, copy_w).is_err()
 	gone(r, 6) and !gone(r, 7) and !gone(r, 10) and gone(r, 11) and gone(back_to(r, 8), 9) and gone(begun(4), 0) and gone(run_to(begun(0), 3, usual), 2) and !gone(run_to(begun(0), 3, usual), 3)
+}
+
+# A step that was kept before a load is gone, and steps after the load are kept.
+expect {
+	r = run_to(begun(9), 6, usual)
+	loaded = Game.load(r.game, Game.kept(r.game), 6)
+	after = run_to({ ..r, game: loaded }, 8, usual)
+	r.ring.back(loaded, 4, copy_w).is_err() and after.ring.back(after.game, 7, copy_w).is_ok()
 }

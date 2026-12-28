@@ -112,7 +112,7 @@ MUTANTS = [
     ("equal cues of a step are one", "Cues.roc", "c.key == key and c.state == Doubt and", "c.key == key and"),
     ("a cue taken back does not stop", "Cues.roc", "state: Doubt, what: _ }) => if tick <= q.tick {", "state: Doubt, what: _ }) => if tick < q.tick {"),
     ("a cue in doubt stops too early", "Cues.roc", "state: Doubt, what: _ }) => if tick <= q.tick {", "state: Doubt, what: _ }) => if True {"),
-    ("a cue stops in each frame", "Cues.roc", "stopped = c.state == Doubt and c.tick <= tick", "stopped = False"),
+    ("a cue stops in each frame", "Cues.roc", "stopped = c.state == Stopped or (c.state == Doubt and c.tick <= tick)", "stopped = c.state == Stopped"),
     ("a cue moves by 4 steps", "Cues.roc", "slack = 3", "slack = 4"),
     ("a cue moves by 2 steps at most", "Cues.roc", "slack = 3", "slack = 2"),
     ("a rollback keeps what did not go out", "Cues.roc", "if !undone or c.state != New {", "if True {"),
@@ -122,7 +122,7 @@ MUTANTS = [
     ("a full list takes a cue", "Cues.roc", "if items.len() < room {", "if True {"),
     ("the window is one step short", "Cues.roc", "if c.tick + window > tick and !stopped {", "if c.tick + window > tick + 1 and !stopped {"),
     # Rewind.roc
-    ("an empty row is step 0", "Rewind.roc", "{ tick: no_tick, kept", "{ tick: 0, kept"),
+    ("an empty row is step 0", "Rewind.roc", "{ tick: no_tick, loads", "{ tick: 0, loads"),
     ("a step of a run taken back is there", "Rewind.roc", "r.tick == tick and tick <= Game.tick(state)", "r.tick == tick"),
     ("a step that is too old is another step", "Rewind.roc", "r.tick == tick and tick <= Game.tick(state)", "tick <= Game.tick(state)"),
     ("a rollback forgets the events that wait", "Game.roc", "events: events.copy_from(from.events) }", "events }"),
@@ -164,4 +164,11 @@ MUTANTS = [
     # Game.roc: 3D stores
     ("store3 keeps no start poses", "Game.roc", "(s.snapshot3(), Done)", "(s, Done)"),
     ("store3 does not sweep", "Game.roc", "part3_of(name, lens, |g| sweep_all(g, lens))", "part3_of(name, lens, |g| g)"),
+    ("a load keeps the cues that did not go out", "Cues.roc", "Ok(c) => if c.state != New {", "Ok(c) => if Bool.True {"),
+    ("a load stops no cue", "Cues.roc", "Ok({ id, tick: _, key: _, state: Stopped, what: _ }) => {\n\t\t\t\t\t$acc = f($acc, Stop(id))", "Ok({ id, tick: _, key: _, state: Stopped, what: _ }) => {\n\t\t\t\t\t_ = id"),
+    ("a stopped cue stays in the list", "Cues.roc", "stopped = c.state == Stopped or", "stopped = Bool.False or"),
+    ("a rollback turns a stop into doubt", "Cues.roc", "undone = c.tick > tick and c.state != Stopped", "undone = c.tick > tick"),
+    ("a load does not count", "Game.roc", "loads: engine.loads + 1 }", "loads: engine.loads }"),
+    ("a load keeps the waiting input", "Game.roc", "tick: to, carry: Empty,", "tick: to,"),
+    ("Rewind gives a step from before a load", "Rewind.roc", "and r.loads == Game.loads(state)) Ok", ") Ok"),
 ]

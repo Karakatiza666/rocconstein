@@ -1,0 +1,195 @@
+import phys.Phys
+import phys.Sim
+import rb.Game
+import rb.Store
+import Bodies
+import Body
+import Loop
+import Replay
+import Slow
+
+## Loads a save into a running game, so that nothing of the running game stays.
+##
+## A save holds what the sections of `save` name. All other parts of the world must be new: the
+## `Sim`s with their walls, floors, geometry and joints, `Mirror`, `Owners` and `Replay`. So a load
+## starts from the world of a new game, and the save replaces the parts that it holds:
+##
+##     Reload.game(state, {
+##         fresh: |{}| new_world(seed, port),
+##         read: |base| Save.read_game(sections({}), base, file),
+##         rejoin: |g| make_ropes(Bodies.embody(g, crates, sim)),
+##     })
+##
+## The entities of the file wait for a body, and the first step makes it. `Game.load`, which
+## `read_game` calls, stops the cues of the running game and keeps `Rewind` from going back to it.
+Reload :: [].{
+
+	## The loaded game, or the error of `read`, and then the caller keeps `running`.
+	##
+	## `fresh`: the world as a new game builds it. Its entities must wait for their bodies
+	## (`Body.new` with `spawn`, not `Bodies.spawn`), because a store of the file replaces them and
+	## a body that they had would stay. With a physics world in a worker, `fresh` takes the port of
+	## a new service.
+	##
+	## `rejoin`: makes what needs the loaded entities, such as joints between them. It runs before
+	## the first step, so call `Bodies.embody` for a store before you use the handles of its bodies.
+	## `|g| g` when there is nothing to make.
+	game : Game.State(w, i, ev, c), { fresh : ({} -> w), read : (Game.State(w, i, ev, c) -> Try(Game.State(w, i, ev, c), err)), rejoin : (Game.World(w, ev, c) -> Game.World(w, ev, c)) } -> Try(Game.State(w, i, ev, c), err)
+	game = |running, { fresh, read, rejoin }| {
+		loaded = read({ ..running, user: fresh({}) })?
+		Ok(Game.between(loaded, rejoin))
+	}
+}
+
+# ------------------------------------------------------------ tests
+
+# A ball, and one that hangs on a rope from a point of the world.
+Orb := { body : Body, hung : Bool }.{
+	encoder_for : _
+	parser_for : _
+
+	body : Orb -> Body
+	body = |o| o.body
+
+	with_body : Orb, Body -> Orb
+	with_body = |o, b| { ..o, body: b }
+
+	spec : Orb -> Phys.Spec
+	spec = |o| Phys.solid(Sphere({ r: 0.5 }), o.body.at)
+
+	pose3 : Orb -> Store.Pose3
+	pose3 = |o| o.body.at
+
+	alive : Orb -> Bool
+	alive = |_| True
+}
+
+W : { sim : Sim(Slow), orbs : Store(Orb), note : Replay }
+
+X : Loop.Lent({}, Slow.Mail, {})
+
+sim_of : Game.Lens(W, Sim(Slow), b, c)
+sim_of = |w, b, f| {
+	(a, c) = f(w.sim, b)
+	({ ..w, sim: a }, c)
+}
+
+orbs : Game.Lens(W, Store(Orb), b, c)
+orbs = |w, b, f| {
+	(a, c) = f(w.orbs, b)
+	({ ..w, orbs: a }, c)
+}
+
+note_of : Game.Lens(W, Replay, b, c)
+note_of = |w, b, f| {
+	(a, c) = f(w.note, b)
+	({ ..w, note: a }, c)
+}
+
+# The input is a kick of each ball.
+kick : Orb, Game.Ctx(F32) -> Orb
+kick = |o, c| if (c.input == 0) o else { ..o, body: o.body.do(Kick({ ix: c.input, iy: 0, iz: 0 })) }
+
+test_spec : Game.Spec(W, F32, {}, [Nothing], X)
+test_spec = {
+	step_ns: 16666667,
+	max_steps: 1,
+	events: 4,
+	cues: { room: 4, window: 0 },
+	stores: [Game.store3("orbs", orbs)],
+	phases: [
+		Loop.contacts_noted("contacts", sim_of, note_of, |w| w.note, |g, _, _| g),
+		Bodies.follow("follow", orbs, sim_of),
+		Game.each("kick", orbs, kick),
+		Bodies.drive("drive", orbs, sim_of),
+		Loop.seal("seal", sim_of),
+	],
+	huds: [],
+	merge: |a, _| a,
+}
+
+config : Phys.Config
+config = { ..Phys.config(8), joints_cap: 2, out: { poses: All, velocities: True }, latency: WhenReady({ max: 2 }) }
+
+new_world : {} -> W
+new_world = |{}| {
+	empty : Store(Orb)
+	empty = Store.with_capacity3(4)
+	{ sim: Slow.start(config), orbs: empty, note: Replay.new(64) }
+}
+
+ropes : Game.World(W, {}, [Nothing]) -> Game.World(W, {}, [Nothing])
+ropes = |g0| {
+	g = Bodies.embody(g0, orbs, sim_of)
+	hung = g.read(|w| w.orbs.fold([], |l, _, o| if (o.hung) l.append(o.body) else l))
+	g.over(sim_of, |sim| hung.fold(sim, |s, body| match body.id() {
+		Ok(id) => s.join({ a: id, b: World, on_a: Phys.identity, on_b: { ..Phys.identity, y: 6 }, kind: Rope({ min: 0, max: 1, spring: Hard }), collide: False, break_at: Never }).0
+		Err(_) => s
+	}))
+}
+
+orb : F32, Bool -> Orb
+orb = |x, hung| { body: Body.new({ ..Phys.identity, x, y: 5 }), hung }
+
+St : Game.State(W, F32, {}, [Nothing])
+
+new_game : {} -> St
+new_game = |{}| Game.between(Game.start(test_spec, new_world({})), |g| ropes(g.spawn3(orbs, orb(0, True)).spawn3(orbs, orb(4, False))))
+
+input : U64 -> F32
+input = |tick| if (tick % 7 == 0) 0.3 else 0
+
+step_to : St, U64 -> St
+step_to = |state, end|
+	if (Game.tick(state) >= end) state else step_to(Game.one(test_spec, state, input(Game.tick(state) + 1), Loop.lend({}, Open, Vsync, {}, [])).0, end)
+
+saved_and_loaded : Orb -> Orb
+saved_and_loaded = |o| {
+	back : Try(Orb, [InvalidJson(Str)])
+	back = Json.parse(Json.to_str_try(o) ?? crash "the orb cannot be saved")
+	back ?? crash "the orb does not load"
+}
+
+# The load of the orbs and the tick of `saved`, as `Save.read_game` does it.
+load : St, St -> St
+load = |running, saved| {
+	kept = saved.user.orbs.fold([], |l, _, o| l.append(saved_and_loaded(o)))
+	got = Reload.game(running, {
+		fresh: new_world,
+		read: |base| {
+			user = { ..base.user, orbs: kept.fold(base.user.orbs, |s, o| s.spawn3(o).0) }
+			read : Try(St, [Refused])
+			read = Ok(Game.load(base, { user, events: saved.events }, Game.tick(saved)))
+			read
+		},
+		rejoin: ropes,
+	})
+	got ?? crash "refused"
+}
+
+seen : St -> List((Phys.Pose, Body.Vec))
+seen = |s| s.user.orbs.fold([], |l, _, o| l.append((o.body.at, o.body.v)))
+
+# The load of a game that is later and of one that is earlier give the same run: nothing of the
+# running game stays. The rope holds, and the kicks of the loaded game move the balls.
+expect {
+	saved = step_to(new_game({}), 30)
+	later = step_to(load(step_to(saved, 90), saved), 60)
+	earlier = step_to(load(new_game({}), saved), 60)
+	hung = seen(later).first() ?? (Phys.identity, { x: 0, y: 0, z: 0 })
+	Game.tick(later) == 60 and seen(later) == seen(earlier) and hung.0.y > 4.9
+		and seen(later).map(|p| p.0.x) != seen(saved).map(|p| p.0.x)
+}
+
+# A loaded game notes its steps, although its tick and the step of its `Sim` differ, and the same
+# load with the note and the inputs runs the same again.
+expect {
+	saved = step_to(new_game({}), 30)
+	run = step_to(load(saved, saved), 50)
+	inputs = (31.U64).to(50).fold([], |l, tick| l.append(input(tick)))
+	again = load(run, saved)
+	replayed = Replay.play_from(test_spec, { ..again, user: { ..again.user, note: run.user.note } }, 31, inputs, Loop.lend({}, Open, Vsync, {}, [])).0
+	early = Replay.play_from(test_spec, again, 40, inputs, Loop.lend({}, Open, Vsync, {}, [])).0
+	run.user.note.len() == 20 and run.user.note.view_at(20) != Free and Game.tick(replayed) == 50 and seen(replayed) == seen(run)
+		and Game.tick(early) == 30
+}

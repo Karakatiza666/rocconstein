@@ -157,6 +157,8 @@ Game :: [].{
 		mode : Game.Mode,
 		# The next entry of a step that `Phases` began, 0 between two steps.
 		at : U64,
+		# The saves that were loaded into this game.
+		loads : U64,
 	}
 
 	## How the clock drives the steps, for a pause and for debugging. `Steps(n)`: n whole steps in
@@ -288,7 +290,7 @@ Game :: [].{
 			user,
 			events: Events.with_capacity(spec.events),
 			cues: Cues.new(spec.cues),
-			engine: { carry: Empty, acc_ns: 0, last_ns: 0, tick: 0, steps: 0, alpha: 0, counts: List.repeat(0, spec.stores.len()), huds: List.repeat(0, spec.huds.len()), changed: 0, held: False, mode: Run, at: 0 },
+			engine: { carry: Empty, acc_ns: 0, last_ns: 0, tick: 0, steps: 0, alpha: 0, counts: List.repeat(0, spec.stores.len()), huds: List.repeat(0, spec.huds.len()), changed: 0, held: False, mode: Run, at: 0, loads: 0 },
 		}
 	}
 
@@ -296,7 +298,7 @@ Game :: [].{
 	step : Game.Spec(w, i, ev, c, x), Game.State(w, i, ev, c), Game.Input(i), x -> (Game.State(w, i, ev, c), x)
 	step = |spec, state, input, lent| {
 		{ user, events, cues, engine } = state
-		{ carry, acc_ns, last_ns, tick: done, steps: _, alpha: _, counts, huds, changed: _, held: _, mode, at } = engine
+		{ carry, acc_ns, last_ns, tick: done, steps: _, alpha: _, counts, huds, changed: _, held: _, mode, at, loads: save_loads } = engine
 		first = match carry {
 			Held(before) => (spec.merge)(before, input.first)
 			Empty => input.first
@@ -369,6 +371,7 @@ Game :: [].{
 					held: held_back,
 					mode: if (runs) mode else Paused,
 					at: $at,
+					loads: save_loads,
 				},
 			},
 			x3,
@@ -394,6 +397,33 @@ Game :: [].{
 	## Call it after all consumers have folded the cues of the frame.
 	sent : Game.State(w, i, ev, c) -> Game.State(w, i, ev, c)
 	sent = |{ user, events, cues, engine }| { user, events, cues: cues.sent(), engine }
+
+	## The game with the world of a save: `from` has the world and the events that waited, and the
+	## number is the step of that world. Nothing of the game before stays: its cues stop (`Cues.load`), the
+	## input that waits for a step is dropped, and `Rewind.back` gives `Gone` for the steps that
+	## were kept before. The mode stays. `from.user` is the whole world record, so the parts that a
+	## save does not hold must be those of a new game, as `Reload.game` of `game` does.
+	load : Game.State(w, i, ev, c), Game.Kept(w, ev), U64 -> Game.State(w, i, ev, c)
+	load = |{ user: _, events, cues, engine }, from, to| {
+		{
+			user: from.user,
+			events: events.copy_from(from.events),
+			cues: cues.load(to),
+			engine: { ..engine, tick: to, carry: Empty, acc_ns: 0, at: 0, held: False, changed: 0xFFFF_FFFF_FFFF_FFFF, loads: engine.loads + 1 },
+		}
+	}
+
+	## `f` on the world between two steps, such as to make joints after a load. Its events and cues
+	## wait as those of a step do.
+	between : Game.State(w, i, ev, c), (Game.World(w, ev, c) -> Game.World(w, ev, c)) -> Game.State(w, i, ev, c)
+	between = |{ user, events, cues, engine }, f| {
+		done = f({ user, events, cues })
+		{ user: done.user, events: done.events, cues: done.cues, engine }
+	}
+
+	## Engine: the saves that were loaded into this game.
+	loads : Game.State(w, i, ev, c) -> U64
+	loads = |state| state.engine.loads
 
 	## Engine: for `Rewind`.
 	kept : Game.State(w, i, ev, c) -> Game.Kept(w, ev)
@@ -998,4 +1028,22 @@ expect {
 expect {
 	end = |hook| turns3(hook, [1000, 1010, 1020, 1030, 1040]).user
 	end(False).orbs.len() == 1 and end(True).orbs.len() == 1 and end(True).gone == [3] and end(False).gone == []
+}
+
+# A load takes the world, the events and the tick of the save, drops the input that waited for a
+# step, and keeps the mode.
+expect {
+	(turned, _) = Game.step(test_spec, new_game({}), { now_ns: 1000, first: True, later: False }, free)
+	waiting = Game.set_mode(turned, Paused)
+	kept = Game.kept(Game.one(test_spec, new_game({}), False, free).0)
+	loaded = Game.load(waiting, kept, 40)
+	(next, _) = Game.one(test_spec, loaded, False, free)
+	Game.tick(loaded) == 40 and Game.loads(loaded) == 1 and Game.tick(next) == 41 and Game.loads(next) == 1
+		and waiting.engine.carry != Empty and loaded.engine.carry == Empty and loaded.engine.mode == Paused and Game.changed(loaded) != 0 and next.user.presses == kept.user.presses
+}
+
+# `between` runs a handler with no step: what it emits and cues waits.
+expect {
+	state = Game.between(new_game({}), |g| g.emit(Echo(1)).cue(0, Press))
+	Game.tick(state) == 0 and state.events.len() == 1 and state.cues.fold(0.U64, |n, _| n + 1) == 1
 }

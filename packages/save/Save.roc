@@ -87,8 +87,9 @@ Save :: [].{
 	read : List(Save.Section(w)), w, List(U8) -> Try(w, Save.Error)
 	read = |sections, world, file| read_parts(sections, world, parts_of(file)?)
 
-	## The game of a file: its world, its events and its tick. Cues are not saved. All cues that
-	## are not from a step after the loaded tick stop with the next frame.
+	## The game of a file: its world, its events and its tick, by `Game.load`. Cues are not saved,
+	## and the cues of `state` stop with the next frame. The parts of the world that the file does
+	## not hold are those of `state`, so give the world of a new game (`Reload.game` of `game`).
 	read_game : List(Save.Section(w)), Game.State(w, i, ev, c), List(U8) -> Try(Game.State(w, i, ev, c), Save.Error)
 		where [ev.MsgPack.Parseable(MsgPack.Err)]
 	read_game = |sections, state, file| {
@@ -96,11 +97,7 @@ Save :: [].{
 		tick = tick_of(payload_of(parts, tick_name)?)?
 		events = events_of(payload_of(parts, events_name)?)?
 		user = read_parts(sections, Game.kept(state).user, parts)?
-		kept = { user, events }
-		take = |_, from| from
-		# The first call puts the cues of all steps in doubt, the second moves to the loaded tick,
-		# where they stop. One call would let a loop sound of the old game go on.
-		Ok(Game.restore(Game.restore(state, kept, 0, take), kept, tick, take))
+		Ok(Game.load(state, { user, events }, tick))
 	}
 
 	## A file that is written in pieces. It holds the world as it was at `start`: later steps do not

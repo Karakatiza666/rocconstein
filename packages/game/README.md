@@ -10,6 +10,7 @@ Physics worlds for a game of `core`. The parts are phases for `Game.Spec`.
 | `Mirror` | proxies of the bodies of one world in another |
 | `Stride` | acceleration, turning and speed of a walking character |
 | `Replay` | runs a game again from its inputs, with `Game.one` |
+| `Reload` | loads a save into a running game |
 | `Link` | the parts of a step, for a game that does not use `Loop` |
 
 ## Phases
@@ -44,7 +45,38 @@ When both phases are missing and no entity calls `Body.do` or `Body.walk`, no me
 
 ## Load a save
 
-A save has the pose and the velocity of each `Body`, but not its handle. Load into a new `Sim`. The next step adds a body for each entity. Call `Bodies.embody` when the game needs the handles before that step, e.g. for joints. The velocity comes from the save only when the config has `out.velocities`. Otherwise it comes from the `spec`.
+`Reload.game` loads a save into a running game. It starts from the world of a new game, so no `Sim`, `Mirror`, `Owners`, `Replay`, wall or joint of the running game stays. The save replaces the parts that its sections name (the package `save`).
+
+```roc
+Reload.game(state, {
+	fresh: |{}| new_world(seed),                          # new Sims with walls, floors and geometry
+	read: |base| Save.read_game(sections({}), base, file),
+	rejoin: |g| make_ropes(Bodies.embody(g, crates, sim)),  # |g| g when there is nothing to make
+})
+```
+
+- The store of a save replaces the store of `fresh`. So `fresh` must not give an entity a body (`Bodies.spawn`), because the body would stay without its entity.
+- Make joints between entities in `rejoin`, from what the entities hold. A joint that broke before the save comes back unless the entity records that it broke.
+- Load the geometry in `fresh` in the same order as in a new game, so that a saved `Phys.Geometry` names the same shape.
+- With a physics world in a worker, `fresh` takes the port of a new service.
+- The config needs `out.velocities`. Without it, a body starts with the velocity of its `spec`.
+
+### What differs from a run without the save
+
+A load of one file always gives the same run, whatever game it is loaded into. That run is not the run that went on after the save:
+
+| Difference | Size |
+| --- | --- |
+| A body starts where the last view had it. The view is behind the physics world by the latency (1 step by default), so the physics world goes back by that many steps and the game logic does not | a body that flies at 20 m/s is 0.4 m behind after 2 s |
+| Contact impulses and sleeping are not saved | a stack or a hanging body moves a few cm in another way |
+| Contacts that existed at the save give `Begin` again, and the events of the results that the old game had not read are lost | a sound on `Begin` plays again |
+| A character on a moving platform does not get the velocity of the platform in its first step | 7 cm on a platform at 2 m/s |
+| The `Sim` counts its steps from 1. `Past(n)` asks and ask ids of the old world mean nothing | |
+| The input that waited for a step is dropped | |
+
+### Replay
+
+`contacts_noted` notes the steps of the `Sim`, so a loaded game records as a new one does. To replay a run that started with a load, load the same file again, put the note of the run into the new world, and call `Replay.play_from` with the tick of the first input.
 
 ## Limits
 

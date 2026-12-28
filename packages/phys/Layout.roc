@@ -11,13 +11,26 @@ Layout :: [].{
 	head_words : U64
 	head_words = 13
 
-	## The words of one pose record: the slot, 7 F32 of the pose, and 6 of the velocities.
+	## The words of one pose record: the slot with its flags, 7 F32 of the pose, and 6 of the
+	## velocities. The slot is in the low 24 bits of the first word.
 	pose_words : Bool -> U64
 	pose_words = |velocities| if (velocities) 14 else 8
 
-	## The words of one event record: kind, slot a, gen a, slot b, gen b, impulse.
+	## The most body slots that a pose record can name.
+	slots_max : U32
+	slots_max = 0x1000000
+
+	slot_mask : U32
+	slot_mask = 0xFFFFFF
+
+	## The flag of a character that stands on the ground. The 7 bits above it are 0.
+	grounded_bit : U32
+	grounded_bit = 0x1000000
+
+	## The words of one event record: kind, slot a, gen a, slot b, gen b, impulse, point (3),
+	## normal (3).
 	event_words : U64
-	event_words = 6
+	event_words = 12
 
 	## The words of one answer record: ask id, kind, slot, gen, point (3), normal (3).
 	answer_words : U64
@@ -50,5 +63,5 @@ expect Layout.fixed({ poses: 10, events: 0, answers: 0, velocities: True }) == {
 # Every section starts at a multiple of 256, also when the one before ends off it.
 expect {
 	l = Layout.fixed({ poses: 7, events: 11, answers: 3, velocities: False })
-	l.event_at == 512 and l.answer_at == 1024 and l.bytes == 1280
+	l.event_at == 512 and l.answer_at == 1280 and l.bytes == 1536
 }

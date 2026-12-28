@@ -1,5 +1,5 @@
 ## A ray and a sphere against one shape at a pose: pure, for queries on the main thread.
-## `Hull` and `Mesh` have no geometry here, so nothing hits them.
+## `Hull`, `Mesh` and `Loaded` have no geometry here, so nothing hits them.
 import math.Math
 import math.Quat
 import math.Vec3
@@ -26,6 +26,7 @@ Cast :: [].{
 				Capsule(s) => ray_capsule(o, d, s.r, s.half)
 				Hull(_) => NoHit
 				Mesh(_) => NoHit
+				Loaded(_) => NoHit
 			}
 		match local {
 			At(h) =>
@@ -52,6 +53,7 @@ Cast :: [].{
 				Capsule(s) => Core({ x: 0.0, y: clamp(c.y, s.half), z: 0.0 }, s.r)
 				Hull(_) => NoCore
 				Mesh(_) => NoCore
+				Loaded(_) => NoCore
 			}
 		match core {
 			NoCore => Miss

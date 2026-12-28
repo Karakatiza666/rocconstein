@@ -1,5 +1,6 @@
 ## The results that the main side holds, one row per step, allocated once. The row of step n
 ## is n modulo the row count. The sections are copied out of the arrived bytes in place.
+import math.Vec3
 import Layout
 import Phys
 import Wire
@@ -86,6 +87,9 @@ Ring :: {
 	f32 : Ring, U64 -> F32
 	f32 = |ring, i| F32.from_bits(ring.word(i))
 
+	vec : Ring, U64 -> Vec3.Vec3
+	vec = |ring, i| { x: ring.f32(i), y: ring.f32(i + 1), z: ring.f32(i + 2) }
+
 	pose_of : Ring, U64 -> Phys.Pose
 	pose_of = |ring, i| {
 		f = |k| ring.f32(i + 1 + k)
@@ -102,14 +106,14 @@ Ring :: {
 				var $hi = r.poses.to_u64()
 				while $lo < $hi {
 					mid = ($lo + $hi) // 2
-					if ring.word(base + mid * ring.pose_words) < slot {
+					if ring.word(base + mid * ring.pose_words).bitwise_and(Layout.slot_mask) < slot {
 						$lo = mid + 1
 					} else {
 						$hi = mid
 					}
 				}
 				i = base + $lo * ring.pose_words
-				if ($lo < r.poses.to_u64() and ring.word(i) == slot) Ok(i) else Err(NotInView)
+				if ($lo < r.poses.to_u64() and ring.word(i).bitwise_and(Layout.slot_mask) == slot) Ok(i) else Err(NotInView)
 			}
 			Err(_) => Err(NotInView)
 		}
@@ -118,6 +122,12 @@ Ring :: {
 	pose = |ring, step, slot| {
 		i = ring.find_pose(step, slot)?
 		Ok(ring.pose_of(i))
+	}
+
+	grounded : Ring, U64, U32 -> Try(Bool, [NotInView])
+	grounded = |ring, step, slot| {
+		i = ring.find_pose(step, slot)?
+		Ok(ring.word(i).bitwise_and(Layout.grounded_bit) != 0)
 	}
 
 	## Only for a world with `out.velocities`.
@@ -138,7 +148,7 @@ Ring :: {
 				var $i = 0.U64
 				while $i < r.poses.to_u64() {
 					at = base + $i * ring.pose_words
-					$acc = f($acc, ring.word(at), ring.pose_of(at))
+					$acc = f($acc, ring.word(at).bitwise_and(Layout.slot_mask), ring.pose_of(at))
 					$i = $i + 1
 				}
 			}
@@ -165,12 +175,31 @@ Ring :: {
 					} else if kind == 2 {
 						$acc = f($acc, End({ a, b }))
 					} else if kind == 3 {
-						$acc = f($acc, Hit({ a, b, impulse: ring.f32(at + 5) }))
+						$acc = f($acc, Hit({ a, b, impulse: ring.f32(at + 5), at: ring.vec(at + 6), normal: ring.vec(at + 9) }))
+					} else if kind == 4 {
+						$acc = f($acc, Broke(Phys.Joint.make(ring.word(at + 1), ring.word(at + 2))))
 					}
 					$i = $i + 1
 				}
 			}
 			Err(_) => {}
+		}
+		$acc
+	}
+
+	## The joints that broke in a step. Their events are the first ones.
+	fold_broken : Ring, U64, a, (a, Phys.Joint -> a) -> a
+	fold_broken = |ring, step, acc, f| {
+		var $acc = acc
+		events = match ring.row(step) {
+			Ok(r) => r.events.to_u64()
+			Err(_) => 0
+		}
+		var $at = (step % ring.rows) * ring.row_words + ring.pose_cap * ring.pose_words
+		end = $at + events * Layout.event_words
+		while $at < end and ring.word($at) == 4 {
+			$acc = f($acc, Phys.Joint.make(ring.word($at + 1), ring.word($at + 2)))
+			$at = $at + Layout.event_words
 		}
 		$acc
 	}
@@ -210,9 +239,9 @@ result = |step, epoch, x|
 	Wire.Bytes.new(
 		Wire.Writer.new(256)
 			.begin(step, epoch, 11)
-			.pose(1, posed(x))
-			.pose(3, posed(x + 1.0))
-			.pose(5, posed(x + 2.0))
+			.pose({ slot: 1, grounded: False }, posed(x))
+			.pose({ slot: 3, grounded: True }, posed(x + 1.0))
+			.pose({ slot: 5, grounded: False }, posed(x + 2.0))
 			.event(Begin({ a: Phys.Body.make(1, 0), b: Phys.Body.make(3, 2) }))
 			.event(End({ a: Phys.Body.make(1, 0), b: Phys.Body.make(3, 2) }))
 			.answer(8, Miss)
@@ -236,6 +265,7 @@ filled = store(Ring.new(4, small), 6, 1, 10.0).0
 expect filled.row(6) == Ok({ step: 6, epoch: 1, hash: 11, poses: 2, events: 1, answers: 2 })
 expect filled.pose(6, 1) == Ok(posed(10.0)) and filled.pose(6, 3) == Ok(posed(11.0))
 expect filled.pose(6, 5) == Err(NotInView) and filled.pose(6, 2) == Err(NotInView) and filled.pose(6, 0) == Err(NotInView)
+expect filled.grounded(6, 1) == Ok(False) and filled.grounded(6, 3) == Ok(True) and filled.grounded(6, 5) == Err(NotInView)
 expect filled.fold_poses(6, [], |acc, slot, p| acc.append((slot, p.x))) == [(1, 10.0), (3, 11.0)]
 expect filled.fold_events(6, [], |acc, e| acc.append(e)) == [Begin({ a: Phys.Body.make(1, 0), b: Phys.Body.make(3, 2) })]
 expect filled.answer(6, 8) == Ok(Miss)
@@ -258,10 +288,23 @@ expect filled.velocity(6, 1) == Err(NotInView)
 expect {
 	c = { ..small, out: { poses: All, velocities: True } }
 	v = { vx: 1.0, vy: 2.0, vz: 3.0, wx: 4.0, wy: 5.0, wz: 6.0 }
-	b = Wire.Writer.new(256).begin(1, 0, 0).moving(0, posed(1.0), v).end().bytes()
+	b = Wire.Writer.new(256).begin(1, 0, 0).moving({ slot: 0, grounded: True }, posed(1.0), v).end().bytes()
 	h = Wire.head(Wire.Bytes.new(b), 0, b.len(), True)
 	match h {
 		Ok(head) => Ring.new(2, c).write(Wire.Bytes.new(b), 0, head).0.velocity(1, 0) == Ok(v)
 		Err(_) => False
+	}
+}
+
+# Each kind of event comes back as it was written, the broken joints of a step first.
+expect {
+	(a, b) = (Phys.Body.make(1, 2), Phys.Body.make(3, 4))
+	events = [Broke(Phys.Joint.make(5, 6)), Begin({ a, b }), End({ a, b }), Hit({ a, b, impulse: 1.5, at: { x: 1.0, y: 2.0, z: 3.0 }, normal: { x: 0.0, y: 1.0, z: 0.5 } })]
+	bytes = events.fold(Wire.Writer.new(512).begin(1, 0, 0), |w, e| w.event(e)).end().bytes()
+	src = Wire.Bytes.new(bytes)
+	ring = Ring.new(2, Phys.config(2))
+	match (Wire.head(src, 0, bytes.len(), False), Wire.head(src, 0, bytes.len() - 4, False)) {
+		(Ok(h), Err(_)) => ring.write(src, 0, h).0.fold_events(1, [], |acc, e| acc.append(e)) == events
+		_ => False
 	}
 }

@@ -1,0 +1,7 @@
+# The most Roc allocations, requested bytes and largest request of one turn after the warm-up,
+# less the new box of the model, on every target (tests/copies/run.sh). One row per case of
+# app.roc, in its order: <name> <allocs> <bytes> <largest>. Both body counts must give the same
+# three numbers (a copy grows with the body count). Raise a bound only with the approval of the
+# maintainer.
+calls 0 0 0
+broke 0 0 0

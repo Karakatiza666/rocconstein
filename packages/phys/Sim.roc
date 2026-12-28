@@ -14,11 +14,11 @@
 ## `add` gives the handle at once, and a backend never refuses a record inside a step.
 import core.Late
 import math.Vec3
-import Bodies
 import Cast
 import Fake
 import Phys
 import Ring
+import Slots
 import Wire
 
 Sim(b) :: {
@@ -30,9 +30,15 @@ Sim(b) :: {
 	World(b) : { backend : b, limits : Phys.Config, able : Phys.Caps }
 
 	## The step being built. `ids`: the next ask id. `asks`: the asks of this step.
-	Build : { step : U64, epoch : U32, out : List(U8), bodies : Bodies, ids : U32, asks : U32, tickets : U32 }
+	Build : { step : U64, epoch : U32, out : List(U8), bodies : Slots(Sim.Placed), joints : Slots(Sim.Joined), geometry : Slots({}), ids : U32, asks : U32, tickets : U32 }
 
-	## The results. `done`: the last step whose events the gate gave out.
+	## What the main side keeps of a body. `at`: its pose at `add`.
+	Placed : { shape : Phys.Shape, layer : U32, at : Phys.Pose }
+
+	Joined : { a : Phys.Body, b : [World, To(Phys.Body)], has_motor : Bool }
+
+	## The results. `done`: the last step whose events the gate gave out. `broke_from`: the first
+	## step whose `Broke` events the gate did not read, which a correction moves back.
 	Seen : {
 		late : Late,
 		ring : Ring,
@@ -40,6 +46,7 @@ Sim(b) :: {
 		view : U64,
 		from : U64,
 		done : U64,
+		broke_from : U64,
 		snapshot : Sim.Stored,
 	}
 
@@ -57,9 +64,11 @@ Sim(b) :: {
 		late = Late.new({ latency: wanted.latency, max_steps: wanted.max_steps, stall_frames: wanted.stall_frames }).map_err(|_| Refused(["latency: k or max must be 1 or 2"]))?
 		rows = late.capacity() + wanted.keep.to_u64()
 		out = Wire.put_setup(Wire.put_batch_head(List.with_capacity(4096), 1, 0), wanted)
+		nothing = { shape: Sphere({ r: 0.0 }), layer: 0, at: Phys.identity }
+		no_joint = { a: Phys.Body.make(0, 0), b: World, has_motor: False }
 		Ok({
 			world: { backend, limits: wanted, able },
-			build: { step: 1, epoch: 0, out, bodies: Bodies.new(wanted.capacity, wanted.keep), ids: 0, asks: 0, tickets: 0 },
+			build: { step: 1, epoch: 0, out, bodies: Slots.new(wanted.capacity, if (wanted.keep == 0) 0 else wanted.keep.to_u64() + 2, nothing), joints: Slots.new(wanted.joints_cap, 0, no_joint), geometry: Slots.new(wanted.geometry_cap, wanted.history.to_u64(), {}), ids: 0, asks: 0, tickets: 0 },
 			seen: {
 				late,
 				ring: Ring.new(rows, wanted),
@@ -67,6 +76,7 @@ Sim(b) :: {
 				view: 0,
 				from: 1,
 				done: 0,
+				broke_from: 1,
 				snapshot: NoSnapshot,
 			},
 		})
@@ -85,36 +95,137 @@ Sim(b) :: {
 	## Spawn a body in this step. On `Err` nothing changes.
 	add : Sim(b), Phys.Spec -> (Sim(b), Try(Phys.Body, [Unsupported(Str), Full]))
 	add = |s, spec|
-		match Phys.admit_body(spec, s.world.able) {
+		match admitted(s, spec) {
 			Err(Unsupported(why)) => (s, Err(Unsupported(why)))
 			Ok(_) => {
 				{ world, build, seen } = s
-				{ step, epoch, out, bodies, ids, asks, tickets } = build
-				(bodies2, got) = bodies.add(spec, step)
+				{ step, epoch, out, bodies, joints, geometry, ids, asks, tickets } = build
+				(bodies2, got) = bodies.add({ shape: spec.shape, layer: spec.layer, at: spec.at }, step)
 				match got {
-					Ok(body) => ({ world, build: { step, epoch, out: Wire.put_spawn(out, body.slot(), body.gen(), spec), bodies: bodies2, ids, asks, tickets }, seen }, Ok(body))
-					Err(Full) => ({ world, build: { step, epoch, out, bodies: bodies2, ids, asks, tickets }, seen }, Err(Full))
+					Ok(key) => ({ world, build: { step, epoch, out: Wire.put_spawn(out, key.slot, key.gen, spec), bodies: bodies2, joints, geometry, ids, asks, tickets }, seen }, Ok(Phys.Body.make(key.slot, key.gen)))
+					Err(Full) => ({ world, build: { step, epoch, out, bodies: bodies2, joints, geometry, ids, asks, tickets }, seen }, Err(Full))
 				}
 			}
 		}
 
-	## Remove a body in this step. A stale handle does nothing.
+	## Remove a body and its joints in this step. A stale handle does nothing.
 	remove : Sim(b), Phys.Body -> Sim(b)
 	remove = |s, body| {
 		{ world, build, seen } = s
-		{ step, epoch, out, bodies, ids, asks, tickets } = build
-		(bodies2, removed) = bodies.remove(body, step)
+		{ step, epoch, out, bodies, joints, geometry, ids, asks, tickets } = build
+		(bodies2, removed) = bodies.remove(key_of(body), step)
 		out2 = if (removed) Wire.put_remove(out, body.slot(), body.gen()) else out
-		{ world, build: { step, epoch, out: out2, bodies: bodies2, ids, asks, tickets }, seen }
+		joints2 = if (removed) drop_joints(joints, body, step) else joints
+		{ world, build: { step, epoch, out: out2, bodies: bodies2, joints: joints2, geometry, ids, asks, tickets }, seen }
 	}
 
 	## Put a drive on a body for this step. A stale handle does nothing.
 	drive : Sim(b), Phys.Body, Phys.Drive -> Sim(b)
 	drive = |s, body, what| {
 		{ world, build, seen } = s
-		{ step, epoch, out, bodies, ids, asks, tickets } = build
-		out2 = if (bodies.live(body)) Wire.put_drive(out, body.slot(), body.gen(), what) else out
-		{ world, build: { step, epoch, out: out2, bodies, ids, asks, tickets }, seen }
+		{ step, epoch, out, bodies, joints, geometry, ids, asks, tickets } = build
+		out2 = if (bodies.live(key_of(body))) Wire.put_drive(out, body.slot(), body.gen(), what) else out
+		{ world, build: { step, epoch, out: out2, bodies, joints, geometry, ids, asks, tickets }, seen }
+	}
+
+	## Give the world geometry in this step, for bodies of the shape `Loaded`. The bytes go into
+	## the batch of the step. On `Err` nothing changes. `Full`: `geometry_cap` is in use, or was
+	## in the last `history` steps.
+	load : Sim(b), Phys.Collider -> (Sim(b), Try(Phys.Geometry, [Unsupported(Str), Full]))
+	load = |s, collider| {
+		(tag, fits) =
+			match collider {
+				Triangles(bytes) => (Triangles, Wire.collider_fits(bytes, 0, bytes.len(), Triangles))
+				Heights(h) => (Heights, Wire.collider_fits(h.data, 0, h.data.len(), Heights({ side: h.side, step: h.step })))
+			}
+		if !s.world.able.geometry.contains(tag) {
+			(s, Err(Unsupported("geometry")))
+		} else if !fits {
+			(s, Err(Unsupported("geometry: the bytes do not have the size of the collider")))
+		} else {
+			{ world, build, seen } = s
+			{ step, epoch, out, bodies, joints, geometry, ids, asks, tickets } = build
+			(geometry2, got) = geometry.add({}, step)
+			match got {
+				Ok(key) => {
+					handle = Phys.Geometry.make(key.slot, key.gen)
+					({ world, build: { step, epoch, out: Wire.put_load(out, handle, collider), bodies, joints, geometry: geometry2, ids, asks, tickets }, seen }, Ok(handle))
+				}
+				Err(Full) => ({ world, build: { step, epoch, out, bodies, joints, geometry: geometry2, ids, asks, tickets }, seen }, Err(Full))
+			}
+		}
+	}
+
+	## Take geometry out of the world in this step. A body that still has it touches nothing. A
+	## stale handle does nothing.
+	unload : Sim(b), Phys.Geometry -> Sim(b)
+	unload = |s, handle| {
+		{ world, build, seen } = s
+		{ step, epoch, out, bodies, joints, geometry, ids, asks, tickets } = build
+		(geometry2, removed) = geometry.remove({ slot: handle.slot(), gen: handle.gen() }, step)
+		out2 = if (removed) Wire.put_unload(out, handle) else out
+		{ world, build: { step, epoch, out: out2, bodies, joints, geometry: geometry2, ids, asks, tickets }, seen }
+	}
+
+	## Join two bodies, or a body and the world, in this step. On `Err` nothing changes. `Full`:
+	## the world has `joints_cap` joints. `Gone`: a body of the joint is not there. The handle is
+	## stale after `unjoin`, the removal of a body, or the gate that gives out `Broke`.
+	join : Sim(b), Phys.JointSpec -> (Sim(b), Try(Phys.Joint, [Unsupported(Str), Full, Gone]))
+	join = |s, spec| {
+		both_live = s.build.bodies.live(key_of(spec.a)) and (
+			match spec.b {
+				World => True
+				To(body) => s.build.bodies.live(key_of(body))
+			}
+		)
+		match Phys.admit_joint(spec, s.world.able) {
+			Err(Unsupported(why)) => (s, Err(Unsupported(why)))
+			Ok(_) =>
+				if !both_live {
+					(s, Err(Gone))
+				} else {
+					{ world, build, seen } = s
+					{ step, epoch, out, bodies, joints, geometry, ids, asks, tickets } = build
+					(joints2, got) = joints.add({ a: spec.a, b: spec.b, has_motor: Phys.has_motor(spec.kind) }, step)
+					match got {
+						Ok(key) => {
+							handle = Phys.Joint.make(key.slot, key.gen)
+							({ world, build: { step, epoch, out: Wire.put_join(out, handle, spec), bodies, joints: joints2, geometry, ids, asks, tickets }, seen }, Ok(handle))
+						}
+						Err(Full) => ({ world, build: { step, epoch, out, bodies, joints: joints2, geometry, ids, asks, tickets }, seen }, Err(Full))
+					}
+				}
+		}
+	}
+
+	## Remove a joint in this step. A stale handle does nothing.
+	unjoin : Sim(b), Phys.Joint -> Sim(b)
+	unjoin = |s, joint| {
+		{ world, build, seen } = s
+		{ world, build: Sim.without_joint(build, joint), seen }
+	}
+
+	without_joint : Sim.Build, Phys.Joint -> Sim.Build
+	without_joint = |build, joint| {
+		{ step, epoch, out, bodies, joints, geometry, ids, asks, tickets } = build
+		(joints2, removed) = joints.remove({ slot: joint.slot(), gen: joint.gen() }, step)
+		out2 = if (removed) Wire.put_unjoin(out, joint) else out
+		{ step, epoch, out: out2, bodies, joints: joints2, geometry, ids, asks, tickets }
+	}
+
+	## Change the motor of a `Hinge` or a `Slide` from this step on. It does nothing for another
+	## joint, a stale handle, or a backend without motors.
+	steer : Sim(b), Phys.Joint, Phys.Motor -> Sim(b)
+	steer = |s, joint, motor| {
+		{ world, build, seen } = s
+		{ step, epoch, out, bodies, joints, geometry, ids, asks, tickets } = build
+		steers =
+			match joints.find({ slot: joint.slot(), gen: joint.gen() }) {
+				Ok(j) => j.has_motor and world.able.joints.contains(Motor)
+				Err(_) => False
+			}
+		out2 = if (steers) Wire.put_steer(out, joint, motor) else out
+		{ world, build: { step, epoch, out: out2, bodies, joints, geometry, ids, asks, tickets }, seen }
 	}
 
 	## Ask a query in this step; the id finds the answer in a later view. `Full`: the step has
@@ -133,9 +244,9 @@ Sim(b) :: {
 			(s, Err(Full))
 		} else {
 			{ world, build, seen } = s
-			{ step, epoch, out, bodies, ids, asks, tickets } = build
+			{ step, epoch, out, bodies, joints, geometry, ids, asks, tickets } = build
 			out2 = Wire.put_ask(out, ids, query)
-			({ world, build: { step, epoch, out: out2, bodies, ids: ids.plus_wrap(1), asks: asks + 1, tickets }, seen }, Ok(ids))
+			({ world, build: { step, epoch, out: out2, bodies, joints, geometry, ids: ids.plus_wrap(1), asks: asks + 1, tickets }, seen }, Ok(ids))
 		}
 	}
 
@@ -143,9 +254,9 @@ Sim(b) :: {
 	snapshot : Sim(b) -> (Sim(b), U32)
 	snapshot = |s| {
 		{ world, build, seen } = s
-		{ step, epoch, out, bodies, ids, asks, tickets } = build
+		{ step, epoch, out, bodies, joints, geometry, ids, asks, tickets } = build
 		ticket = tickets.plus_wrap(1)
-		({ world, build: { step, epoch, out: Wire.put_snapshot(out, ticket), bodies, ids, asks, tickets: ticket }, seen }, ticket)
+		({ world, build: { step, epoch, out: Wire.put_snapshot(out, ticket), bodies, joints, geometry, ids, asks, tickets: ticket }, seen }, ticket)
 	}
 
 	## Net: restore `snapshot` of step n and run again from n + 1. The results come again with
@@ -157,10 +268,10 @@ Sim(b) :: {
 			return s
 		}
 		{ world, build, seen } = s
-		{ step, epoch, out, bodies, ids, asks, tickets } = build
+		{ step, epoch, out, bodies, joints, geometry, ids, asks, tickets } = build
 		epoch2 = epoch.plus_wrap(1)
 		out2 = Wire.put_correct(Wire.patch(out, 12, epoch2), n, data)
-		{ world, build: { step, epoch: epoch2, out: out2, bodies, ids, asks, tickets }, seen }
+		{ world, build: { step, epoch: epoch2, out: out2, bodies, joints, geometry, ids, asks, tickets }, seen }
 	}
 
 	## The backend as it is now, for what lies outside `Sim` (a draw from the buffers of a GPU
@@ -173,8 +284,8 @@ Sim(b) :: {
 	seal = |s, pen| {
 		{ world, build, seen } = s
 		{ backend, limits, able } = world
-		{ step, epoch, out, bodies, ids, asks, tickets } = build
-		{ late, ring, asked, view, from, done, snapshot: stored } = seen
+		{ step, epoch, out, bodies, joints, geometry, ids, asks, tickets } = build
+		{ late, ring, asked, view, from, done, broke_from, snapshot: stored } = seen
 		# `Full` or `Stale` cannot come when each step has a gate; the result is then lost.
 		late2 =
 			match late.ask(step) {
@@ -188,8 +299,8 @@ Sim(b) :: {
 		(
 			{
 				world: { backend: backend2, limits, able },
-				build: { step: next, epoch, out: out2, bodies, ids, asks: 0, tickets },
-				seen: { late: late2, ring, asked: asked2, view, from, done, snapshot: stored },
+				build: { step: next, epoch, out: out2, bodies, joints, geometry, ids, asks: 0, tickets },
+				seen: { late: late2, ring, asked: asked2, view, from, done, broke_from, snapshot: stored },
 			},
 			pen2,
 		)
@@ -199,9 +310,9 @@ Sim(b) :: {
 	turn : Sim(b), [Vsync, Arrival(U32)] -> Sim(b)
 	turn = |s, kind| {
 		{ world, build, seen } = s
-		{ late, ring, asked, view, from, done, snapshot: stored } = seen
+		{ late, ring, asked, view, from, done, broke_from, snapshot: stored } = seen
 		late2 = late.turn(if (kind == Vsync) Vsync else Arrival)
-		{ world, build, seen: { late: late2, ring, asked, view, from, done, snapshot: stored } }
+		{ world, build, seen: { late: late2, ring, asked, view, from, done, broke_from, snapshot: stored } }
 	}
 
 	## Take the results that arrived.
@@ -222,10 +333,11 @@ Sim(b) :: {
 	## One arrival. `sealed`: the step being built; only steps before it have results.
 	receive : Sim.Seen, Wire.Arrival, src, U64, Bool -> Sim.Seen where [src.u32_at : src, U64 -> U32]
 	receive = |seen, arrival, src, sealed, velocities| {
-		{ late, ring, asked, view, from, done, snapshot: stored } = seen
+		{ late, ring, asked, view, from, done, broke_from, snapshot: stored } = seen
 		var $late = late
 		var $ring = ring
 		var $stored = stored
+		var $broke_from = broke_from
 		var $at = arrival.at
 		var $left = arrival.len.to_u64()
 		var $last = 0.U64
@@ -245,6 +357,7 @@ Sim(b) :: {
 						if written == Written {
 							(l, _) = $late.arrive(h.step, Late.status_done)
 							$late = l
+							$broke_from = $broke_from.min(h.step)
 							if h.snapshot_at != 0 {
 								$stored = Snapshot(Sim.read_snapshot(src, $at + h.snapshot_at.to_u64(), h.step))
 							}
@@ -266,7 +379,7 @@ Sim(b) :: {
 				}
 			}
 		}
-		{ late: $late, ring: $ring, asked, view, from, done, snapshot: $stored }
+		{ late: $late, ring: $ring, asked, view, from, done, broke_from: $broke_from, snapshot: $stored }
 	}
 
 	read_snapshot : src, U64, U64 -> { ticket : U32, step : U64, bytes : List(U8) } where [src.u32_at : src, U64 -> U32]
@@ -287,8 +400,8 @@ Sim(b) :: {
 	take_snapshot : Sim(b) -> (Sim(b), Sim.Stored)
 	take_snapshot = |s| {
 		{ world, build, seen } = s
-		{ late, ring, asked, view, from, done, snapshot: stored } = seen
-		({ world, build, seen: { late, ring, asked, view, from, done, snapshot: NoSnapshot } }, stored)
+		{ late, ring, asked, view, from, done, broke_from, snapshot: stored } = seen
+		({ world, build, seen: { late, ring, asked, view, from, done, broke_from, snapshot: NoSnapshot } }, stored)
 	}
 
 	## True when `gate` does not hold.
@@ -299,20 +412,39 @@ Sim(b) :: {
 	gate : Sim(b) -> (Sim(b), Sim.Gate)
 	gate = |s| {
 		{ world, build, seen } = s
-		{ late, ring, asked, view, from, done, snapshot: stored } = seen
+		{ late, ring, asked, view, from, done, broke_from, snapshot: stored } = seen
 		(late2, got) = late.gate(build.step)
-		Sim.gated(world, build, { late: late2, ring, asked, view, from, done, snapshot: stored }, got)
+		Sim.gated(world, build, { late: late2, ring, asked, view, from, done, broke_from, snapshot: stored }, got)
 	}
 
 	# The views of a gate's answer.
 	gated : Sim.World(b), Sim.Build, Sim.Seen, Late.Gate -> (Sim(b), Sim.Gate)
 	gated = |world, build, seen, got| {
-		{ late: late2, ring, asked, view, from, done, snapshot: stored } = seen
+		{ late: late2, ring, asked, view, from, done, broke_from, snapshot: stored } = seen
 		match got {
-			Ready(r) => ({ world, build, seen: { late: late2, ring, asked, view: r.view, from: r.from, done: r.to, snapshot: stored } }, Ready(r.view))
-			Lost(r) => ({ world, build, seen: { late: late2, ring, asked, view: r.view, from: r.from, done: r.to, snapshot: stored } }, Lost({ step: r.step, view: r.view }))
-			Hold => ({ world, build, seen: { late: late2, ring, asked, view, from, done, snapshot: stored } }, Hold)
+			Ready(r) => {
+				build2 = Sim.without_broken(build, ring, broke_from, r.to)
+				({ world, build: build2, seen: { late: late2, ring, asked, view: r.view, from: r.from, done: r.to, broke_from: broke_from.max(r.to + 1), snapshot: stored } }, Ready(r.view))
+			}
+			Lost(r) => {
+				build2 = Sim.without_broken(build, ring, broke_from, r.to)
+				({ world, build: build2, seen: { late: late2, ring, asked, view: r.view, from: r.from, done: r.to, broke_from: broke_from.max(r.to + 1), snapshot: stored } }, Lost({ step: r.step, view: r.view }))
+			}
+			Hold => ({ world, build, seen: { late: late2, ring, asked, view, from, done, broke_from, snapshot: stored } }, Hold)
 		}
+	}
+
+	# The slots of the joints that broke in the results of these steps are free again. The batch
+	# removes them too: after a correction the joint may not have broken in the backend.
+	without_broken : Sim.Build, Ring, U64, U64 -> Sim.Build
+	without_broken = |build, ring, first, last| {
+		var $build = build
+		var $n = if ($build.joints.is_empty()) last + 1 else first
+		while $n <= last {
+			$build = ring.fold_broken($n, $build, Sim.without_joint)
+			$n = $n + 1
+		}
+		$build
 	}
 
 	## True when `gate_view(v)` does not hold.
@@ -323,19 +455,19 @@ Sim(b) :: {
 	gate_view : Sim(b), U64 -> (Sim(b), Sim.Gate)
 	gate_view = |s, v| {
 		{ world, build, seen } = s
-		{ late, ring, asked, view, from, done, snapshot: stored } = seen
+		{ late, ring, asked, view, from, done, broke_from, snapshot: stored } = seen
 		(late2, got) = late.gate_view(v)
-		Sim.gated(world, build, { late: late2, ring, asked, view, from, done, snapshot: stored }, got)
+		Sim.gated(world, build, { late: late2, ring, asked, view, from, done, broke_from, snapshot: stored }, got)
 	}
 
 	## The shape of a body, as `add` got it.
 	shape : Sim(b), Phys.Body -> Try(Phys.Shape, [Gone])
 	shape = |s, body| {
-		if !s.build.bodies.live(body) {
+		if !s.build.bodies.live(key_of(body)) {
 			return Err(Gone)
 		}
 		entry = s.build.bodies.entry(body.slot()).map_err(|_| Gone)?
-		Ok(entry.shape)
+		Ok(entry.item.shape)
 	}
 
 	## A step held in this turn: the frame asks for an arrival turn (`on_arrival`).
@@ -358,13 +490,13 @@ Sim(b) :: {
 	## pose of its spec. `NotInView`: added after the view, or not in the pose set.
 	pose : Sim(b), Phys.Body -> Try(Phys.Pose, [Gone, NotInView])
 	pose = |s, body| {
-		if !s.build.bodies.live(body) {
+		if !s.build.bodies.live(key_of(body)) {
 			return Err(Gone)
 		}
 		entry = s.build.bodies.entry(body.slot()).map_err(|_| Gone)?
 		view = s.seen.view
 		if view == 0 and entry.born == 1 {
-			Ok(entry.at)
+			Ok(entry.item.at)
 		} else if view < entry.born {
 			Err(NotInView)
 		} else {
@@ -375,7 +507,7 @@ Sim(b) :: {
 	## The velocity of a body in the view, for a world with `out.velocities`.
 	velocity : Sim(b), Phys.Body -> Try(Phys.Velocity, [Gone, NotInView])
 	velocity = |s, body| {
-		if !s.build.bodies.live(body) {
+		if !s.build.bodies.live(key_of(body)) {
 			return Err(Gone)
 		}
 		entry = s.build.bodies.entry(body.slot()).map_err(|_| Gone)?
@@ -384,6 +516,21 @@ Sim(b) :: {
 			Err(NotInView)
 		} else {
 			s.seen.ring.velocity(view, body.slot()).map_err(|_| NotInView)
+		}
+	}
+
+	## True for a character that stands on the ground in the view. False for other bodies.
+	grounded : Sim(b), Phys.Body -> Try(Bool, [Gone, NotInView])
+	grounded = |s, body| {
+		if !s.build.bodies.live(key_of(body)) {
+			return Err(Gone)
+		}
+		entry = s.build.bodies.entry(body.slot()).map_err(|_| Gone)?
+		view = s.seen.view
+		if view < entry.born {
+			Err(NotInView)
+		} else {
+			s.seen.ring.grounded(view, body.slot()).map_err(|_| NotInView)
 		}
 	}
 
@@ -444,8 +591,8 @@ Sim(b) :: {
 	}
 
 	## A query on the main thread against view n, one of the last `keep` before the current
-	## one or the current one. It sees the bodies in the poses of that view (not `Hull` or
-	## `Mesh`), and ignores `at` of the ask.
+	## one or the current one. It sees the bodies in the poses of that view (not `Hull`,
+	## `Mesh` or `Loaded`), and ignores `at` of the ask.
 	ray_at : Sim(b), U64, Phys.Ask -> Try(Phys.Answer, [Gone])
 	ray_at = |s, n, query| {
 		view = s.seen.view
@@ -460,7 +607,7 @@ Sim(b) :: {
 				|acc, slot, p|
 					match s.build.bodies.entry(slot) {
 						Ok(e) => {
-							there = e.born <= n and (e.died == 0 or n < e.died) and query.mask.bitwise_and(e.layer) != 0
+							there = e.born <= n and (e.died == 0 or n < e.died) and query.mask.bitwise_and(e.item.layer) != 0
 							if !there {
 								acc
 							} else {
@@ -468,9 +615,9 @@ Sim(b) :: {
 									match query.what {
 										Ray(r) => {
 											dir = Vec3.normalize({ x: r.dx, y: r.dy, z: r.dz })
-											if (dir == Vec3.zero) Miss else Cast.ray(e.shape, p, origin, dir, r.len)
+											if (dir == Vec3.zero) Miss else Cast.ray(e.item.shape, p, origin, dir, r.len)
 										}
-										Overlap(o) => Cast.overlap(e.shape, p, origin, o.r)
+										Overlap(o) => Cast.overlap(e.item.shape, p, origin, o.r)
 									}
 								nearer =
 									match (got, acc) {
@@ -503,6 +650,42 @@ Sim(b) :: {
 			}
 			Err(_) => Err(Gone)
 		}
+}
+
+key_of : Phys.Body -> Slots.Key
+key_of = |body| { slot: body.slot(), gen: body.gen() }
+
+admitted : Sim(b), Phys.Spec -> Try({}, [Unsupported(Str)])
+admitted = |s, spec| {
+	loaded =
+		match spec.shape {
+			Loaded(g) => s.build.geometry.live({ slot: g.slot(), gen: g.gen() })
+			_ => True
+		}
+	if (loaded) Phys.admit_body(spec, s.world.able) else Err(Unsupported("shape: the geometry is not loaded"))
+}
+
+# The joints of a removed body are gone with it, in slot order.
+drop_joints : Slots(Sim.Joined), Phys.Body, U64 -> Slots(Sim.Joined)
+drop_joints = |joints, body, step| {
+	var $joints = joints
+	var $slot = 0.U32
+	end = if ($joints.is_empty()) 0 else $joints.touched().to_u32_wrap()
+	while $slot < end {
+		key =
+			match $joints.entry($slot) {
+				Ok(e) => if (e.died == 0 and (e.item.a == body or e.item.b == To(body))) Found(e.gen) else Other
+				Err(_) => Other
+			}
+		match key {
+			Found(gen) => {
+				($joints, _) = $joints.remove({ slot: $slot, gen }, step)
+			}
+			Other => {}
+		}
+		$slot = $slot + 1
+	}
+	$joints
 }
 
 # Tests.
@@ -911,4 +1094,171 @@ expect {
 	answered = s3.turn(Vsync).take(All)
 	held.1 == Hold and !s3.can_run_view(2) and answered.can_run_view(2) and !answered.can_run_view(3) and answered.can_run() and got == Ready(1) and s4.view_step() == 1
 		and s4.shape(a) == Ok(Sphere({ r: 1.0 })) and s4.remove(a).shape(a) == Err(Gone) and pen.len() == 1
+}
+
+# The spec of `add` reaches the backend whole, and `velocity` reads what comes back.
+expect {
+	c = { ..cfg, out: { poses: All, velocities: True } }
+	(s1, a) = spawn(new_sim(c), { ..ball, velocity: { ..Phys.still, vy: 3.0 } })
+	(s2, _) = run(s1, all(2))
+	s2.velocity(a) == Ok({ ..Phys.still, vy: 3.0 })
+}
+
+# grounded: of characters, from the view.
+expect {
+	capsule = { ..ball, kind: Character, shape: Capsule({ r: 0.5, half: 0.5 }) }
+	(s1, low) = spawn(new_sim(cfg), capsule)
+	(s2, high) = spawn(s1, { ..capsule, at: { ..Phys.identity, y: 2.0 } })
+	(s3, other) = spawn(s2, ball)
+	(s4, _) = run(s3, all(2))
+	s3.grounded(low) == Err(NotInView) and s4.grounded(low) == Ok(True) and s4.grounded(high) == Ok(False) and s4.grounded(other) == Ok(False)
+		and s4.remove(low).grounded(low) == Err(Gone) and s4.pose(low) == Ok(Phys.identity)
+}
+
+# A hit has its point and its normal.
+expect {
+	(s1, _) = spawn(spawn(new_sim(cfg), ball_at(4.0)).0, ball)
+	(s2, _) = run(s1, all(2))
+	s2.fold_events([], |acc, e| acc.append(e)) == [Hit({ a: Phys.Body.make(0, 0), b: Phys.Body.make(1, 0), impulse: 1.0, at: { x: 0.0, y: 0.0, z: 4.0 }, normal: { x: 0.0, y: 1.0, z: 0.0 } })]
+}
+
+grid : Phys.Collider
+grid = Heights({ side: 2, step: 1.0, data: List.repeat(0, 16) })
+
+on : Phys.Geometry -> Phys.Spec
+on = |g| { ..Phys.solid(Loaded(g), Phys.identity), kind: Static }
+
+no_geometry : Phys.Geometry
+no_geometry = Phys.Geometry.make(99, 0)
+
+# load gives the handle at once, a body can use it in the same step, and unload takes it away.
+expect {
+	(s1, got) = new_sim({ ..cfg, geometry_cap: 1 }).load(grid)
+	g = got ?? no_geometry
+	(s2, body) = s1.add(on(g))
+	(s3, full) = s2.load(grid)
+	(s4, pen) = s3.seal([])
+	s5 = s4.unload(g).unload(g)
+	(s6, late) = s5.add(on(g))
+	(s7, pen2) = s6.seal(pen)
+	got == Ok(Phys.Geometry.make(0, 0)) and body.is_ok() and full == Err(Full) and late.is_err()
+		and pen2.map(|(_, b)| ops(b)) == [[8, 9, 1], [10]]
+		and s4.backend_of().geometry() == [{ geometry: g, bytes: List.repeat(0, 16) }] and s7.backend_of().geometry() == []
+}
+
+# A slot of geometry is free again `history` steps after its unload, with a new generation.
+expect {
+	(s1, got) = new_sim({ ..cfg, geometry_cap: 1, history: 3 }).load(grid)
+	s2 = s1.unload(got ?? no_geometry)
+	(s3, _) = run(s2, all(2))
+	(s4, _) = run(s3, all(1))
+	s3.now() == 3 and s3.load(grid).1 == Err(Full) and s4.load(grid).1 == Ok(Phys.Geometry.make(0, 1))
+}
+
+# load refuses bytes of another size, and a kind that the backend has not.
+expect {
+	c = { ..cfg, geometry_cap: 1 }
+	s = Sim.start(c, Fake.new({ ..Fake.cpu, geometry: [Triangles] })) ?? crash "refused"
+	new_sim(c).load(Heights({ side: 3, step: 1.0, data: List.repeat(0, 16) })).1.is_err() and new_sim(c).load(Triangles([])).1.is_err()
+		and s.load(grid).1 == Err(Unsupported("geometry")) and s.load(Triangles(Wire.put_triangles([], [], []))).1.is_ok()
+}
+
+link : Phys.Body, Phys.Body -> Phys.JointSpec
+link = |a, b| { a, b: To(b), on_a: Phys.identity, on_b: Phys.identity, kind: Hinge({ lo: 0.0, hi: 1.0, motor: Off }), collide: False, break_at: Impulse(5.0) }
+
+jointed : Phys.Config
+jointed = { ..cfg, joints_cap: 2 }
+
+joined : Sim(Fake), Phys.JointSpec -> (Sim(Fake), Phys.Joint)
+joined = |s, spec| {
+	(s2, got) = s.join(spec)
+	(s2, got ?? Phys.Joint.make(99, 99))
+}
+
+pair : Phys.Config -> { s : Sim(Fake), a : Phys.Body, b : Phys.Body, joint : Phys.Joint }
+pair = |c| {
+	(s1, a) = spawn(new_sim(c), ball)
+	(s2, b) = spawn(s1, ball)
+	(s3, joint) = joined(s2, link(a, b))
+	{ s: s3, a, b, joint }
+}
+
+# join, steer and unjoin reach the backend. A stale handle writes nothing.
+expect {
+	{ s, joint, .. } = pair(jointed)
+	motor = Speed({ target: 1.0, max: 2.0 })
+	(s1, pen) = s.steer(joint, motor).seal([])
+	(s2, pen2) = s1.unjoin(joint).unjoin(joint).steer(joint, Off).seal(pen)
+	joint == Phys.Joint.make(0, 0) and pen2.map(|(_, b)| ops(b)) == [[8, 1, 1, 7, 7], [7]]
+		and s1.backend_of().joints().map(|j| (j.joint, j.motor)) == [(joint, motor)] and s2.backend_of().joints() == []
+}
+
+# steer needs a joint with a motor and a backend that has motors.
+expect {
+	{ s, a, b, joint } = pair(jointed)
+	(s1, rope) = joined(s, { ..link(a, b), kind: Rope({ min: 0.0, max: 1.0, spring: Hard }) })
+	(_, pen) = s1.steer(rope, Speed({ target: 1.0, max: 1.0 })).seal([])
+	plain = Sim.start(jointed, Fake.new({ ..Fake.cpu, joints: [Hinge] })) ?? crash "refused"
+	(p1, x) = spawn(plain, ball)
+	(p2, j) = joined(p1, { ..link(x, x), b: World })
+	(_, pen2) = p2.steer(j, Speed({ target: 1.0, max: 1.0 })).seal([])
+	joint != rope and pen.map(|(_, batch)| ops(batch)) == [[8, 1, 1, 7, 7]] and pen2.map(|(_, batch)| ops(batch)) == [[8, 1, 7]]
+}
+
+# join refuses a removed body, a kind that the backend has not, and one joint too many.
+expect {
+	{ s, a, b, .. } = pair(jointed)
+	(s1, _) = joined(s, link(a, b))
+	full = s1.join(link(a, b)).1
+	(s2, c) = spawn(s, ball)
+	s3 = s2.remove(c)
+	full == Err(Full) and s3.join(link(a, c)).1 == Err(Gone) and s3.join(link(c, a)).1 == Err(Gone) and s3.join({ ..link(a, b), kind: Fixed }).1 == Err(Unsupported("joint"))
+		and new_sim(cfg).join(link(a, b)).1 == Err(Gone)
+}
+
+# The joints of a removed body go with it, with no record, and their slots are free at once.
+expect {
+	{ s, a, b, joint } = pair(jointed)
+	(s1, pinned) = joined(s, { ..link(b, a), b: World })
+	s2 = s1.remove(a).unjoin(joint)
+	(s3, again) = joined(s2, { ..link(b, a), b: World })
+	(s4, pen) = s3.unjoin(pinned).seal([])
+	other_end = s.remove(b).unjoin(joint).seal([]).1
+	other_end.map(|(_, batch)| ops(batch)) == [[8, 1, 1, 7, 2]] and again == Phys.Joint.make(0, 1) and pen.map(|(_, batch)| ops(batch)) == [[8, 1, 1, 7, 7, 2, 7, 7]] and s4.backend_of().joints().map(|j| j.joint) == [again]
+}
+
+broke : Sim(Fake) -> List(Phys.Joint)
+broke = |s|
+	s.fold_events(
+		[],
+		|acc, e|
+			match e {
+				Broke(j) => acc.append(j)
+				_ => acc
+			},
+	)
+
+kick : Phys.Drive
+kick = Kick({ ix: 9.0, iy: 0.0, iz: 0.0 })
+
+# Broke comes once. Its handle is stale from that gate on, and the slot is free.
+expect {
+	{ s, a, b, joint } = pair({ ..jointed, joints_cap: 1 })
+	(s1, _) = s.drive(a, kick).seal([])
+	before = s1.join(link(a, b)).1
+	(s2, _) = s1.turn(Vsync).take(All).gate()
+	(s3, again) = joined(s2, link(a, b))
+	(s4, _) = run(s3, all(1))
+	(s5, _) = s4.turn(Vsync).take(All).gate()
+	before == Err(Full) and broke(s2) == [joint] and again == Phys.Joint.make(0, 1) and broke(s5) == [] and s5.unjoin(joint).join(link(a, b)).1 == Err(Full)
+}
+
+# A joint that breaks only in the steps that a correction runs again is free at the next gate.
+expect {
+	{ s, a, b, .. } = pair({ ..jointed, joints_cap: 1 })
+	(s1, _) = run(s, all(4))
+	(s2, _) = s1.take(All).correct(2, [9]).drive(a, kick).seal([])
+	taken = s2.join(link(a, b)).1
+	(s3, _) = s2.turn(Vsync).take(All).gate()
+	taken == Err(Full) and s3.join(link(a, b)).1 == Ok(Phys.Joint.make(0, 1))
 }

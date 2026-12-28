@@ -41,6 +41,7 @@ expect same_in_worker(Walker)
 expect same_in_worker(Bullet)
 expect same_in_worker(Ground)
 expect same_in_worker(Rewind)
+expect Scenes.walks.all(|s| same_in_worker(s))
 expect Scenes.gaps.all(|s| same_in_worker(s))
 
 # The Worker with each step in parts (the fork path of a host with a pool,
@@ -53,6 +54,7 @@ same_in_parts = |scene| {
 }
 
 expect [Fall, Drives, Rest, Shove, Touch, Asks, Slots, Pile, Coast, Steer, Weight, Teleport, Solid, Walker, Bullet, Ground, Rewind].all(|s| same_in_parts(s))
+expect Scenes.walks.all(|s| same_in_parts(s))
 expect Scenes.gaps.all(|s| same_in_parts(s))
 
 # The GPU world on the same scenes, with no hold, no fault and no lost step.
@@ -291,6 +293,44 @@ expect {
 	heights = r.log.map_with_index(|_, i| Compare.pose(r.log, i, 2).map_ok(|p| p.y) ?? 0.0)
 	high = heights.drop_first(40).fold(0.0.F32, |m, y| m.max(y))
 	last(r, 2).x > 1.4 and high > (heights.get(39) ?? 99.0) + 0.3
+}
+
+# The walking rules. Each scene has the character in slot 1.
+stood : Rig.Run, U64 -> U64
+stood = |r, from| r.log.drop_first(from).count_if(|s| s.bodies.any(|b| b.id.shr_zf_wrap(32) == 1 and b.grounded))
+
+# 63 steps of 5 m/s down 30 degrees: 5.25 m, and on the ground from the first step to the last.
+expect {
+	r = inline(Descent)
+	stood(r, 2) == Scenes.steps(Descent) - 2 and near(last(r, 1).x, 64.0 * 5.0 / 60.0, 0.1) and near(last(r, 1).y, 0.8464 - 0.57735 * last(r, 1).x, 0.01)
+}
+
+expect {
+	r = inline(TooSteep)
+	stood(r, 0) == 0 and last(r, 1).y < 0.0
+}
+
+expect {
+	r = inline(Stairs)
+	near(last(r, 1).y, 1.1, 0.01) and last(r, 1).x > 2.5 and near(last(r, 2).y, 0.8, 0.01) and last(r, 2).x < 1.0
+}
+
+expect {
+	r = inline(ThinFloor)
+	near(last(r, 1).y, 0.81, 0.01) and stood(r, 0) > 5
+}
+
+# The head (0.8 m above the centre) stays under the roof at 2.3 m.
+expect {
+	r = inline(Roof)
+	high = r.log.map_with_index(|_, i| Compare.pose(r.log, i, 1).map_ok(|p| p.y) ?? 0.0).fold(0.0.F32, |m, y| m.max(y))
+	near(high, 1.5, 0.01) and near(last(r, 1).y, 0.8, 0.01)
+}
+
+expect {
+	r = inline(Notch)
+	before = Compare.pose(r.log, 115, 1).map_ok(|p| p.y) ?? 99.0
+	stood(r, 60) >= 60 and last(r, 1).y > before + 0.5
 }
 
 expect {

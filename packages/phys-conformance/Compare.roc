@@ -5,7 +5,7 @@ import phys.Sim
 ## What gameplay reads after a gate, and when two runs agree.
 Compare :: [].{
 
-	Body : { id : U64, pose : Phys.Pose, vel : Phys.Velocity }
+	Body : { id : U64, pose : Phys.Pose, vel : Phys.Velocity, grounded : Bool }
 
 	## `view`: the step of the result that is read. `hash`: 0 where the world gives none.
 	Seen : {
@@ -25,7 +25,7 @@ Compare :: [].{
 			[],
 			|list, handle, at| {
 				vel = s.velocity(handle) ?? still
-				list.append({ id: handle_word(handle), pose: at, vel })
+				list.append({ id: handle_word(handle), pose: at, vel, grounded: s.grounded(handle) ?? Bool.False })
 			},
 		),
 		events: s.fold_events([], |list, e| list.append(e)),
@@ -39,7 +39,7 @@ Compare :: [].{
 		for b in step.bodies {
 			p = b.pose
 			v = b.vel
-			$w = floats($w.append(b.id), [p.x, p.y, p.z, p.qx, p.qy, p.qz, p.qw, v.vx, v.vy, v.vz, v.wx, v.wy, v.wz])
+			$w = floats($w.append(b.id).append(if (b.grounded) 1 else 0), [p.x, p.y, p.z, p.qx, p.qy, p.qz, p.qw, v.vx, v.vy, v.vz, v.wx, v.wy, v.wz])
 		}
 		for e in step.events {
 			$w = event_words($w, e)
@@ -294,7 +294,7 @@ one : Compare.Seen
 one = {
 	view: 1,
 	hash: 5,
-	bodies: [{ id: 0x1_0000_0000, pose: Phys.identity, vel: still }],
+	bodies: [{ id: 0x1_0000_0000, pose: Phys.identity, vel: still, grounded: Bool.False }],
 	events: [Begin({ a: Phys.Body.make(0, 0), b: Phys.Body.make(1, 0) })],
 	answers: [Ready(Hit({ body: Phys.Body.make(0, 0), x: 1.0, y: 2.0, z: 3.0, nx: 0.0, ny: 1.0, nz: 0.0 })), Ready(Miss), Pending, Gone],
 }

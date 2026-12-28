@@ -21,6 +21,42 @@ Broad :: [].{
 	## The root is the last node.
 	Tree : { nodes : List(Broad.Node), leaves : List(U32), keys : List(U64), radix : List(U64), counts : List(U64) }
 
+	## The slots that a query found (sorted, with repeats) and the work lists of the query.
+	Near : { found : List(U64), radix : List(U64), counts : List(U64), stack : List(U32) }
+
+	none_found : U64
+	none_found = 0xFFFFFFFFFFFFFFFF
+
+	## The slots that may touch lo..hi, sorted with repeats: from `grid`, from `tree` when
+	## `statics`, and `extra`. `False`: the grid does not hold the box (or is not of now), so the
+	## caller scans the live slots.
+	gather : Broad.Near, Broad.Grid, Broad.Tree, Bool, List(U32), Vec3.Vec3, Vec3.Vec3 -> (Broad.Near, Bool)
+	gather = |near, grid, tree, statics, extra, lo, hi| {
+		{ found, radix, counts, stack } = near
+		if !grid.ok {
+			return ({ found, radix, counts, stack }, False)
+		}
+		(f1, ok) = Broad.query(grid, lo, hi, found.clear())
+		if !ok {
+			return ({ found: f1, radix, counts, stack }, False)
+		}
+		(stack2, f2) =
+			if statics {
+				Broad.query_tree(tree, stack, lo, hi, f1)
+			} else {
+				(stack, f1)
+			}
+		var $f = f2
+		for s in extra {
+			$f = $f.append(s.to_u64())
+		}
+		(sorted_found, radix2, counts2) = Keys.sort($f, radix, counts)
+		({ found: sorted_found, radix: radix2, counts: counts2, stack: stack2 }, True)
+	}
+
+	touch : Vec3.Vec3, Vec3.Vec3, Vec3.Vec3, Vec3.Vec3 -> Bool
+	touch = |lo_a, hi_a, lo_b, hi_b| touches(lo_a, hi_a, lo_b, hi_b)
+
 	## The room of the cell list and of query results, a slot of the world.
 	cells_room : U64
 	cells_room = 8

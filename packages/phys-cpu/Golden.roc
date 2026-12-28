@@ -218,7 +218,7 @@ expect {
 # islands, sleep by island, `passes` 6.
 expect {
 	got = Golden.hashes(Golden.small, 0)
-	[got.get(29), got.get(59), got.get(89)] == [Ok(0xE9C6A1B50B190455), Ok(0x3561E5D420DB6685), Ok(0x19F2C27B88F069A8)]
+	[got.get(29), got.get(59), got.get(89)] == [Ok(0x2DE0994133FA94FB), Ok(0x60CB7531FED958E1), Ok(0x7B8221C8D1882547)]
 }
 
 # The scene in parts (small parts, parts in a shuffled order) gives the hashes of the scene in

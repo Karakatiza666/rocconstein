@@ -11,7 +11,7 @@ Scenes :: [].{
 	## The 2D scenes of `flat` run on every backend; those of `solid` only on the CPU world
 	## (`Inline`, `Port`). `deep` are the 3D scenes with contacts that the GPU world runs too.
 	## `gaps` shows where the GPU world differs from the CPU world today.
-	Scene : [Fall, Drives, Rest, Shove, Touch, Asks, Slots, Pile, Coast, Steer, Solid, Walker, Bullet, Ground, Rewind, Weight, Teleport, Crowd, Heap3, Stack3, Slope3, Move3, Crate3, Queries3, Carry3]
+	Scene : [Fall, Drives, Rest, Shove, Touch, Asks, Slots, Pile, Coast, Steer, Solid, Walker, Bullet, Ground, Rewind, Weight, Teleport, Crowd, Heap3, Stack3, Slope3, Move3, Crate3, Queries3, Carry3, Descent, TooSteep, Stairs, ThinFloor, Roof, Notch]
 
 	## The 2D scenes of circles and boxes.
 	flat : List(Scenes.Scene)
@@ -19,7 +19,11 @@ Scenes :: [].{
 
 	## The scenes that need the CPU world: 3D, characters, bullets, meshes, snapshots.
 	solid : List(Scenes.Scene)
-	solid = [Solid, Walker, Bullet, Ground, Rewind]
+	solid = [Solid, Walker, Bullet, Ground, Rewind].concat(Scenes.walks)
+
+	## The walking rules of a character (`Phys.Walk`).
+	walks : List(Scenes.Scene)
+	walks = [Descent, TooSteep, Stairs, ThinFloor, Roof, Notch]
 
 	## The 3D scenes of spheres and boxes with contacts: every backend with `D3` runs them.
 	deep : List(Scenes.Scene)
@@ -57,6 +61,12 @@ Scenes :: [].{
 			Crate3 => "crate3"
 			Queries3 => "queries3"
 			Carry3 => "carry3"
+			Descent => "descent"
+			TooSteep => "too-steep"
+			Stairs => "stairs"
+			ThinFloor => "thin-floor"
+			Roof => "roof"
+			Notch => "notch"
 		}
 
 	## What the scene checks.
@@ -88,6 +98,12 @@ Scenes :: [].{
 			Crate3 => "a kinematic box pushes a sphere and a box along the floor"
 			Queries3 => "rays, overlaps and Begin and End events at resting bodies in 3D"
 			Carry3 => "a kinematic slab carries the cube that stands on it"
+			Descent => "a character walks down 30 degrees at its level speed and stays on the ground"
+			TooSteep => "a character cannot walk up a slope above its limit"
+			Stairs => "a character climbs a step of 0.3 m and stops at one of 0.35 m"
+			ThinFloor => "a character that falls at 200 m/s lands on a thin floor"
+			Roof => "a roof ends a jump"
+			Notch => "a character in a notch between two steep slopes stands and can jump out"
 		}
 
 	steps : Scenes.Scene -> U64
@@ -113,6 +129,10 @@ Scenes :: [].{
 			Slope3 => 90
 			Crate3 => 60
 			Queries3 | Carry3 => 90
+			Descent | Stairs => 65
+			TooSteep | Roof => 40
+			ThinFloor => 20
+			Notch => 130
 		}
 
 	## The config of the scene at `Fixed(1)`.
@@ -124,7 +144,7 @@ Scenes :: [].{
 			Fall | Rest | Pile | Slots => level
 			Drives | Shove | Touch | Asks | Weight | Coast | Steer | Teleport | Crowd => { ..level, gravity: { x: 0.0, y: 0.0, z: 0.0 } }
 			Solid => { ..base, hash_every: 1, history: 16, keep: 4 }
-			Walker | Bullet | Ground => base
+			Walker | Bullet | Ground | Descent | TooSteep | Stairs | ThinFloor | Roof | Notch => base
 			Heap3 | Stack3 | Slope3 | Move3 | Crate3 | Queries3 | Carry3 => { ..base, gravity: { x: 0.0, y: -10.0, z: 0.0 } }
 			Rewind => { ..base, hash_every: 1, history: 16, keep: 4 }
 		}
@@ -172,6 +192,12 @@ Scenes :: [].{
 			Crate3 => crate3(s)
 			Queries3 => queries3(s)
 			Carry3 => carry3(s)
+			Descent => walks_on(s, [ramp(30.0), hiker(0.0, 0.8465)], { dx: 5.0, dy: 0.0, jump_at: 0 })
+			TooSteep => walks_on(s, [ramp(60.0), hiker(0.0, 1.11)], { dx: -3.0, dy: 0.0, jump_at: 0 })
+			Stairs => stairs(s)
+			ThinFloor => walks_on(s, [solid_box(3.0, 0.01, 3.0, at(0.0, 0.0, 0.0)), { ..hiker(0.0, 30.0), velocity: { ..still, vy: -200.0 } }], { dx: 0.0, dy: 0.0, jump_at: 0 })
+			Roof => walks_on(s, [solid_box(9.0, 1.0, 9.0, at(0.0, -1.0, 0.0)), hiker(0.0, 0.81), solid_box(9.0, 0.1, 9.0, at(0.0, 2.4, 0.0))], { dx: 0.0, dy: 8.0, jump_at: 5 })
+			Notch => walks_on(s, [ramp(60.0), hiker(-0.4, 3.0), ramp(-60.0)], { dx: 0.0, dy: 5.0, jump_at: 120 })
 		}
 }
 
@@ -386,6 +412,53 @@ walker = |s| {
 		s.drive(nth(2), Move({ dx: 2.5, dy: if (jump) 5.0 else 0.0, dz: 0.5, jump }))
 	}
 }
+
+still : Phys.Velocity
+still = { vx: 0.0, vy: 0.0, vz: 0.0, wx: 0.0, wy: 0.0, wz: 0.0 }
+
+solid_box : F32, F32, F32, Phys.Pose -> Phys.Spec
+solid_box = |hx, hy, hz, pose| { ..body(Static, Box({ hx, hy, hz }), 0.0, 0.0, Bool.False), at: pose }
+
+hiker : F32, F32 -> Phys.Spec
+hiker = |x, y| body(Character, Capsule({ r: 0.3, half: 0.5 }), x, y, Bool.False)
+
+## A slab whose top goes through the origin and falls toward +x by `degrees`.
+ramp : F32 -> Phys.Spec
+ramp = |degrees| {
+	q = Quat.from_axis_angle({ x: 0.0, y: 0.0, z: -1.0 }, degrees * 0.017453293)
+	p = Quat.rotate({ x: 0.0, y: -1.0, z: 0.0 }, q)
+	solid_box(20.0, 1.0, 5.0, { x: p.x, y: p.y, z: p.z, qx: q.x, qy: q.y, qz: q.z, qw: q.w })
+}
+
+## The bodies at step 1. Then the character in slot 1 walks, and jumps at one step.
+walks_on : Sim(b), List(Phys.Spec), { dx : F32, dy : F32, jump_at : U64 } -> Sim(b)
+walks_on = |s, specs, walk| {
+	step = s.now()
+	if step == 1 {
+		spawn(s, specs)
+	} else {
+		s.drive(nth(1), Move({ dx: walk.dx, dy: walk.dy, dz: 0.0, jump: step == walk.jump_at }))
+	}
+}
+
+# Slot 1 climbs the step in its way, slot 2 does not.
+stairs : Sim(b) -> Sim(b)
+stairs = |s|
+	if s.now() == 1 {
+		spawn(
+			s,
+			[
+				solid_box(9.0, 1.0, 9.0, at(0.0, -1.0, 0.0)),
+				{ ..hiker(0.0, 0.81), at: at(0.0, 0.81, -2.0) },
+				{ ..hiker(0.0, 0.81), at: at(0.0, 0.81, 2.0) },
+				solid_box(3.0, 0.15, 1.0, at(4.0, 0.15, -2.0)),
+				solid_box(3.0, 0.175, 1.0, at(4.0, 0.175, 2.0)),
+			],
+		)
+	} else {
+		walk = Move({ dx: 3.0, dy: 0.0, dz: 0.0, jump: Bool.False })
+		s.drive(nth(1), walk).drive(nth(2), walk)
+	}
 
 bullet : Sim(b) -> Sim(b)
 bullet = |s| {

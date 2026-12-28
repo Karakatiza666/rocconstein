@@ -24,7 +24,7 @@ Bodies :: [].{
 		mask : List(U32),
 	}
 
-	## `kind`: 0 static, 1 kinematic, 2 dynamic, 3 character (as on the wire). `ground`,
+	## `kind`: 0 static, 1 kinematic, 2 dynamic, 3 character (as on the wire). `air`,
 	## `fall` and `walk`: the state and the rules of a character.
 	Cold : {
 		gen : List(U32),
@@ -34,7 +34,7 @@ Bodies :: [].{
 		inv_m : List(F32),
 		inv_i : List(Vec3.Vec3),
 		still : List(U32),
-		ground : List(Bool),
+		air : List(U32),
 		fall : List(F32),
 		walk : List(Phys.Walk),
 	}
@@ -65,6 +65,11 @@ Bodies :: [].{
 	set_bit : U8, U8, Bool -> U8
 	set_bit = |flags, bit, on| if (on) flags.bitwise_or(bit) else flags.bitwise_and(bit.bitwise_not())
 
+	## `air` of a character that has not stood since its spawn or its last jump. Else `air` is the
+	## number of steps since it last stood on the ground.
+	no_ground : U32
+	no_ground = 0xFFFFFFFF
+
 	kind_static : U32
 	kind_static = 0
 
@@ -84,7 +89,7 @@ Bodies :: [].{
 	empty_hot = { p: [], q: [], v: [], w: [], lo: [], hi: [], flags: [], layer: [], mask: [] }
 
 	empty_cold : Bodies.Cold
-	empty_cold = { gen: [], kind: [], shape: [], material: [], inv_m: [], inv_i: [], still: [], ground: [], fall: [], walk: [] }
+	empty_cold = { gen: [], kind: [], shape: [], material: [], inv_m: [], inv_i: [], still: [], air: [], fall: [], walk: [] }
 
 	## Tables of `cap` vacant slots.
 	sized_hot : U64 -> Bodies.Hot
@@ -109,7 +114,7 @@ Bodies :: [].{
 		inv_m: List.repeat(0.0, cap),
 		inv_i: List.repeat(Vec3.zero, cap),
 		still: List.repeat(0, cap),
-		ground: List.repeat(False, cap),
+		air: List.repeat(Bodies.no_ground, cap),
 		fall: List.repeat(0.0, cap),
 		walk: List.repeat(Phys.walk, cap),
 	}
@@ -118,7 +123,7 @@ Bodies :: [].{
 	spawn : Bodies.Hot, Bodies.Cold, Mesh.Table, U64, Phys.Spec, U32, Bool -> (Bodies.Hot, Bodies.Cold)
 	spawn = |hot, cold, meshes, i, spec, gen0, flat| {
 		{ p, q, v, w, lo, hi, flags, layer, mask } = hot
-		{ gen, kind, shape, material, inv_m, inv_i, still, ground, fall, walk } = cold
+		{ gen, kind, shape, material, inv_m, inv_i, still, air, fall, walk } = cold
 		kind0 = match spec.kind {
 			Static => Bodies.kind_static
 			Kinematic => Bodies.kind_kinematic
@@ -160,7 +165,7 @@ Bodies :: [].{
 				inv_m: inv_m.set(i, im) ?? [],
 				inv_i: inv_i.set(i, ii) ?? [],
 				still: still.set(i, 0) ?? [],
-				ground: ground.set(i, False) ?? [],
+				air: air.set(i, Bodies.no_ground) ?? [],
 				fall: fall.set(i, if (k == Bodies.kind_character) speed.vy else 0.0) ?? [],
 				walk: walk.set(i, Phys.walk_of(spec)) ?? [],
 			},

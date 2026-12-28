@@ -1,5 +1,5 @@
 ## The CPU world of phys: a 3D world of spheres, boxes, capsules and static meshes, with
-## characters (move and slide), continuous collision for `bullet` bodies, a history of
+## characters (`Walker`), continuous collision for `bullet` bodies, a history of
 ## batches and poses, snapshots and corrections. `run` is a pure function of the world and
 ## one batch, with a fixed order of operations, so it gives the same bits on every target.
 ##
@@ -11,7 +11,7 @@
 ## | solver | sequential impulses with a warm start (a contact cache by point id), 6 passes island by island, at most 4 points a pair, friction 0.5, no bounce |
 ## | sleep | an island whose bodies are all slow for 60 steps; a contact with a moving body wakes a body |
 ## | drives | `Push`, `Aim`, `Move` and the `Place` of a kinematic body are rows of one step, sorted by slot; `Kick` and other `Place` act when read |
-## | `Move` | (dx, dz): the speed of a character in m/s; dy: the speed of a jump from the ground |
+## | `Move` | (dx, dz): the speed of a character in m/s over level ground, dy: the speed of a jump (`Walker`) |
 ## | `Mesh` | static: a mesh body never moves, whatever its kind |
 ## | `correct` | restore step n, run the kept batches of n + 1 to now - 1, then the batch of now |
 ## | parts | `split_step` and `join_step`: the narrow phase (`Narrow`) and the solve (`Solve`) can run in parts of bytes, island by island; `once` runs them here, with the bits of the step in place |
@@ -33,6 +33,7 @@ import Mesh
 import Narrow
 import Query
 import Solve
+import Walker
 
 CpuWorld :: {
 	setup : Wire.Setup,
@@ -78,8 +79,7 @@ CpuWorld :: {
 	## Sorted by key, then in the order of `Collide`.
 	Cached : { key : U64, ga : U32, gb : U32, id : U32, jn : F32, jt : Vec3.Vec3 }
 
-	## The slots that a query found (sorted, with repeats) and the work lists of the query.
-	Near : { found : List(U64), radix : List(U64), counts : List(U64), stack : List(U32) }
+	Near : Broad.Near
 
 	## The drives of one step: `rows` in record order, `keys` (slot, row) sorted, the work
 	## lists of the sort, the cuts of bullets (slot order) and the kicks of the batch.
@@ -110,7 +110,7 @@ CpuWorld :: {
 
 	## Counts changes of results; part of a lockstep handshake and of the private block.
 	version : U32
-	version = 2
+	version = 3
 
 	caps : Phys.Caps
 	caps = {
@@ -449,7 +449,7 @@ CpuWorld :: {
 					asleep: Bodies.is_on(f, Bodies.asleep),
 					walk: cold.walk.get($i) ?? Phys.walk,
 				})
-				$private = Wire.put_f32(Wire.put(Wire.put(Wire.put($private, $i.to_u32_wrap()), cold.still.get($i) ?? 0), if (cold.ground.get($i) ?? False) 1 else 0), cold.fall.get($i) ?? 0.0)
+				$private = Wire.put_f32(Wire.put(Wire.put(Wire.put($private, $i.to_u32_wrap()), cold.still.get($i) ?? 0), cold.air.get($i) ?? Bodies.no_ground), cold.fall.get($i) ?? 0.0)
 				$count = $count + 1
 			}
 			$i = $i + 1
@@ -459,7 +459,7 @@ CpuWorld :: {
 		for t in w.touch {
 			$p = Wire.put(Wire.put(Wire.put(Wire.put($p, t.a), t.ga), t.b), t.gb)
 		}
-		# The contact cache: 36 bytes a point (version 2).
+		# The contact cache: 36 bytes a point.
 		cache = match w.space.first() {
 			Ok(sp) => sp.cache
 			Err(_) => []
@@ -495,7 +495,7 @@ CpuWorld :: {
 				spec = { kind: sb.kind, shape: sb.shape, material: sb.material, layer: sb.layer, mask: sb.mask, report: sb.report, bullet: sb.bullet, at: sb.pose, velocity: sb.velocity, walk: sb.walk }
 				(h0, c0) = Bodies.spawn($hot, $cold, meshes, i, spec, sb.gen, setup.dims == D2)
 				{ p, q, v, w: spin, lo, hi, flags, layer, mask } = h0
-				{ gen, kind: kinds, shape, material, inv_m, inv_i, still, ground, fall, walk } = c0
+				{ gen, kind: kinds, shape, material, inv_m, inv_i, still, air, fall, walk } = c0
 				vel = sb.velocity
 				f = flags.get(i) ?? 0
 				$hot = {
@@ -509,7 +509,7 @@ CpuWorld :: {
 					layer,
 					mask,
 				}
-				$cold = { gen, kind: kinds.set(i, kind) ?? [], shape, material, inv_m, inv_i, still, ground, fall, walk }
+				$cold = { gen, kind: kinds.set(i, kind) ?? [], shape, material, inv_m, inv_i, still, air, fall, walk }
 			}
 		}
 		var $touch = []
@@ -517,9 +517,9 @@ CpuWorld :: {
 		match Snapshot.private_for(s, CpuWorld.name, CpuWorld.version) {
 			Ok(p) => {
 				count = Wire.word_at(p, 0).to_u64()
-				{ gen, kind, shape, material, inv_m, inv_i, still: still0, ground: ground0, fall: fall0, walk } = $cold
+				{ gen, kind, shape, material, inv_m, inv_i, still: still0, air: air0, fall: fall0, walk } = $cold
 				var $still = still0
-				var $ground = ground0
+				var $air = air0
 				var $fall = fall0
 				var $i = 0.U64
 				while $i < count {
@@ -527,12 +527,12 @@ CpuWorld :: {
 					slot = Wire.word_at(p, at).to_u64()
 					if slot < $still.len() and Bodies.is_on($hot.flags.get(slot) ?? 0, Bodies.live) {
 						$still = $still.set(slot, Wire.word_at(p, at + 4)) ?? []
-						$ground = $ground.set(slot, Wire.word_at(p, at + 8) != 0) ?? []
+						$air = $air.set(slot, Wire.word_at(p, at + 8)) ?? []
 						$fall = $fall.set(slot, Wire.f32_at(p, at + 12)) ?? []
 					}
 					$i = $i + 1
 				}
-				$cold = { gen, kind, shape, material, inv_m, inv_i, still: $still, ground: $ground, fall: $fall, walk }
+				$cold = { gen, kind, shape, material, inv_m, inv_i, still: $still, air: $air, fall: $fall, walk }
 				t_at = 4 + count * 16
 				touch_count = Wire.word_at(p, t_at).to_u64()
 				$i = 0
@@ -736,13 +736,13 @@ narrow_of = |hot, cold, pairs, contacts, scratch, fresh, meshes, dt, answers| {
 		return Narrow.sweep(hot, cold, pairs, contacts, scratch, fresh, meshes, dt)
 	}
 	{ p, q, v, w, lo, hi, flags: flags0, layer, mask } = hot
-	{ gen, kind, shape, material, inv_m, inv_i, still: still0, ground, fall, walk } = cold
+	{ gen, kind, shape, material, inv_m, inv_i, still: still0, air, fall, walk } = cold
 	var $m = { flags: flags0, still: still0, contacts, scratch, fresh }
 	for a in answers {
 		$m = Narrow.merge($m, gen, a)
 	}
 	{ flags, still, contacts: contacts2, scratch: scratch2, fresh: fresh2 } = $m
-	({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall, walk }, (pairs, contacts2, scratch2, fresh2))
+	({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, air, fall, walk }, (pairs, contacts2, scratch2, fresh2))
 }
 
 ## The end of a step after the solve: the contact cache, velocities, bullets, positions, sleep;
@@ -855,33 +855,6 @@ statics_tree = |tree, slo, shi, statics, hot, cold, meshes, dt| {
 		$hi = $hi.append({ x: t_hi.x.max(p_hi.x) + m, y: t_hi.y.max(p_hi.y) + m, z: t_hi.z.max(p_hi.z) + m })
 	}
 	(Broad.build_tree(tree, statics, $lo, $hi), $lo, $hi)
-}
-
-## The slots that may touch lo..hi, sorted with repeats: from `grid`, from `tree` when
-## `statics`, and `extra`. `False`: the grid does not hold the box (or is not of now), so the
-## caller scans the live slots.
-gather : CpuWorld.Near, Broad.Grid, Broad.Tree, Bool, List(U32), V, V -> (CpuWorld.Near, Bool)
-gather = |near, grid, tree, statics, extra, lo, hi| {
-	{ found, radix, counts, stack } = near
-	if !grid.ok {
-		return ({ found, radix, counts, stack }, False)
-	}
-	(f1, ok) = Broad.query(grid, lo, hi, found.clear())
-	if !ok {
-		return ({ found: f1, radix, counts, stack }, False)
-	}
-	(stack2, f2) =
-		if statics {
-			Broad.query_tree(tree, stack, lo, hi, f1)
-		} else {
-			(stack, f1)
-		}
-	var $f = f2
-	for s in extra {
-		$f = $f.append(s.to_u64())
-	}
-	(sorted_found, radix2, counts2) = Keys.sort($f, radix, counts)
-	({ found: sorted_found, radix: radix2, counts: counts2, stack: stack2 }, True)
 }
 
 ## The keys (slot << 32 | row) of the drive rows, sorted: the rows of a slot in record order.
@@ -1009,9 +982,6 @@ correction = |batch| {
 	$found
 }
 
-overlaps : V, V, V, V -> Bool
-overlaps = |lo_a, hi_a, lo_b, hi_b| lo_a.x <= hi_b.x and hi_a.x >= lo_b.x and lo_a.y <= hi_b.y and hi_a.y >= lo_b.y and lo_a.z <= hi_b.z and hi_a.z >= lo_b.z
-
 ## Wake the sleeping dynamic bodies whose bounds touch these, as their support may be gone.
 ## The grid holds the bounds of the sleeping bodies (from the step before); without it, a
 ## scan of `alive`, which may be from before the spawns of this batch: a new body does not
@@ -1021,11 +991,11 @@ wake_around = |flags, still, near, lo_of, hi_of, alive, grid, lo0, hi0| {
 	m = { x: Collide.margin, y: Collide.margin, z: Collide.margin }
 	lo = Vec3.sub(lo0, m)
 	hi = Vec3.add(hi0, m)
-	(near2, ok) = gather(near, grid, Broad.empty_tree, False, [], lo, hi)
+	(near2, ok) = Broad.gather(near, grid, Broad.empty_tree, False, [], lo, hi)
 	var $flags = flags
 	var $still = still
 	if ok {
-		var $prev = none_found
+		var $prev = Broad.none_found
 		for k in near2.found {
 			if k != $prev {
 				$prev = k
@@ -1046,13 +1016,10 @@ wake_around = |flags, still, near, lo_of, hi_of, alive, grid, lo0, hi0| {
 
 Woken : { flags : List(U8), still : List(U32), near : CpuWorld.Near }
 
-none_found : U64
-none_found = 0xFFFFFFFFFFFFFFFF
-
 wake_one : List(U8), List(U32), List(V), List(V), U64, V, V -> (List(U8), List(U32))
 wake_one = |flags, still, lo_of, hi_of, i, lo, hi| {
 	f = flags.get(i) ?? 0
-	if Bodies.is_on(f, Bodies.live) and Bodies.is_on(f, Bodies.asleep) and overlaps(lo, hi, lo_of.get(i) ?? zero, hi_of.get(i) ?? zero) {
+	if Bodies.is_on(f, Bodies.live) and Bodies.is_on(f, Bodies.asleep) and Broad.touch(lo, hi, lo_of.get(i) ?? zero, hi_of.get(i) ?? zero) {
 		(flags.set(i, Bodies.set_bit(f, Bodies.asleep, False)) ?? [], still.set(i, 0) ?? [])
 	} else {
 		(flags, still)
@@ -1133,7 +1100,7 @@ read_batch = |r, grid, near0, batch, n, replay| {
 					Remove(x) => {
 						i = x.slot.to_u64()
 						{ p, q, v, w, lo, hi, flags, layer, mask } = $hot
-						{ gen, kind, shape, material, inv_m, inv_i, still, ground, fall, walk } = $cold
+						{ gen, kind, shape, material, inv_m, inv_i, still, air, fall, walk } = $cold
 						f = flags.get(i) ?? 0
 						if Bodies.is_on(f, Bodies.live) and (gen.get(i) ?? 0) == x.gen {
 							now_grid = if ($grid_ok) grid else Broad.empty_grid
@@ -1141,11 +1108,11 @@ read_batch = |r, grid, near0, batch, n, replay| {
 							{ flags: flags2, still: still2, near: near2 } = woken
 							$near = near2
 							$hot = { p, q, v, w, lo, hi, flags: flags2, layer, mask }
-							$cold = { gen, kind, shape, material, inv_m, inv_i, still: still2, ground, fall, walk }
+							$cold = { gen, kind, shape, material, inv_m, inv_i, still: still2, air, fall, walk }
 							$dirty = True
 						} else {
 							$hot = { p, q, v, w, lo, hi, flags, layer, mask }
-							$cold = { gen, kind, shape, material, inv_m, inv_i, still, ground, fall, walk }
+							$cold = { gen, kind, shape, material, inv_m, inv_i, still, air, fall, walk }
 						}
 					}
 					Drive(d) => {
@@ -1232,7 +1199,7 @@ read_batch = |r, grid, near0, batch, n, replay| {
 wake_on : Bodies.Hot, Bodies.Cold, CpuWorld.Near, List(U32), Broad.Grid, U32 -> (Bodies.Hot, Bodies.Cold, CpuWorld.Near)
 wake_on = |hot, cold, near, alive, grid, slot| {
 	{ p, q, v, w, lo, hi, flags: flags0, layer, mask } = hot
-	{ gen, kind, shape, material, inv_m, inv_i, still: still0, ground, fall, walk } = cold
+	{ gen, kind, shape, material, inv_m, inv_i, still: still0, air, fall, walk } = cold
 	var $woken = { flags: flags0, still: still0, near }
 	for s in alive {
 		i = s.to_u64()
@@ -1245,7 +1212,7 @@ wake_on = |hot, cold, near, alive, grid, slot| {
 		}
 	}
 	{ flags, still, near: near2 } = $woken
-	({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall, walk }, near2)
+	({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, air, fall, walk }, near2)
 }
 
 ## A spawn ends the drives of the body that was in the slot before.
@@ -1269,7 +1236,7 @@ forget = |rows, slot| {
 drive : Bodies.Hot, Bodies.Cold, List(Bodies.Drive), CpuWorld.Near, List(U32), Broad.Grid, U64, Phys.Drive, Mesh.Table -> (Bodies.Hot, Bodies.Cold, List(Bodies.Drive), CpuWorld.Near, Bool)
 drive = |hot, cold, rows, near, alive, grid, i, what, meshes| {
 	{ p, q, v, w, lo, hi, flags: flags0, layer, mask } = hot
-	{ gen, kind, shape, material, inv_m, inv_i, still: still0, ground, fall, walk } = cold
+	{ gen, kind, shape, material, inv_m, inv_i, still: still0, air, fall, walk } = cold
 	k = kind.get(i) ?? 0
 	f0 = flags0.get(i) ?? 0
 	(flags, still) =
@@ -1280,17 +1247,17 @@ drive = |hot, cold, rows, near, alive, grid, i, what, meshes| {
 		}
 	row = { slot: i.to_u32_wrap(), drive: what }
 	match what {
-		Push(_) => ({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall, walk }, rows.append(row), near, False)
-		Aim(_) => ({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall, walk }, rows.append(row), near, False)
-		Move(_) => ({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall, walk }, rows.append(row), near, False)
+		Push(_) => ({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, air, fall, walk }, rows.append(row), near, False)
+		Aim(_) => ({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, air, fall, walk }, rows.append(row), near, False)
+		Move(_) => ({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, air, fall, walk }, rows.append(row), near, False)
 		Kick(x) => {
 			v0 = v.get(i) ?? zero
 			v1 = Vec3.add(v0, Vec3.scale({ x: x.ix, y: x.iy, z: x.iz }, inv_m.get(i) ?? 0.0))
-			({ p, q, v: v.set(i, v1) ?? [], w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall, walk }, rows, near, False)
+			({ p, q, v: v.set(i, v1) ?? [], w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, air, fall, walk }, rows, near, False)
 		}
 		Place(pose) =>
 			if k == kind_kinematic {
-				({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall, walk }, rows.append(row), near, False)
+				({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, air, fall, walk }, rows.append(row), near, False)
 			} else {
 				at_p = { x: pose.x, y: pose.y, z: pose.z }
 				at_q = { x: pose.qx, y: pose.qy, z: pose.qz, w: pose.qw }
@@ -1304,10 +1271,10 @@ drive = |hot, cold, rows, near, alive, grid, i, what, meshes| {
 				{ flags: flags2, still: still2, near: near2 } = woken
 				if Bodies.is_mesh(s) and k == kind_static {
 					# A mesh moves only as a static body: at once.
-					({ p: p.set(i, at_p) ?? [], q: q.set(i, at_q) ?? [], v, w, lo: lo2, hi: hi2, flags: flags2, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still: still2, ground, fall, walk }, rows, near2, True)
+					({ p: p.set(i, at_p) ?? [], q: q.set(i, at_q) ?? [], v, w, lo: lo2, hi: hi2, flags: flags2, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still: still2, air, fall, walk }, rows, near2, True)
 				} else {
 					fall2 = if (k == kind_character) fall.set(i, 0.0) ?? [] else fall
-					({ p: p.set(i, at_p) ?? [], q: q.set(i, at_q) ?? [], v: v.set(i, zero) ?? [], w: w.set(i, zero) ?? [], lo: lo2, hi: hi2, flags: flags2, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still: still2, ground, fall: fall2, walk }, rows, near2, k == kind_static)
+					({ p: p.set(i, at_p) ?? [], q: q.set(i, at_q) ?? [], v: v.set(i, zero) ?? [], w: w.set(i, zero) ?? [], lo: lo2, hi: hi2, flags: flags2, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still: still2, air, fall: fall2, walk }, rows, near2, k == kind_static)
 				}
 			}
 	}
@@ -1323,12 +1290,10 @@ thin = |s|
 		_ => 0.0
 	}
 
-## Move and slide: each character moves by its walk, its fall and its jump in steps of at
-## most half its radius, and after each step leaves the bodies that it is in. A dynamic
-## body is also pushed by the contact solver. A contact whose normal points up (more than 0.7) is ground.
-## The bodies that a character may touch come from `space` (a grid of the bounds after the
-## records of the batch, the static tree, and the characters, which move in this loop).
-characters : Moving, Space1, List(U32), List(Bodies.Drive), List(U64), Mesh.Table, V, F32, Bool -> Moving
+## The characters move (`Walker`), one after the other in slot order. The bodies that one may
+## touch come from `space`: a grid of the bounds after the records of the batch, the static tree,
+## and the characters, which move in this loop.
+characters : Moving, Walker.Space, List(U32), List(Bodies.Drive), List(U64), Mesh.Table, V, F32, Bool -> Moving
 characters = |state, space, alive, rows, keys, meshes, gravity, dt, lock| {
 	{ hot, cold, scratch, near } = state
 	chars = space.chars
@@ -1336,140 +1301,50 @@ characters = |state, space, alive, rows, keys, meshes, gravity, dt, lock| {
 		return { hot, cold, scratch, near }
 	}
 	{ p: p0, q, v: v0, w: w0, lo: lo0, hi: hi0, flags, layer, mask } = hot
-	{ gen, kind, shape, material, inv_m, inv_i, still, ground: ground0, fall: fall0, walk } = cold
+	{ gen, kind, shape, material, inv_m, inv_i, still, air: air0, fall: fall0, walk } = cold
 	var $p_of = p0
 	var $v_of = v0
 	var $w_of = w0
 	var $lo_of = lo0
 	var $hi_of = hi0
-	var $ground_of = ground0
+	var $air_of = air0
 	var $fall_of = fall0
-	var $scratch = scratch
-	var $near = near
+	var $work = { got: scratch, near }
 	var $at = 0.U64
 	for s in chars {
 		i = s.to_u64()
 		$at = seek(keys, $at, i)
-		(walk_v, jump) =
+		move =
 			match last_drive(rows, keys, $at, i, is_move) {
-				Some(Move(m)) => ({ x: m.dx, y: m.dy, z: m.dz }, m.jump)
-				_ => (zero, False)
+				Some(Move(m)) => m
+				_ => { dx: 0.0, dy: 0.0, dz: 0.0, jump: False }
 			}
 		start = $p_of.get(i) ?? zero
-		c = { shape: shape.get(i) ?? Bodies.no_shape, q: q.get(i) ?? Quat.identity, layer: layer.get(i) ?? 0, mask: mask.get(i) ?? 0 }
-		vy = if (jump and ($ground_of.get(i) ?? False)) walk_v.y else ($fall_of.get(i) ?? 0.0) + gravity.y * dt
-		motion = { x: walk_v.x * dt, y: vy * dt, z: if (lock) 0.0 else walk_v.z * dt }
-		r = thin(c.shape).max(0.01)
-		len = Vec3.length(motion)
-		var $parts = 1.U64
-		while $parts < 8 and $parts.to_f32() * r * 0.5 < len {
-			$parts = $parts + 1
-		}
-		part = Vec3.scale(motion, 1.0 / $parts.to_f32())
-		var $p = start
-		var $ground = False
-		var $roof = False
-		var $k = 0.U64
-		while $k < $parts {
-			$p = Vec3.add($p, part)
-			var $pass = 0.U64
-			while $pass < 3 {
-				got = slide({ p: $p_of, q, lo: $lo_of, hi: $hi_of, flags, layer, mask, shape }, space, alive, i, c, $p, $scratch, $near, meshes)
-				$p = got.p
-				$scratch = got.scratch
-				$near = got.near
-				$ground = $ground or got.ground
-				$roof = $roof or got.roof
-				$pass = $pass + 1
-			}
-			$k = $k + 1
-		}
-		fall =
-			if $ground {
-				if (vy < 0.0) 0.0 else vy
-			} else if $roof {
-				vy.min(0.0)
-			} else {
-				vy
-			}
-		v = Vec3.scale(Vec3.sub($p, start), 1.0 / dt)
-		(lo, hi) = Collide.bounds(meshes, c.shape, $p, c.q)
-		$p_of = $p_of.set(i, $p) ?? []
-		$v_of = $v_of.set(i, v) ?? []
+		who = { i, shape: shape.get(i) ?? Bodies.no_shape, q: q.get(i) ?? Quat.identity, layer: layer.get(i) ?? 0, mask: mask.get(i) ?? 0, walk: walk.get(i) ?? Phys.walk, thin: thin(shape.get(i) ?? Bodies.no_shape) }
+		seen = { p: $p_of, q, lo: $lo_of, hi: $hi_of, flags, layer, mask, shape, kind }
+		was = { p: start, fall: $fall_of.get(i) ?? 0.0, air: $air_of.get(i) ?? Bodies.no_ground }
+		(now, work) = Walker.step(seen, space, alive, meshes, who, was, if (lock) { ..move, dz: 0.0 } else move, gravity.y, dt, $work)
+		$work = work
+		p = if (lock) { ..now.p, z: start.z } else now.p
+		(lo, hi) = Collide.bounds(meshes, who.shape, p, who.q)
+		$p_of = $p_of.set(i, p) ?? []
+		v = Vec3.scale(Vec3.sub(p, start), 1.0 / dt)
+		$v_of = $v_of.set(i, if (now.rests) { ..v, y: v.y.max(0.0) } else v) ?? []
 		$w_of = $w_of.set(i, zero) ?? []
 		$lo_of = $lo_of.set(i, lo) ?? []
 		$hi_of = $hi_of.set(i, hi) ?? []
-		$ground_of = $ground_of.set(i, $ground) ?? []
-		$fall_of = $fall_of.set(i, fall) ?? []
+		$air_of = $air_of.set(i, now.air) ?? []
+		$fall_of = $fall_of.set(i, now.fall) ?? []
 	}
 	{
 		hot: { p: $p_of, q, v: $v_of, w: $w_of, lo: $lo_of, hi: $hi_of, flags, layer, mask },
-		cold: { gen, kind, shape, material, inv_m, inv_i, still, ground: $ground_of, fall: $fall_of, walk },
-		scratch: $scratch,
-		near: $near,
+		cold: { gen, kind, shape, material, inv_m, inv_i, still, air: $air_of, fall: $fall_of, walk },
+		scratch: $work.got,
+		near: $work.near,
 	}
 }
 
 Moving : { hot : Bodies.Hot, cold : Bodies.Cold, scratch : List(Collide.Contact), near : CpuWorld.Near }
-
-Space1 : { grid : Broad.Grid, tree : Broad.Tree, chars : List(U32) }
-
-Seen : { p : List(V), q : List(Q), lo : List(V), hi : List(V), flags : List(U8), layer : List(U32), mask : List(U32), shape : List(Phys.Shape) }
-
-## One pass out of the bodies that character i at p is in: the deepest contact of each body.
-slide : Seen, Space1, List(U32), U64, { shape : Phys.Shape, q : Q, layer : U32, mask : U32 }, V, List(Collide.Contact), CpuWorld.Near, Mesh.Table -> { p : V, scratch : List(Collide.Contact), near : CpuWorld.Near, ground : Bool, roof : Bool }
-slide = |seen, space, alive, i, c, p0, scratch, near, meshes| {
-	(lo0, hi0) = Collide.bounds(meshes, c.shape, p0, c.q)
-	m = { x: Collide.margin, y: Collide.margin, z: Collide.margin }
-	lo = Vec3.sub(lo0, m)
-	hi = Vec3.add(hi0, m)
-	(near2, ok) = gather(near, space.grid, space.tree, True, space.chars, lo, hi)
-	var $st = { p: p0, scratch, ground: False, roof: False }
-	if ok {
-		var $prev = none_found
-		for k in near2.found {
-			if k != $prev {
-				$prev = k
-				$st = slide_one(seen, i, c, k, lo, hi, $st, meshes)
-			}
-		}
-	} else {
-		for s in alive {
-			$st = slide_one(seen, i, c, s.to_u64(), lo, hi, $st, meshes)
-		}
-	}
-	{ p: $st.p, scratch: $st.scratch, near: near2, ground: $st.ground, roof: $st.roof }
-}
-
-Slid : { p : V, scratch : List(Collide.Contact), ground : Bool, roof : Bool }
-
-## Character i (at st.p) out of body j, if they touch.
-slide_one : Seen, U64, { shape : Phys.Shape, q : Q, layer : U32, mask : U32 }, U64, V, V, Slid, Mesh.Table -> Slid
-slide_one = |seen, i, c, j, lo, hi, st, meshes| {
-	o_layer = seen.layer.get(j) ?? 0
-	o_mask = seen.mask.get(j) ?? 0
-	if j != i and is_live(seen.flags, j) and c.mask.bitwise_and(o_layer) != 0 and o_mask.bitwise_and(c.layer) != 0 and overlaps(lo, hi, seen.lo.get(j) ?? zero, seen.hi.get(j) ?? zero) {
-		{ p, scratch, ground, roof } = st
-		got = Collide.pair(scratch.clear(), meshes, Collide.margin, c.shape, p, c.q, seen.shape.get(j) ?? Bodies.no_shape, seen.p.get(j) ?? zero, seen.q.get(j) ?? Quat.identity)
-		var $deep = { point: zero, normal: ey, depth: -F32.infinity, id: 0 }
-		for x in got {
-			if x.depth > $deep.depth {
-				$deep = x
-			}
-		}
-		if $deep.depth > -Collide.margin {
-			# The normal points from the character into the body.
-			up = -$deep.normal.y
-			p2 = if ($deep.depth > 0.0) Vec3.sub(p, Vec3.scale($deep.normal, $deep.depth)) else p
-			{ p: p2, scratch: got, ground: ground or up > 0.7, roof: roof or up < -0.7 }
-		} else {
-			{ p, scratch: got, ground, roof }
-		}
-	} else {
-		st
-	}
-}
-
 
 ## Velocities from gravity and drives, the velocity of a placed kinematic body, the bounds
 ## (with the margin and the motion of this step), and `act`.
@@ -1659,9 +1534,9 @@ keep_cache = |cache, spare, contacts, flags, cold| {
 	var $rows = with_room(spare.clear(), points_room * flags.len())
 	while $k < contacts.len() or $at < old.len() {
 		c = contacts.get($k) ?? no_contact
-		ckey = if ($k < contacts.len()) c.a.to_u64().shl_wrap(32).bitwise_or(c.b.to_u64()) else none_found
+		ckey = if ($k < contacts.len()) c.a.to_u64().shl_wrap(32).bitwise_or(c.b.to_u64()) else Broad.none_found
 		o = old.get($at) ?? no_cached
-		okey = if ($at < old.len()) o.key else none_found
+		okey = if ($at < old.len()) o.key else Broad.none_found
 		if okey < ckey {
 			a = okey.shr_zf_wrap(32)
 			b = okey.bitwise_and(0xFFFFFFFF)
@@ -1676,7 +1551,7 @@ keep_cache = |cache, spare, contacts, flags, cold| {
 			while $at < old.len() and (old.get($at) ?? no_cached).key == ckey {
 				$at = $at + 1
 			}
-			# No warm start with a character: slide moves it, and its push against a body held
+			# No warm start with a character: `Walker` moves it, and its push against a body held
 			# by another one would grow from step to step.
 			if (cold.kind.get(c.a.to_u64()) ?? 0) != kind_character and (cold.kind.get(c.b.to_u64()) ?? 0) != kind_character {
 				jt = Vec3.add(Vec3.scale(c.t1, c.jt1), Vec3.scale(c.t2, c.jt2))
@@ -1689,7 +1564,7 @@ keep_cache = |cache, spare, contacts, flags, cold| {
 }
 
 no_cached : CpuWorld.Cached
-no_cached = { key: none_found, ga: 0, gb: 0, id: 0, jn: 0.0, jt: zero }
+no_cached = { key: Broad.none_found, ga: 0, gb: 0, id: 0, jn: 0.0, jt: zero }
 
 ## The solved velocities back into the moving dynamic bodies.
 take_velocities : Bodies.Hot, List(U32), List(U32), List(CpuWorld.Solv) -> Bodies.Hot
@@ -1731,11 +1606,11 @@ bullets = |hot, cold, alive, cuts, near, grid, tree, meshes, dt| {
 				g = r + Collide.margin
 				box_lo = { x: from.x.min(end.x) - g, y: from.y.min(end.y) - g, z: from.z.min(end.z) - g }
 				box_hi = { x: from.x.max(end.x) + g, y: from.y.max(end.y) + g, z: from.z.max(end.z) + g }
-				(near2, ok) = gather($near, grid, tree, True, [], box_lo, box_hi)
+				(near2, ok) = Broad.gather($near, grid, tree, True, [], box_lo, box_hi)
 				$near = near2
 				var $hit = { best: len, normal: zero }
 				if ok {
-					var $prev = none_found
+					var $prev = Broad.none_found
 					for k in near2.found {
 						if k != $prev {
 							$prev = k
@@ -1862,7 +1737,7 @@ sleep_islands = |hot, cold, alive, isl| {
 integrate : Bodies.Hot, Bodies.Cold, List(U32), List(Bodies.Drive), List(U64), List(CpuWorld.Cut), F32 -> (Bodies.Hot, Bodies.Cold)
 integrate = |hot, cold, alive, rows, keys, cuts, dt| {
 	{ p: p0, q: q0, v: v0, w: w0, lo, hi, flags: flags0, layer, mask } = hot
-	{ gen, kind, shape, material, inv_m, inv_i, still: still0, ground, fall, walk } = cold
+	{ gen, kind, shape, material, inv_m, inv_i, still: still0, air, fall, walk } = cold
 	var $p_of = p0
 	var $q_of = q0
 	var $v_of = v0
@@ -1910,7 +1785,7 @@ integrate = |hot, cold, alive, rows, keys, cuts, dt| {
 	}
 	(
 		{ p: $p_of, q: $q_of, v: $v_of, w: $w_of, lo, hi, flags: $flags, layer, mask },
-		{ gen, kind, shape, material, inv_m, inv_i, still: $still, ground, fall, walk },
+		{ gen, kind, shape, material, inv_m, inv_i, still: $still, air, fall, walk },
 	)
 }
 
@@ -1991,7 +1866,7 @@ write_poses = |out, hot, cold, alive, set| {
 	for s in alive {
 		i = s.to_u64()
 		if Bodies.is_on(hot.flags.get(i) ?? 0, Bodies.report) or !only_report {
-			who = { slot: s, grounded: cold.ground.get(i) ?? False }
+			who = { slot: s, grounded: (cold.air.get(i) ?? Bodies.no_ground) == 0 }
 			$out = if (set.velocities) $out.moving(who, pose_at(hot, i), velocity_at(hot, i)) else $out.pose(who, pose_at(hot, i))
 		}
 	}
@@ -2120,11 +1995,11 @@ answer_all = |out, asks, b, temp, tree, near| {
 							$best
 						}
 						Box(lo, hi) => {
-							(near2, ok) = gather($near, temp, tree, True, [], lo, hi)
+							(near2, ok) = Broad.gather($near, temp, tree, True, [], lo, hi)
 							$near = near2
 							var $best = Nothing
 							if ok {
-								var $prev = none_found
+								var $prev = Broad.none_found
 								for k in near2.found {
 									if k != $prev {
 										$prev = k
@@ -2302,7 +2177,7 @@ body_of = |world, i| {
 		v: world.hot.v.get(i) ?? zero,
 		w: world.hot.w.get(i) ?? zero,
 		asleep: Bodies.is_on(f, Bodies.asleep),
-		ground: world.cold.ground.get(i) ?? False,
+		ground: (world.cold.air.get(i) ?? Bodies.no_ground) == 0,
 		inv_m: world.cold.inv_m.get(i) ?? 0.0,
 	}
 }
@@ -2918,7 +2793,7 @@ expect {
 	a == 4 and b == 0 and picked.all(|i| i < 8) and picked.all(|i| picked.keep_if(|j| j == i).len() == 1) and Narrow.four(got.take_first(3)) == (0, 1, 2, 3)
 }
 
-# Sleep by island (S7): two boxes at rest under a box that a push slides along the top one
+# Sleep by island: two boxes at rest under a box that a push slides along the top one
 # are in the island of the moving box, so the lowest box stays awake while the top box moves
 # (alone, it would sleep after 60 slow steps: the pair of two resting boxes is not tested);
 # when the push stops, all three sleep in the same step.
@@ -3237,4 +3112,32 @@ expect {
 	gone = stepped(w, |b| Wire.put_unload(b, geo(1, 3)))
 	hit = |x, at| answers_in(result_of(x, down(at)).1).map(|a| a.1)
 	hit(w, Now) == [1] and hit(gone, Now) == [0] and hit(gone, Past(past)) == [1] and gone.meshes.leaving == 1 and idle(gone, 9).meshes.leaving == 0
+}
+
+## The point and the normal of each `Hit` of a result.
+hits_in : List(U8) -> List({ at : V, normal : V })
+hits_in = |b| {
+	at = Wire.word_at(b, 40).to_u64()
+	vec = |k| { x: Wire.f32_at(b, k), y: Wire.f32_at(b, k + 4), z: Wire.f32_at(b, k + 8) }
+	indices(Wire.word_at(b, 28).to_u64()).keep_if(|i| Wire.word_at(b, at + i * 48) == 3).map(|i| { at: vec(at + i * 48 + 24), normal: vec(at + i * 48 + 36) })
+}
+
+# `Hit` has the point and the normal (from a to b) of the strongest contact, in place and in parts.
+expect {
+	hits = |forks| {
+		w = world_of(conf, [slab, { ..ball(0.5, 3.0, 0.9, -2.0), report: True, velocity: { ..Phys.still, vy: -5.0 } }], 1)
+		var $w = w
+		var $hits = []
+		var $n = 0.U64
+		while $n < 12 {
+			(w2, out) = $w.run_with(Wire.put_batch_head([], $w.step + 1, 0), Wire.Writer.new(4096), forks)
+			$hits = $hits.concat(hits_in(out.bytes()))
+			$w = w2
+			$n = $n + 1
+		}
+		$hits
+	}
+	here = hits(CpuWorld.serial)
+	good = |h| about(h.at.x, 3.0, 0.01) and about(h.at.y, 0.0, 0.05) and about(h.at.z, -2.0, 0.01) and about(h.normal.y, 1.0, 0.001)
+	!here.is_empty() and here.all(good) and here == hits(split_all)
 }

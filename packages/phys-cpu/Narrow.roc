@@ -467,7 +467,7 @@ vec_at = |b, at| { x: Wire.f32_at(b, at), y: Wire.f32_at(b, at + 4), z: Wire.f32
 sweep_all : Bodies.Hot, Bodies.Cold, List(U64), List(Narrow.Contact), List(Collide.Contact), List(Narrow.Touch), Mesh.Table, F32 -> (Bodies.Hot, Bodies.Cold, (List(U64), List(Narrow.Contact), List(Collide.Contact), List(Narrow.Touch)))
 sweep_all = |hot, cold, pairs, contacts, scratch, fresh, meshes, dt| {
 	{ p, q, v, w, lo, hi, flags: flags0, layer, mask } = hot
-	{ gen, kind, shape, material, inv_m, inv_i, still: still0, ground, fall, walk } = cold
+	{ gen, kind, shape, material, inv_m, inv_i, still: still0, air, fall, walk } = cold
 	seen = { p, q, v, gen, kind, shape }
 	var $m = { flags: flags0, still: still0, contacts, scratch, fresh }
 	var $last = none_found
@@ -486,7 +486,7 @@ sweep_all = |hot, cold, pairs, contacts, scratch, fresh, meshes, dt| {
 		}
 	}
 	{ flags, still, contacts: contacts2, scratch: scratch2, fresh: fresh2 } = $m
-	({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall, walk }, (pairs, contacts2, scratch2, fresh2))
+	({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, air, fall, walk }, (pairs, contacts2, scratch2, fresh2))
 }
 
 

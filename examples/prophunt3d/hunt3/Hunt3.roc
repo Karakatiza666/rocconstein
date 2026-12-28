@@ -694,6 +694,44 @@ expect {
 # A snapshot gives the pose of a body; a body that is not in it is missing.
 expect {
 	pose = { ..Phys.identity, x: 1, y: 2, z: 3, qy: 0.6, qw: 0.8 }
-	bytes = Snapshot.encode({ step: 7, bodies: [{ slot: 12, gen: 0, kind: Character, shape: Capsule({ r: 0.35, half: 0.5 }), material: 0, layer: 2, mask: 7, report: True, bullet: False, pose, velocity: { vx: 0, vy: 0, vz: 0, wx: 0, wy: 0, wz: 0 }, asleep: False }], private: NoPrivate })
+	bytes = Snapshot.encode({ step: 7, bodies: [{ slot: 12, gen: 0, kind: Character, shape: Capsule({ r: 0.35, half: 0.5 }), material: 0, layer: 2, mask: 7, report: True, bullet: False, pose, walk: Phys.walk, velocity: { vx: 0, vy: 0, vz: 0, wx: 0, wy: 0, wz: 0 }, asleep: False }], private: NoPrivate, geometry: [], joints: [] })
 	Hunt3.snapshot_pose(bytes, Hunt3.roles.hunter) == Ok(pose) and Hunt3.snapshot_pose(bytes, Hunt3.roles.hider) == Err(Missing)
+}
+
+# A world with a ramp that goes down toward z+ by 0.35 radians, the hunter over it, and the crate
+# far away on a floor of its own.
+on_ramp : (Sim(Inline), Hunt3.Roles)
+on_ramp = {
+	s0 = Sim.start(config, Inline.new([])) ?? crash "refused"
+	ramp = { ..fixed(0, 0, 0, 2, 0.1, 6), at: { ..Phys.identity, qx: Math.sin(0.175), qw: Math.cos(0.175) } }
+	(s1, _) = s0.add(ramp)
+	(s2, _) = s1.add(fixed(20, -0.5, 0, 2, 0.5, 2))
+	(s3, _) = s2.add({ ..Hunt3.hider_spec, at: { ..Phys.identity, x: 20, y: 0.55 } })
+	(s4, _) = s3.add({ kind: Character, shape: Capsule({ r: 0.35, half: 0.5 }), material: 0, layer: 2, mask: 7, report: True, bullet: False, at: { ..Phys.identity, y: 2.5, z: -3.5 } })
+	(steps(s4, 90, |x| x), { hunter: Phys.Body.make(3, 0), hider: Phys.Body.make(2, 0), first_prop: 4 })
+}
+
+# The height of the hunter's centre over the plane of the ramp.
+over_ramp : Sim(Inline), Hunt3.Roles -> F32
+over_ramp = |s, rs| {
+	p = s.pose(rs.hunter) ?? Phys.identity
+	p.y + p.z * Math.sin(0.35) / Math.cos(0.35)
+}
+
+# The hunter stays on the ground while it walks downhill, and can jump there.
+expect {
+	(s0, rs) = on_ramp
+	stand = over_ramp(s0, rs)
+	walk_down = |s| Hunt3.drive(s, rs, { ..Hunt3.idle, fwd: 1 }, Hunt3.idle, NoShot, 0)
+	var $s = s0
+	var $grounded = True
+	var $n = 0.U64
+	while $n < 40 {
+		$s = one($s, walk_down)
+		$grounded = $grounded and about(over_ramp($s, rs), stand, 0.05)
+		$n = $n + 1
+	}
+	moved = ($s.pose(rs.hunter) ?? Phys.identity).z - (s0.pose(rs.hunter) ?? Phys.identity).z
+	jumped = steps($s, 10, |s| Hunt3.drive(s, rs, { ..Hunt3.idle, fwd: 1, jump: True }, Hunt3.idle, NoShot, 0))
+	$grounded and moved > 2.5 and over_ramp(jumped, rs) > stand + 0.4
 }

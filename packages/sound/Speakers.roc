@@ -94,6 +94,8 @@ Speakers :: {
 
 	Mixer : {
 		port : U32,
+		# `At2` places and heights are multiplied by it.
+		unit : F32,
 		room : U64,
 		# Where `admit` put its voice, past the table when it found no room.
 		made : U64,
@@ -119,6 +121,7 @@ Speakers :: {
 			out: List.with_capacity(2048 + 128 * room),
 			mixer: {
 				port: 0,
+				unit: 1,
 				room,
 				made: 0,
 				next: 1,
@@ -167,7 +170,14 @@ Speakers :: {
 
 	## The ear of a game in the plane. Call it before the sounds of the frame.
 	hear2 : Speakers, Speakers.Ear2 -> Speakers
-	hear2 = |s, { x, y, height }| hear(s, { x, y, z: height, right: { x: 1, y: 0, z: 0 }, forward: { x: 0, y: 0, z: -1 } })
+	hear2 = |s, { x, y, height }| above(s, { x, y, height }, 1)
+
+	## The ear above the middle of a picture of a 2D game that is `width` units wide. The unit of
+	## a plane can be a pixel or a metre, so for the sounds the picture is always 40 units wide,
+	## with the ear 20 units above it: `near` and `far` of a sound fit a picture of any size, and
+	## a sound without them is heard in the whole picture.
+	hear_picture : Speakers, { x : F32, y : F32, width : F32 } -> Speakers
+	hear_picture = |s, { x, y, width }| above(s, { x, y, height: width / 2 }, 40 / width.max(0.000001))
 
 	## The ear of a game in 3D, at the camera of the picture: the `Camera` that `Stage` draws
 	## with, as `Deep(camera)`. What the picture shows on the right sounds on the right.
@@ -349,6 +359,13 @@ place_entry = |out, id, at, gain, pitch| float(float(float(float(float(word(out,
 place_header : List(U8), U32 -> List(U8)
 place_header = |out, count| word(word(out, 0x0002 + (2 + 6 * count).shl_wrap(16)), count)
 
+# The ear above a plane whose places are multiplied by `unit`.
+above : Speakers, Speakers.Ear2, F32 -> Speakers
+above = |s, { x, y, height }, unit| {
+	{ voices, spent, decks, buses, out, mixer } = s
+	hear({ voices, spent, decks, buses, out, mixer: { ..mixer, unit } }, { x: x * unit, y: y * unit, z: height * unit, right: { x: 1, y: 0, z: 0 }, forward: { x: 0, y: 0, z: -1 } })
+}
+
 hear : Speakers, Speakers.Ear -> Speakers
 hear = |s, ear| {
 	{ voices, spent, decks, buses, out, mixer } = s
@@ -399,11 +416,11 @@ spend = |spent, v|
 	if (v.cue or v.sound.looped or spent.len() >= 1024) spent else spent.append({ key: v.key, clip: v.sound.clip.id, seen: v.seen })
 
 # Where a place is in space.
-point : Speakers.Place -> { x : F32, y : F32, z : F32 }
-point = |place|
+point : Speakers.Place, F32 -> { x : F32, y : F32, z : F32 }
+point = |place, unit|
 	match place {
 		Here => { x: 0, y: 0, z: 0 }
-		At2({ x, y }) => { x, y, z: 0 }
+		At2({ x, y }) => { x: x * unit, y: y * unit, z: 0 }
 		At3(at) => at
 	}
 
@@ -536,7 +553,7 @@ start_cue = |s, lib, key, sound, place, tick| {
 	(by_gain, by_pitch) = varied(key, sound.spread)
 	gain = sound.volume * by_gain
 	pitch = sound.rate * by_pitch
-	at = point(place)
+	at = point(place, s.mixer.unit)
 	here = place == Here
 	slot = {
 		key,
@@ -583,7 +600,7 @@ stop_key = |s, key|
 # `finish`, so a voice that loses its place to a later one in the same frame is never sent.
 keep_voice : Speakers, Library, U64, Sound, F32, F32, Speakers.Place -> Speakers
 keep_voice = |s, lib, key, sound, gain_by, pitch_by, place| {
-	at = point(place)
+	at = point(place, s.mixer.unit)
 	here = place == Here
 	spot = if (here) Flat else Away(distance(s.mixer.ear, at))
 	out_of_reach = match spot {
@@ -1301,6 +1318,19 @@ expect {
 	moved = ear(next_frame(same), 100)
 	near_ear = moved.hold(library(2000000000), 1, wind, At2({ x: 90, y: 0 }))
 	ops(posted(one)) == [5, 4] and posted(same) == [] and ops(posted(moved)) == [5] and ops(posted(near_ear)) == [1, 5]
+}
+
+# The picture of a 2D game is 40 units wide for the sounds, in pixels and in metres. So a sound
+# with no `far` is heard at the edge, which it is not with the ear at the height of the pixels.
+expect {
+	boom_at = |s, x| posted(s.take(library(2000000000), cues_of(60, [Boom(At2({ x, y: 0 }))])))
+	pixels = boom_at(fresh(4).begin(clock0).hear_picture({ x: 480, y: 0, width: 960 }), 960)
+	metres = boom_at(fresh(4).begin(clock0).hear_picture({ x: 5, y: 0, width: 10 }), 10)
+	same = boom_at(fresh(4).begin(clock0).hear2({ x: 20, y: 0, height: 20 }), 40)
+	loud = |s| (s.take(library(2000000000), cues_of(60, [Boom(At2({ x: 960, y: 0 }))])).voices.first().map_ok(|v| v.loudness) ?? -1) > 0
+	heard = loud(fresh(4).begin(clock0).hear_picture({ x: 480, y: 0, width: 960 }))
+	lost = loud(fresh(4).begin(clock0).hear2({ x: 480, y: 0, height: 960 }))
+	pixels == metres and pixels == same and heard and !lost
 }
 
 # Gain and pitch vary by the identity of the cue, up to the part, and repeat.

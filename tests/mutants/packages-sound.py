@@ -1,6 +1,10 @@
 PACKAGE = "packages/sound"
 
 MUTANTS = [
+    ("the places of a picture are not scaled", "Speakers.roc",
+     "x: x * unit, y: y * unit, z: 0 }", "x, y, z: 0 }"),
+    ("the ear of a picture is at its height in pixels", "Speakers.roc",
+     "z: height * unit", "z: height"),
     ("the default limit of a sound", "Sound.roc", "most: 8,", "most: 9,"),
     ("the bus of the interface", "Sound.roc", "Ui => 4", "Ui => 3"),
     ("a bus feeds the master whatever its parent is", "Mix.roc",

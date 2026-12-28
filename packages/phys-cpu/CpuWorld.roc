@@ -195,7 +195,7 @@ CpuWorld :: {
 		match Wire.batch_head(batch) {
 			Err(_) => (world, out)
 			Ok(head) => {
-				(w1, o1) = after_correct(world, batch, head, out)
+				(w1, o1) = after_correct(anew(world, batch), batch, head, out)
 				step_here(w1, batch, head.step, head.epoch, False, o1)
 			}
 		}
@@ -207,7 +207,7 @@ CpuWorld :: {
 		match Wire.batch_head(batch) {
 			Err(_) => (world, out)
 			Ok(head) => {
-				(w1, o1) = after_correct(world, batch, head, out)
+				(w1, o1) = after_correct(anew(world, batch), batch, head, out)
 				CpuWorld.once(w1, batch, head.step, head.epoch, False, o1, forks)
 			}
 		}
@@ -374,7 +374,7 @@ CpuWorld :: {
 		match Wire.batch_head(batch) {
 			Err(_) => (world, { n: 0, epoch: 0, replay: False, ticket: 0, forks, stage: 3 }, [], out)
 			Ok(head) => {
-				(w1, o1) = after_correct(world, batch, head, out)
+				(w1, o1) = after_correct(anew(world, batch), batch, head, out)
 				(w2, k2, p2) = CpuWorld.split_step(w1, batch, head.step, head.epoch, False, forks)
 				if p2.is_empty() {
 					CpuWorld.join_step(w2, k2, p2, o1)
@@ -668,6 +668,20 @@ room_near = |near, cap| {
 	{ found, radix, counts, stack } = near
 	{ found: with_room(found, Broad.cells_room * cap), radix: with_room(radix, Broad.cells_room * cap), counts, stack }
 }
+
+# The `Setup` record is in the first batch of a world and in no other. In a world that ran, it
+# is the first batch of the next one, as after a load on the same service: that one starts
+# empty, with the meshes of the service.
+anew : CpuWorld, List(U8) -> CpuWorld
+anew = |world, batch|
+	if world.step == 0 {
+		world
+	} else {
+		match Wire.next(batch, Wire.first_record) {
+			Next(Setup(_), _) => { ..CpuWorld.new([]), meshes: { made: world.meshes.made, loaded: [], leaving: 0, past: False } }
+			_ => world
+		}
+	}
 
 ## The world after the `Correct` record of its batch, if there is one: the steps that it runs
 ## again append their results.

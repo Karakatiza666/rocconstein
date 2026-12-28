@@ -6,6 +6,13 @@
 ##
 ## A lost or closed service gives lost steps, so the game reads `Lost` from `Sim.gate` and can
 ## open a new service.
+##
+## A service serves one world after the other, so a load needs no new service: the loaded
+## world takes the backend of the world that runs (`Sim.backend_of`). The answers on their way
+## for the old world must not reach the new one. So the stamp of a post holds, above the step,
+## the number of the world, one more with each first batch, and `take` leaves out the answers of
+## other numbers. A `Port` that the game kept from before the first step, or a second
+## `Port.new` with the same number, gives the new world the number of the first one.
 import cpu.CpuWorld
 import cpu.Inline
 import math.Vec3
@@ -16,14 +23,14 @@ import phys.Wire
 import Fake
 import Service
 
-Port :: { id : U32 }.{
+Port :: { id : U32, world : U64 }.{
 
 	## One record of the mail, as `Frame.Arrival`: `tag` is the port and `stamp` the step.
 	Mail : { tag : U32, stamp : U64, frame : U64, status : U32, at : U64, len : U32 }
 
 	## The backend of the service with this port number (`Worker.port_id`).
 	new : U32 -> Port
-	new = |id| { id: id }
+	new = |id| { id, world: 0 }
 
 	## The port number.
 	port_id : Port -> U32
@@ -33,19 +40,26 @@ Port :: { id : U32 }.{
 	caps : Port -> Phys.Caps
 	caps = |_| CpuWorld.caps
 
-	## Post the batch of `step` with the step as its stamp.
+	## Post the batch of `step` with the world and the step as its stamp.
 	send : Port, p, U64, List(U8) -> (Port, p) where [p.post : p, U32, U64, List(U8) -> p]
-	send = |port, pen, step, batch| (port, pen.post(port.id, step, batch))
+	send = |{ id, world }, pen, step, batch| {
+		next =
+			match Wire.next(batch, Wire.first_record) {
+				Next(Setup(_), _) => world + 1
+				_ => world
+			}
+		({ id, world: next }, pen.post(id, next.shl_wrap(step_bits).bitwise_or(step), batch))
+	}
 
 	## The answers of this port in the mail, in order. Other ports are left alone.
 	take : Port, m, a, (a, Wire.Arrival, m -> a) -> (Port, a) where [m.fold : m, a, (a, Port.Mail -> a) -> a]
 	take = |port, mail, acc, f| {
-		id = port.id
+		{ id, world } = port
 		got = mail.fold(
 			acc,
 			|a, r|
-				if r.tag == id {
-					f(a, { stamp: r.stamp, status: r.status, at: r.at, len: r.len }, mail)
+				if r.tag == id and r.stamp.shr_zf_wrap(step_bits) == world {
+					f(a, { stamp: r.stamp.bitwise_and(step_mask), status: r.status, at: r.at, len: r.len }, mail)
 				} else {
 					a
 				},
@@ -53,6 +67,14 @@ Port :: { id : U32 }.{
 		(port, got)
 	}
 }
+
+# The bits of a stamp that hold the step. The number of the world is above them. The whole stamp
+# stays below 2^53 for 2^21 worlds, because the web host keeps it in a JavaScript number.
+step_bits : U8
+step_bits = 32
+
+step_mask : U64
+step_mask = 0xFFFF_FFFF
 
 # Tests: a fake service loop runs `Service` on the posted bytes and returns the answers as
 # mail after `delay` turns. `Inline` is the reference; the views must be the same bits.
@@ -340,7 +362,7 @@ rig_seen = |sim| {
 expect {
 	var $r = opened(conf, 5)
 	while $r.log.len() < steps and $r.turn < 400 {
-		$r = turn($r, box, 1, [{ due: 0, tag: 6, stamp: $r.turn, status: 11, bytes: [] }])
+		$r = turn($r, box, 1, [{ due: 0, tag: 6, stamp: 0x1_0000_0000 + $r.turn, status: 11, bytes: [] }])
 	}
 	$r.log == reference(conf, box)
 }
@@ -350,7 +372,7 @@ expect {
 	s = opened(conf, 9).sim
 	(s1, _) = s.turn(Vsync).take(Fake.Mail.new([])).gate()
 	(_, pen) = s1.seal(Fake.Pen.new({}))
-	pen.posts().map(|p| (p.port, p.stamp, Wire.batch_head(p.bytes))) == [(9, 1, Ok({ step: 1, epoch: 0 }))] and Port.new(9).port_id() == 9
+	pen.posts().map(|p| (p.port, p.stamp, Wire.batch_head(p.bytes))) == [(9, 0x1_0000_0001, Ok({ step: 1, epoch: 0 }))] and Port.new(9).port_id() == 9
 }
 
 # A lost answer: the step is `Lost`, not a hold forever. Its bytes, here a good result, are
@@ -482,6 +504,39 @@ expect {
 		went_on = ran({ ..held, sim: held.sim.release() }, delay, steps)
 		held.log == want.take_first(30) and loaded.sim.now() == steps + 1 and loaded.log == want.drop_first(30) and went_on.log == want
 	})
+}
+
+## The world `old` goes on to step `n` with a kick that the saved game does not have, and then
+## loads `bytes` into its own port, while answers of its last steps are on their way.
+reloaded : Run, List(U8), U64 -> Run
+reloaded = |old, bytes, n| {
+	kicked = old.sim.release().drive(Phys.Body.make(1, 0), Kick({ ix: 3.0, iy: 2.0, iz: 0.0 }))
+	went = ran({ ..old, sim: kicked }, 3, n)
+	fresh = Sim.start(rigged, went.sim.backend_of()) ?? crash "refused"
+	(grounded, _) = fresh.load(Heights({ side: 3, step: 2.0, data: List.repeat(0, 36) }))
+	{ ..went, sim: grounded.resume(bytes) ?? crash "not resumed", log: [] }
+}
+
+# No answer of the world that ran before the load reaches the loaded one, whether the load goes
+# back some steps, to the step of the save, or comes twice.
+expect {
+	want = reference(rigged, box).drop_first(30)
+	(held, bytes) = frozen_at(rigged, 3, 30)
+	later = reloaded(held, bytes, 40)
+	at_once = reloaded(held, bytes, 31)
+	twice = reloaded(ran(reloaded(held, bytes, 40), 3, 3), bytes, 5)
+	!later.flight.is_empty() and [later, at_once, twice].all(|r| ran(r, 3, steps - 30).log == want)
+}
+
+# A new world on the service of another world has none of its bodies, joints and geometry: it
+# runs as on a new service, also from a save with no physics state.
+expect {
+	old = ran(opened(conf, 5), 3, 30)
+	# A wall in the way of the falling balls, in a slot that the new world does not fill.
+	(walled, _) = old.sim.add({ ..slab, shape: Box({ hx: 3.0, hy: 0.2, hz: 3.0 }), at: { ..Phys.identity, y: 2.0 } })
+	went = ran({ ..old, sim: walled }, 3, 35)
+	fresh = Sim.start(conf, went.sim.backend_of()) ?? crash "refused"
+	ran({ ..went, sim: fresh, log: [] }, 1, steps).log == reference(conf, box)
 }
 
 # Until the snapshot comes the world is held and `awaiting` says so. A lost result ends the wait.

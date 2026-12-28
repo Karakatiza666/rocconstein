@@ -93,7 +93,7 @@ Reload.game(state, {
 - An entity that keeps the handle of a joint keeps a `Joint`, not a `Phys.Joint`, so that the save holds it. After a load that resumed the world the handle is that of the saved joint. Else the function of `Reload.joints` gives the entity the new one, or takes the joint out of the entity when the world has no room.
 - Make joints between entities in `rejoin`, from what the entities hold. `Reload.joints` takes the world of the joints and runs its function only when that world did not resume from the file, so no joint is made twice. With joints in several worlds, give one entry for each. A joint that broke before the save comes back in the fallback unless the entity records that it broke.
 - Load the geometry in `fresh` in the same order as in a new game, so that a saved `Phys.Geometry` names the same shape.
-- With a physics world in a worker, `fresh` takes the port of a new service.
+- With a physics world in a worker, `fresh` takes the backend of the world that runs, `Sim.backend_of(state.user.sim)`. The load then uses the same service, and no answer of the old world reaches the new one (`Port`). A new service for each load leaves the old worker open.
 - The config needs `out.velocities`. Without it, a body starts with the velocity of its `spec`.
 
 ### The same bits after a load

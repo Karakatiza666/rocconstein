@@ -10,6 +10,7 @@ The GPU backend of `phys`: a 2D world of circles and boxes, or a 3D world of sph
 | Contacts | 3D: at most 8 points per body, 4 per box pair |
 | Events | at most one per slot and step; no `Hit` events; a removed body gives no `End` |
 | Not supported | capsules, hulls, meshes, characters, bullets, joints, `Sim.load`, state hash, snapshots, `correct` |
+| A load | the new world takes the backend of the running one (`Sim.backend_of`) and starts empty; a save holds no physics state, so bodies are made again from the entities |
 | 2D turn | bodies do not turn |
 | Large bodies | a body larger than half a cell is in no cell; every other body tests it |
 | Grid | wraps; at least 3 cells each way |

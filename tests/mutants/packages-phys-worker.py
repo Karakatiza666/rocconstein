@@ -4,13 +4,16 @@
 PACKAGE = "packages/phys-worker"
 
 MUTANTS = [
-    ("the mail of every port is read", "Port.roc", "if r.tag == id {", "if Bool.True {"),
-    ("the mail of the other ports is read", "Port.roc", "if r.tag == id {", "if r.tag != id {"),
-    ("the post goes to another port", "Port.roc", "pen.post(port.id, step, batch)", "pen.post(0, step, batch)"),
-    ("the stamp is not the step", "Port.roc", "pen.post(port.id, step, batch)", "pen.post(port.id, step + 1, batch)"),
-    ("the batch is not posted", "Port.roc", "pen.post(port.id, step, batch)", "pen.post(port.id, step, [])"),
+    ("the mail of every port is read", "Port.roc", "if r.tag == id and", "if Bool.True and"),
+    ("the mail of the other ports is read", "Port.roc", "if r.tag == id and", "if r.tag != id and"),
+    ("the post goes to another port", "Port.roc", "pen.post(id, next.shl_wrap(step_bits).bitwise_or(step), batch)", "pen.post(0, next.shl_wrap(step_bits).bitwise_or(step), batch)"),
+    ("the stamp is not the step", "Port.roc", "pen.post(id, next.shl_wrap(step_bits).bitwise_or(step), batch)", "pen.post(id, next.shl_wrap(step_bits).bitwise_or(step + 1), batch)"),
+    ("the batch is not posted", "Port.roc", "pen.post(id, next.shl_wrap(step_bits).bitwise_or(step), batch)", "pen.post(id, next.shl_wrap(step_bits).bitwise_or(step), [])"),
+    ("a loaded world has the number of the old one", "Port.roc", "Next(Setup(_), _) => world + 1", "Next(Setup(_), _) => world"),
+    ("each post has a new world number", "Port.roc", "_ => world\n", "_ => world + 1\n"),
+    ("the answers of an older world are read", "Port.roc", "if r.tag == id and r.stamp.shr_zf_wrap(step_bits) == world {", "if r.tag == id {"),
     ("a lost answer reads as done", "Port.roc", "status: r.status,", "status: 200,"),
-    ("the arrival loses its stamp", "Port.roc", "stamp: r.stamp,", "stamp: 0,"),
+    ("the arrival loses its stamp", "Port.roc", "stamp: r.stamp.bitwise_and(step_mask),", "stamp: 0,"),
     ("the arrival loses its offset", "Port.roc", "at: r.at,", "at: 0,"),
     ("the arrival loses its length", "Port.roc", "len: r.len }", "len: 0 }"),
     ("the service forgets its world", "Service.roc", "({ world: world2, out: out2, consts: bytes, forks: bounds }, got)", "({ world, out: out2, consts: bytes, forks: bounds }, got)"),

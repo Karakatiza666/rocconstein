@@ -16,7 +16,7 @@ import Slow
 ## starts from the world of a new game, and the save replaces the parts that it holds:
 ##
 ##     Reload.game(state, {
-##         fresh: |{}| new_world(seed, port),
+##         fresh: |{}| new_world(seed, Sim.backend_of(state.user.sim)),
 ##         read: |base| Save.read_game(sections({}), base, file),
 ##         rejoin: [Reload.joints(sim, |g| make_ropes(Bodies.embody(g, crates, sim)))],
 ##     })
@@ -46,8 +46,8 @@ Reload :: [].{
 	##
 	## `fresh`: the world as a new game builds it. Its entities must wait for their bodies
 	## (`Body.new` with `spawn`, not `Bodies.spawn`), because a store of the file replaces them and
-	## a body that they had would stay. With a physics world in a worker, `fresh` takes the port of
-	## a new service.
+	## a body that they had would stay. With a physics world in a worker, `fresh` takes the backend
+	## of the running world (`Sim.backend_of`), so the load uses the same service (`Port`).
 	##
 	## `rejoin`: the joints between the loaded entities, made before the first step. `[]` when the
 	## game makes none.

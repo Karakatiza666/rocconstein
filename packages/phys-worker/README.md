@@ -6,7 +6,7 @@ The CPU world in a Worker service: `Port` on the main thread and `Service` in th
 
 | Limit | Value |
 | --- | --- |
-| Worlds in one service | one; each `Sim` needs a port of its own |
+| Worlds in one service | one at a time: two that run need two ports, and a load takes the port of the running one (`Sim.backend_of`), where the new world starts empty |
 | Body count and features | those of `phys-cpu` (4,096 bodies), with its joints, loaded geometry and characters |
 | Result delay | an answer arrives in a later turn |
 | Lost service | its steps read `Lost` |

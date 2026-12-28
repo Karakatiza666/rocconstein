@@ -114,6 +114,19 @@ expect {
 	}
 }
 
+# A new world on the backend of another world has none of its bodies, as after a load: a wall of
+# the old one is not there.
+expect {
+	wall = { ..slab, shape: Box({ hx: 3.0, hy: 0.2, hz: 3.0 }), at: { ..Phys.identity, y: 1.0 } }
+	(one, _) = started(conf).add(ball)
+	# In a slot that the new world does not fill.
+	(old, _) = one.add(wall)
+	(ran, _) = frames(old, 3)
+	(fresh, got) = (Sim.start(conf, ran.backend_of()) ?? crash "refused").add({ ..ball, at: { ..Phys.identity, y: 3.0 } })
+	(fell, _) = frames(fresh, 60)
+	height(fell.turn(Vsync).take({}).gate().0, got ?? Phys.Body.make(9, 9)) < 0.0
+}
+
 hashes : Sim(Inline) -> List(U64)
 hashes = |s| [5, 6, 7].map(|n| s.hash(n) ?? 0)
 

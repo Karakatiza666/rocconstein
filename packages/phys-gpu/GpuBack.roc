@@ -58,7 +58,7 @@ GpuBack(b, p) :: {
 	compiled : Rg.Compiled(p),
 	caps : Phys.Caps,
 	plan : GpuBack.Plan,
-	world : { dt : F32, gx : F32, gy : F32, gz : F32, epoch : U32, grid_set : Bool },
+	world : { dt : F32, gx : F32, gy : F32, gz : F32, epoch : U32, grid_set : Bool, number : U64 },
 	shapes : List(U32),
 	large : List(U32),
 	dslot : List(U32),
@@ -399,7 +399,10 @@ GpuBack(b, p) :: {
 		}
 
 	## Hand over the batch of `step`: the writes of its records, the passes and one `ReadBuffer`
-	## of the result (tag of the options, stamp = the step).
+	## of the result (tag of the options, stamp = the number of the world
+	## above bit 32, and the step). A load uses the same backend (`Sim.backend_of` of the running
+	## world): the first batch of the next world empties the bodies, and `take` leaves out the
+	## results of the old one.
 	send : GpuBack(b, p), e, U64, List(U8) -> (GpuBack(b, p), e)
 		where [
 			e.write_header : e, b, U64, U32 -> e,
@@ -433,6 +436,7 @@ GpuBack(b, p) :: {
 		var $dslot = dslot
 		var $drives = drives
 		var $asks = asks
+		var $number = world.number
 		var $at = Wire.first_record
 		var $more = Bool.True
 		while $more {
@@ -445,6 +449,19 @@ GpuBack(b, p) :: {
 							$gx = s.gravity.x
 							$gy = s.gravity.y
 							$gz = s.gravity.z
+							# The first batch of a world. After another world, as after a load on
+							# this backend, the bodies of that one go.
+							$number = $number + 1
+							var $slot = 0.U32
+							while $slot < (if (world.grid_set) n else 0) {
+								if ($shapes.get(sw.to_u64() * $slot.to_u64()) ?? 0) != 0 {
+									$shapes = set_shape($shapes, $slot, List.repeat(0, sw.to_u64()))
+									$pen = put_shape(st, $pen, $shapes, $slot, sw)
+									$pen = st.put($pen, stream_contact, $slot).u32(0).u32(0)
+								}
+								$slot = $slot + 1
+							}
+							$large = $large.clear()
 						}
 						Spawn(r) =>
 							if r.slot < n {
@@ -625,7 +642,7 @@ GpuBack(b, p) :: {
 					p1 = copy(pen2, stream_pose_out, pl.pose_at, if (pl.pose_cap == 0) 0 else 4 * pl.pose_words.to_u64() * n.to_u64())
 					p2 = copy(p1, stream_event_out, pl.event_at, events)
 					p3 = copy(p2, stream_answers, pl.answer_at, 4 * Layout.answer_words * pl.asks_cap.to_u64())
-					p3.read_buffer(result.buf, 0, pl.bytes, { tag: o.tag, stamp: step })
+					p3.read_buffer(result.buf, 0, pl.bytes, { tag: o.tag, stamp: $number.shl_wrap(32).bitwise_or(step) })
 				}
 				Err(_) => pen2
 			}
@@ -634,7 +651,7 @@ GpuBack(b, p) :: {
 			compiled,
 			caps: able,
 			plan: pl,
-			world: { dt: $dt, gx: $gx, gy: $gy, gz: $gz, epoch, grid_set: Bool.True },
+			world: { dt: $dt, gx: $gx, gy: $gy, gz: $gz, epoch, grid_set: Bool.True, number: $number },
 			shapes: $shapes,
 			large: $large,
 			dslot: $dslot,
@@ -653,7 +670,8 @@ GpuBack(b, p) :: {
 		]
 	take = |back, arrivals, acc, f| {
 		tag = back.plan.opts.tag
-		got = arrivals.fold(acc, |s, r| if (r.tag == tag) f(s, { stamp: r.stamp, status: r.status, at: r.at, len: r.len }, arrivals) else s)
+		number = back.world.number
+		got = arrivals.fold(acc, |s, r| if (r.tag == tag and r.stamp.shr_zf_wrap(32) == number) f(s, { stamp: r.stamp.bitwise_and(0xFFFF_FFFF), status: r.status, at: r.at, len: r.len }, arrivals) else s)
 		(back, got)
 	}
 }
@@ -801,7 +819,7 @@ make = |st, compiled, pl, readback_bytes| {
 			readback_bytes,
 		},
 		plan: pl,
-		world: { dt: pl.dt, gx: pl.gravity.x, gy: pl.gravity.y, gz: pl.gravity.z, epoch: 0, grid_set: Bool.False },
+		world: { dt: pl.dt, gx: pl.gravity.x, gy: pl.gravity.y, gz: pl.gravity.z, epoch: 0, grid_set: Bool.False, number: 0 },
 		shapes: List.repeat(0, n * shape_stride(pl).to_u64()),
 		large: List.with_capacity(16),
 		dslot: List.repeat(0, n),
@@ -993,6 +1011,23 @@ expect {
 	s = view(ticks(r0, 10))
 	p = pose_of(s, b)
 	s.view_step() == 10 and close(p.x, 5.0, 0.0) and close(p.y, 9.945, 0.0001) and p.qw == 1.0 and s.hold_count() == 0
+}
+
+# A new world on the backend of another world has none of its bodies and takes none of its
+# results.
+expect {
+	(r0, a) = add(begin(flat(4), opts), ball(5.0, 10.0, 0.5))
+	# A wall in one cell, in a slot that the new world does not fill.
+	(r1, _) = add(r0, slab(5.0, 4.0, 0.6, 0.4))
+	old = ticks(r1, 1)
+	fresh = Sim.start(flat(4), old.sim.backend_of()) ?? crash "start"
+	(r2, b) = add({ ..old, sim: fresh, arrivals: Cpu.Arrivals.from_bytes([1, 0, 0, 0]) }, ball(5.0, 7.0, 0.5))
+	sent = tick(r2, |x| x)
+	# The result of step 1 of the old world arrives after the new one sent its step 1.
+	late = view({ ..sent, arrivals: old.arrivals })
+	# 0.9 s: the ball falls 4 m, through the place of the old wall.
+	s = view(ticks(sent, 90))
+	a == b and late.view_step() == 0 and pose_of(s, b).y < 3.5
 }
 
 # Fixed(1) on the CPU executor: the result of step m is the view of step m + 1, with no hold.
@@ -1278,7 +1313,7 @@ expect {
 	l = Layout.fixed({ poses: 4, events: 16, answers: 4, velocities: Bool.False })
 	got = r1.arrivals.fold([], |acc, a| acc.append((a.tag, a.stamp, a.status, a.len)))
 	w = |k| r1.arrivals.u32_at(32 + 4 + 4 * k)
-	got == [(opts.tag, 2, 200, Phys.result_bytes(c).to_u32_wrap())] and w(0) == Wire.result_magic and w(1) == 2 and w(6) == 1 and w(9).to_u64() == l.pose_at and w(10).to_u64() == l.event_at and w(11).to_u64() == l.answer_at and w(12) == 0
+	got == [(opts.tag, 0x1_0000_0002, 200, Phys.result_bytes(c).to_u32_wrap())] and w(0) == Wire.result_magic and w(1) == 2 and w(6) == 1 and w(9).to_u64() == l.pose_at and w(10).to_u64() == l.event_at and w(11).to_u64() == l.answer_at and w(12) == 0
 }
 
 # Reporting: only bodies with `report` are in the poses; NoPoses: none.

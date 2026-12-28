@@ -4,6 +4,7 @@
 PACKAGE = "packages/phys-cpu"
 
 MUTANTS = [
+    ('a new world keeps the bodies of the old one', 'CpuWorld.roc', 'if world.step == 0 {', 'if Bool.True {'),
     ('a held world runs on', '../phys/Sim.roc', 'waits_for_release = |s| s.world.side.mark != 0 and s.build.step > s.world.side.mark', 'waits_for_release = |_| False'),
     ('release keeps the hold', '../phys/Sim.roc', 'side: { ..side, mark: 0 } }, build, seen }', 'side }, build, seen }'),
     ('a state with records that wait is frozen', '../phys/Sim.roc', 'or s.build.out.len() != Wire.first_record or', 'or'),

@@ -22,7 +22,7 @@ Narrow :: [].{
 	## A solver point: bodies `a`, `b` (slots, or solver indices in a part of the solve), the
 	## arms, the normal and tangents, the masses, the bias velocity and the impulses. `kind`:
 	## `touching`, or a point of a joint (`Joints`). `most`: the largest impulse of a `driven`
-	## point. `soft`: how much a spring gives way, against the mass of the point (0: not at all).
+	## point. `soft`: the softness of a spring as a share of the inverse mass of the point (0: rigid).
 	Contact : {
 		a : U32,
 		b : U32,

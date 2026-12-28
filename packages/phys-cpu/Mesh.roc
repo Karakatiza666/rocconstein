@@ -655,3 +655,22 @@ expect {
 	d = Mesh.data({ ..floor, triangles: [] })
 	walked(d, { lo: { x: -1.0, y: -1.0, z: -1.0 }, hi: { x: 1.0, y: 1.0, z: 1.0 } }) == []
 }
+
+# An id between two others is missing. The span of a square has all four corners.
+expect {
+	one = |id| { id, points: [], triangles: [] }
+	t = Mesh.table([one(3), one(1)])
+	Mesh.find(t, 2).is_err() and Mesh.find(t, 4).is_err() and Mesh.find(t, 3).is_ok() and Mesh.find(t, 1).is_ok()
+}
+
+expect {
+	at = |heights| {
+		data = heights.fold([], |b, h| Wire.put_f32(b, h))
+		handle = Phys.Geometry.make(0, 0)
+		match Mesh.get(Mesh.load(Mesh.sized(Mesh.table([]), 1), handle, Heights({ side: 2, step: 1.0 }), data, 0, data.len()), Loaded(handle)) {
+			Grid(g) => Mesh.span(g, 0, 0)
+			_ => (99.0, 99.0)
+		}
+	}
+	at([0.0, 0.0, 0.0, 5.0]) == (0.0, 5.0) and at([5.0, 5.0, 5.0, 1.0]) == (1.0, 5.0) and at([1.0, 2.0, 3.0, 2.0]) == (1.0, 3.0)
+}

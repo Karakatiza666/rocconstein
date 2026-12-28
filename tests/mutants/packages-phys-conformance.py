@@ -58,4 +58,13 @@ MUTANTS = [
     ("Auto drops the inline answers", "../phys-auto/Auto.roc", "Inline.take(main, mail, acc, |s, arrival, bytes| f(s, arrival, Src.bytes(bytes)))", "Inline.take(main, mail, acc, |s, _, _| s)"),
     ("Auto keeps the inline world of the last step", "../phys-auto/Auto.roc", "({ on, gpu, port, main: main2 }, pen2)", "({ on, gpu, port, main }, pen2)"),
     ("Auto keeps the GPU world of the last step", "../phys-auto/Auto.roc", "({ on, gpu: Ok(g2), port, main }, pen2)", "({ on, gpu, port, main }, pen2)"),
+    ("bits ignore the ground flag", "Compare.roc", "$w.append(b.id).append(if (b.grounded) 1 else 0)", "$w.append(b.id)"),
+    ("the descent is flat", "Scenes.roc", "Descent => walks_on(s, [ramp(30.0)", "Descent => walks_on(s, [ramp(0.0)"),
+    ("the steep slope is gentle", "Scenes.roc", "TooSteep => walks_on(s, [ramp(60.0)", "TooSteep => walks_on(s, [ramp(20.0)"),
+    ("the high step is low", "Scenes.roc", "solid_box(3.0, 0.175, 1.0, at(4.0, 0.175, 2.0))", "solid_box(3.0, 0.15, 1.0, at(4.0, 0.15, 2.0))"),
+    ("the thin floor is not there", "Scenes.roc", "solid_box(3.0, 0.01, 3.0, at(0.0, 0.0, 0.0))", "solid_box(3.0, 0.01, 3.0, at(9.0, 0.0, 0.0))"),
+    ("the roof is high", "Scenes.roc", "solid_box(9.0, 0.1, 9.0, at(0.0, 2.4, 0.0))", "solid_box(9.0, 0.1, 9.0, at(0.0, 9.4, 0.0))"),
+    ("the notch is a slope", "Scenes.roc", "hiker(-0.4, 3.0), ramp(-60.0)]", "hiker(-0.4, 3.0)]"),
+    ("the land stays loaded", "Scenes.roc", "s.unload(Phys.Geometry.make(0, 0))", "s"),
+    ("the weak rope is strong", "Scenes.roc", "Impulse(0.01)", "Impulse(100.0)"),
 ]

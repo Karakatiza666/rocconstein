@@ -462,8 +462,8 @@ solve_all = |solv, contacts, order, lock| {
 				$contacts = $contacts.set(k, c1) ?? []
 			}
 		}
-		# An error of a chain moves one joint further with each point, so the joints get more
-		# turns than the contacts: back and forth along the order.
+		# One turn moves the correction of a chain by one joint against the order, so the joints
+		# get more turns than the contacts, in alternating directions.
 		if $joined {
 			var $turn = 0.U64
 			while $turn < Solve.joint_turns {

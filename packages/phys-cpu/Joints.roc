@@ -359,7 +359,8 @@ anchors = |out, pair, held| {
 	out.append(with_impulse(point(pair, Narrow.pinned, row_lin, n, push_back * len / pair.dt), held))
 }
 
-## A limit with `room` left, which a relative speed of at least `vmin` along n keeps.
+## A limit with `room` left: the bodies may close at most that room in this step. n points away
+## from the limit.
 limit : List(Narrow.Contact), Pair, U32, U32, V, F32, F32, F32 -> List(Narrow.Contact)
 limit = |out, pair, kind, row, n, room, speed, held| {
 	if room > near and room > 2.0 * speed.abs() * pair.dt {
@@ -453,7 +454,7 @@ stretched = |out, pair, spring, row, n, by, held| {
 	}
 }
 
-## A spring as a point: the speed that it wants at `by` from its rest, and how much it gives way
+## A spring as a point: the target speed at the distance `by` from its rest, and the softness
 ## (`Narrow.Contact.soft`). This is the implicit step of a damped spring, so any stiffness is
 ## stable.
 spring_of : Phys.Spring, F32, F32 -> [Loose, Rate({ vmin : F32, soft : F32 })]

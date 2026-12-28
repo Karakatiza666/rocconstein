@@ -1132,7 +1132,7 @@ read_batch = |r, grid, near0, joints0, batch, n, replay| {
 							$alive = $alive.clear()
 							$dirty = True
 							$grid_ok = False
-							# One more, at rest: the world as the body of a joint.
+							# The extra body is at rest. It stands for the world in a joint with `World`.
 							$solv = List.repeat(no_solv, cap + 1)
 							$joints = Joints.sized(Joints.none, s.joints_cap.to_u64())
 						}
@@ -1217,7 +1217,7 @@ read_batch = |r, grid, near0, joints0, batch, n, replay| {
 						$hot = h
 						$cold = c
 						$near = nr
-						# A step that runs again finds the geometry that it loaded the first time.
+						# A replayed step uses the geometry that its first run loaded.
 						again = if (replay) Mesh.revive($meshes, l.geometry) else Err(Missing)
 						$meshes =
 							match again {
@@ -1317,7 +1317,7 @@ wake_pair = |hot, cold, joint|
 		None => (hot, cold)
 	}
 
-## The joints of a body that goes away go too, and the bodies at their other ends wake.
+## Removes the joints of a body that is removed, and wakes the bodies at their other ends.
 leave : Bodies.Hot, Bodies.Cold, Joints.Table, U32 -> (Bodies.Hot, Bodies.Cold, Joints.Table)
 leave = |hot, cold, joints, slot| {
 	var $hot = hot
@@ -1343,9 +1343,9 @@ leave = |hot, cold, joints, slot| {
 	($hot, $cold, $joints)
 }
 
-## Joined bodies are awake together: a body that moves wakes those at the other ends of its
-## joints, and they wake the next ones. A kinematic body moves when it did in the step before or
-## has a drive (`rows`) in this one.
+## Joined bodies are awake together. A body that moves wakes the bodies at the other ends of its
+## joints, and those wake the next ones. A kinematic body counts as moving when it has a velocity
+## from the step before or a drive (`rows`) in this step.
 wake_joined : Bodies.Hot, Bodies.Cold, Joints.Table, List(Bodies.Drive) -> (Bodies.Hot, Bodies.Cold)
 wake_joined = |hot, cold, joints, rows| {
 	var $hot = hot
@@ -1387,7 +1387,8 @@ is_moving = |hot, cold, rows, i| {
 	(cold.kind.get(i) ?? 0) == kind_dynamic or (hot.v.get(i) ?? zero) != zero or (hot.w.get(i) ?? zero) != zero or rows.any(|r| r.slot.to_u64() == i)
 }
 
-## Wakes the bodies at the bodies with the geometry of this slot, which goes away.
+## Wakes the bodies that touch a body with the geometry of this slot, before the geometry is
+## removed or replaced.
 wake_on : Bodies.Hot, Bodies.Cold, CpuWorld.Near, List(U32), Broad.Grid, U32 -> (Bodies.Hot, Bodies.Cold, CpuWorld.Near)
 wake_on = |hot, cold, near, alive, grid, slot| {
 	{ p, q, v, w, lo, hi, flags: flags0, layer, mask } = hot
@@ -1716,7 +1717,7 @@ warm = |contacts, cache, gen| {
 ## The cache of the next step: the points of now with their impulses, and the points of the
 ## pairs of the cache whose bodies both rest (no pair of them was tested), in key order. A
 ## point with a character is not kept.
-## `count`: the points of `contacts` that are no joints.
+## `count`: the number of points in `contacts` before those of the joints.
 ## The rows go into `spare` (cleared); the old cache comes back as the next spare.
 keep_cache : List(CpuWorld.Cached), List(CpuWorld.Cached), List(CpuWorld.Contact), U64, List(U8), Bodies.Cold -> (List(CpuWorld.Cached), List(CpuWorld.Cached))
 keep_cache = |cache, spare, contacts, count, flags, cold| {
@@ -2071,8 +2072,8 @@ write_poses = |out, hot, cold, alive, set| {
 	$out
 }
 
-## The joints that broke in this step go, each with its `Broke` event, by joint slot. A joint
-## without room for its event stays. Also gives the number of events.
+## Removes the joints that broke in this step and writes their `Broke` events, by joint slot. A
+## joint without room for its event stays. Also gives the number of events.
 break_joints : Wire.Writer, Joints.Table, List(CpuWorld.Contact), U64, U64 -> (Wire.Writer, Joints.Table, U64)
 break_joints = |out, joints, contacts, first, cap| {
 	var $out = out
@@ -3299,6 +3300,13 @@ expect {
 	about(sunk(flat_grid), 0.5, 0.05) and sunk(flat_mesh) < -0.4
 }
 
+# The parts of a step know that a grid is solid.
+expect {
+	sunk = stepped(ball_on_flat(flat_grid), |b| Wire.put_drive(b, 1, 0, Place({ ..Phys.identity, x: 3.1, y: -0.2, z: 3.2 })))
+	parts = sunk.run_with(Wire.put_batch_head([], sunk.step + 1, 0), Wire.Writer.new(4096), split_all).0
+	bodies_of(parts) == bodies_of(idle(sunk, 1)) and body_of(parts, 1).v.y > 0.0
+}
+
 # A snapshot names the loaded geometry. A world without that geometry refuses it.
 expect {
 	w = ball_on_flat(flat_grid)
@@ -3603,7 +3611,7 @@ rig = |forks, steps| {
 			tie(2, 3, Ball({ swing: 0.5, twist: 0.3 })),
 		),
 		Phys.Joint.make(1, 0),
-		{ ..tie(5, 6, Rope({ min: 0.2, max: 0.9, spring: Soft({ hertz: 4.0, damping: 0.5 }) })), collide: True },
+		{ ..tie(5, 6, Rope({ min: 0.4, max: 0.6, spring: Soft({ hertz: 4.0, damping: 0.5 }) })), collide: True },
 	)
 	var $w = CpuWorld.new([]).run_with(first, Wire.Writer.new(4096), forks).0
 	var $all = [$w]

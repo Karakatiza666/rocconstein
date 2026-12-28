@@ -39,8 +39,8 @@ MUTANTS = [
     ("a plus without a wish", "Pen.roc", "f.plus and f.value > 0", "f.value > 0"),
     ("the sign has no width", "Pen.roc", " + way(sign) + way(point), font }", " + way(point), font }"),
     ("nine digits at most", "Pen.roc", "if (value < 10) n", "if (value < 10 or n == 9) n"),
-    ("the point is one digit off", "Pen.roc", "i + 1 == d.decimals", "i == d.decimals"),
-    ("the point takes no room", "Pen.roc", "book, line, dot, d, i + 1, rest // 10)", "book, line, start, d, i + 1, rest // 10)"),
+    ("the point is one digit off", "Pen.roc", "$i + 1 == d.decimals", "$i == d.decimals"),
+    ("the point takes no room", "Pen.roc", "\t\t\t$end = start - way(d.point)\n\t\t\t$out = glyph($out, line, d.point, $end)", "\t\t\t$out = glyph($out, line, d.point, start - way(d.point))"),
     # Draw.roc
     ("sprites write their depth", "Draw.roc", "if (is_late(phase)) Over else Blend(0), Premultiplied", "if (is_late(phase)) Over else Opaque, Premultiplied"),
     ("the fields have 4 bytes a texel", "Draw.roc", "page(built.field_layers, R8)", "page(built.field_layers, Rgba8)"),

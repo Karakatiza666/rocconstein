@@ -203,13 +203,17 @@ glyph = |out, line, entry, x| {
 
 # The entries from `i` to `end` of the runs of the book.
 entries : Stage.Bytes, Book, Line, I32, U32, U32 -> Stage.Bytes
-entries = |out, book, line, x, i, end|
-	if i >= end {
-		out
-	} else {
-		entry = book.entry(i)
-		entries(glyph(out, line, entry, x + way(entry)), book, line, x, i + 1, end)
+entries = |out0, book, line, x, i0, end| {
+	# A loop for the reason of `put_figure`.
+	var $out = out0
+	var $i = i0
+	while $i < end {
+		entry = book.entry($i)
+		$out = glyph($out, line, entry, x + way(entry))
+		$i = $i + 1
 	}
+	$out
+}
 
 # A number before it is written. `digits` counts the zeros before a point as well.
 Digits : { value : U64, digits : U32, decimals : U32, sign : U32, point : U32, step : I32, count : U32, width : I32, font : U32 }
@@ -234,20 +238,28 @@ digits_of = |value, n| if (value < 10) n else digits_of(value // 10, n + 1)
 # Write a number from its last digit to its first. `end` is where digit `i`, counted from the
 # last, ends on the line.
 put_figure : Stage.Bytes, Book, Line, I32, Digits, U32, U64 -> Stage.Bytes
-put_figure = |out, book, line, end, d, i, rest|
+put_figure = |out0, book, line, end0, d, i0, rest0| {
 	if d.step == 0 {
-		out
-	} else if i == d.digits {
-		glyph(out, line, d.sign, end - way(d.sign))
-	} else {
-		entry = book.ascii(d.font, 48 + (rest % 10).to_u32_wrap())
-		start = end - d.step
-		# In the middle of its room.
-		next = glyph(out, line, entry, start + (d.step - way(entry)) // 2)
-		if d.decimals > 0 and i + 1 == d.decimals {
-			dot = start - way(d.point)
-			put_figure(glyph(next, line, d.point, dot), book, line, dot, d, i + 1, rest // 10)
-		} else {
-			put_figure(next, book, line, start, d, i + 1, rest // 10)
-		}
+		return out0
 	}
+	# A loop and not a recursion. When the app has one call of a recursion that reads the book,
+	# nightly-2026-12-16 copies the frame there.
+	var $out = out0
+	var $end = end0
+	var $i = i0
+	var $rest = rest0
+	while $i < d.digits {
+		entry = book.ascii(d.font, 48 + ($rest % 10).to_u32_wrap())
+		start = $end - d.step
+		# In the middle of its room.
+		$out = glyph($out, line, entry, start + (d.step - way(entry)) // 2)
+		$end = start
+		if d.decimals > 0 and $i + 1 == d.decimals {
+			$end = start - way(d.point)
+			$out = glyph($out, line, d.point, $end)
+		}
+		$i = $i + 1
+		$rest = $rest // 10
+	}
+	glyph($out, line, d.sign, $end - way(d.sign))
+}

@@ -1,5 +1,6 @@
 import phys.Phys
 import phys.Sim
+import cpu.Inline
 import rb.Game
 import rb.Store
 import Bodies
@@ -192,4 +193,116 @@ expect {
 	early = Replay.play_from(test_spec, again, 40, inputs, Loop.lend({}, Open, Vsync, {}, [])).0
 	run.user.note.len() == 20 and run.user.note.view_at(20) != Free and Game.tick(replayed) == 50 and seen(replayed) == seen(run)
 		and Game.tick(early) == 30
+}
+
+# A load with the state of the physics world, on `Inline`.
+
+H : { sim : Sim(Inline), orbs : Store(Orb) }
+
+Y : Loop.Lent({}, {}, {})
+
+held_sim : Game.Lens(H, Sim(Inline), b, c)
+held_sim = |w, b, f| {
+	(a, c) = f(w.sim, b)
+	({ ..w, sim: a }, c)
+}
+
+held_orbs : Game.Lens(H, Store(Orb), b, c)
+held_orbs = |w, b, f| {
+	(a, c) = f(w.orbs, b)
+	({ ..w, orbs: a }, c)
+}
+
+held_spec : Game.Spec(H, F32, {}, [Nothing], Y)
+held_spec = {
+	step_ns: 16666667,
+	max_steps: 1,
+	events: 4,
+	cues: { room: 4, window: 0 },
+	stores: [Game.store3("orbs", held_orbs)],
+	phases: [
+		Loop.contacts("contacts", held_sim, |g, _, _| g),
+		Bodies.follow("follow", held_orbs, held_sim),
+		Game.each("kick", held_orbs, kick),
+		Bodies.drive("drive", held_orbs, held_sim),
+		Loop.seal("seal", held_sim),
+	],
+	huds: [],
+	merge: |a, _| a,
+}
+
+held_world : {} -> H
+held_world = |{}| {
+	sim = Sim.start({ ..Phys.config(8), joints_cap: 2, out: { poses: All, velocities: True } }, Inline.new([])) ?? crash "refused"
+	empty : Store(Orb)
+	empty = Store.with_capacity3(4)
+	{ sim: sim.add({ ..Phys.solid(Box({ hx: 20, hy: 1, hz: 20 }), { ..Phys.identity, y: -1 }), kind: Static }).0, orbs: empty }
+}
+
+# Ropes for the hung orbs, unless the world resumed with them.
+held_ropes : Game.World(H, {}, [Nothing]) -> Game.World(H, {}, [Nothing])
+held_ropes = |g0| {
+	g = Bodies.embody(g0, held_orbs, held_sim)
+	hung = if (g.read(|w| w.sim.resumed())) [] else g.read(|w| w.orbs.fold([], |l, _, o| if (o.hung) l.append(o.body) else l))
+	g.over(held_sim, |sim| hung.fold(sim, |s, body| match body.id() {
+		Ok(id) => s.join({ a: id, b: World, on_a: Phys.identity, on_b: { ..Phys.identity, y: 6 }, kind: Rope({ min: 0, max: 1, spring: Hard }), collide: False, break_at: Never }).0
+		Err(_) => s
+	}))
+}
+
+Hs : Game.State(H, F32, {}, [Nothing])
+
+held_game : {} -> Hs
+held_game = |{}| Game.between(Game.start(held_spec, held_world({})), |g| held_ropes(g.spawn3(held_orbs, orb(0, True)).spawn3(held_orbs, orb(4, False))))
+
+held_to : Hs, U64 -> Hs
+held_to = |state, end|
+	if (Game.tick(state) >= end) state else held_to(Game.one(held_spec, state, input(Game.tick(state) + 1), Loop.lend({}, {}, Vsync, {}, [])).0, end)
+
+# The game after step `n`, with the state of its world as a save holds it.
+held_save : U64 -> (Hs, List(U8))
+held_save = |n| {
+	before = held_to(held_game({}), n - 1)
+	held = held_to({ ..before, user: { ..before.user, sim: before.user.sim.checkpoint() } }, n)
+	({ ..held, user: { ..held.user, sim: held.user.sim.release() } }, held.user.sim.freeze() ?? [])
+}
+
+held_load : Hs, List(U8) -> Hs
+held_load = |saved, bytes| {
+	kept = saved.user.orbs.fold([], |l, _, o| l.append(saved_and_loaded(o)))
+	got = Reload.game(held_game({}), {
+		fresh: held_world,
+		read: |base| {
+			sim = base.user.sim.resume(bytes) ?? base.user.sim
+			user = { sim, orbs: kept.fold(base.user.orbs, |s, o| s.spawn3(o).0) }
+			read : Try(Hs, [Refused])
+			read = Ok(Game.load(base, { user, events: saved.events }, Game.tick(saved)))
+			read
+		},
+		rejoin: held_ropes,
+	})
+	got ?? crash "refused"
+}
+
+held_seen : Hs -> List((Phys.Pose, Body.Vec, Try(Phys.Body, [Waits])))
+held_seen = |s| s.user.orbs.fold([], |l, _, o| l.append((o.body.at, o.body.v, o.body.id())))
+
+# With the state of the world, the entities of a save keep their bodies and the run has the same
+# bits. Without it they get new ones, with the pose and velocity of the step before.
+expect {
+	(saved, bytes) = held_save(30)
+	want = held_seen(held_to(saved, 90))
+	exact = held_to(held_load(saved, bytes), 90)
+	rough = held_to(held_load(saved, []), 90)
+	!bytes.is_empty() and held_seen(exact) == want and held_seen(rough).len() == want.len() and held_seen(rough) != want
+}
+
+# The ropes are those of the saved world, not two of them, and a game saved again loads again.
+expect {
+	(saved, bytes) = held_save(30)
+	loaded = held_load(saved, bytes)
+	spec : Phys.JointSpec
+	spec = { a: Phys.Body.make(1, 0), b: World, on_a: Phys.identity, on_b: Phys.identity, kind: Ball({ swing: 3, twist: 3 }), collide: False, break_at: Never }
+	joined = loaded.user.sim.join(spec).1
+	loaded.user.sim.resumed() and joined == Ok(Phys.Joint.make(1, 0))
 }

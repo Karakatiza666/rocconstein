@@ -16,9 +16,11 @@ import core.Late
 import math.Vec3
 import Cast
 import Fake
+import Frozen
 import Phys
 import Ring
 import Slots
+import Snapshot
 import Wire
 
 Sim(b) :: {
@@ -27,7 +29,11 @@ Sim(b) :: {
 	seen : Sim.Seen,
 }.{
 
-	World(b) : { backend : b, limits : Phys.Config, able : Phys.Caps }
+	World(b) : { backend : b, limits : Phys.Config, able : Phys.Caps, side : Sim.Side }
+
+	## `mark`: the step of a `checkpoint`, 0 for none. `prelude`: after `resume`, the first batch
+	## of the new world, which goes out before the step.
+	Side : { mark : U64, prelude : List(U8) }
 
 	## The step being built. `ids`: the next ask id. `asks`: the asks of this step.
 	Build : { step : U64, epoch : U32, out : List(U8), bodies : Slots(Sim.Placed), joints : Slots(Sim.Joined), geometry : Slots({}), ids : U32, asks : U32, tickets : U32 }
@@ -67,7 +73,7 @@ Sim(b) :: {
 		nothing = { shape: Sphere({ r: 0.0 }), layer: 0, at: Phys.identity }
 		no_joint = { a: Phys.Body.make(0, 0), b: World, has_motor: False }
 		Ok({
-			world: { backend, limits: wanted, able },
+			world: { backend, limits: wanted, able, side: { mark: 0, prelude: [] } },
 			build: { step: 1, epoch: 0, out, bodies: Slots.new(wanted.capacity, if (wanted.keep == 0) 0 else wanted.keep.to_u64() + 2, nothing), joints: Slots.new(wanted.joints_cap, 0, no_joint), geometry: Slots.new(wanted.geometry_cap, wanted.history.to_u64(), {}), ids: 0, asks: 0, tickets: 0 },
 			seen: {
 				late,
@@ -283,9 +289,13 @@ Sim(b) :: {
 	seal : Sim(b), p -> (Sim(b), p) where [b.send : b, p, U64, List(U8) -> (b, p)]
 	seal = |s, pen| {
 		{ world, build, seen } = s
-		{ backend, limits, able } = world
+		{ backend: before, limits, able, side } = world
+		{ mark, prelude } = side
 		{ step, epoch, out, bodies, joints, geometry, ids, asks, tickets } = build
 		{ late, ring, asked, view, from, done, broke_from, snapshot: stored } = seen
+		# The result of the prelude has the step of a held row and no higher epoch, so it is
+		# ignored.
+		(backend, pen1) = if (prelude.is_empty()) (before, pen) else before.send(pen, step - 1, prelude)
 		# `Full` or `Stale` cannot come when each step has a gate; the result is then lost.
 		late2 =
 			match late.ask(step) {
@@ -293,12 +303,12 @@ Sim(b) :: {
 				Err(_) => late
 			}
 		asked2 = asked.set(step % asked.len(), { step, first: ids.minus_wrap(asks), count: asks }) ?? []
-		(backend2, pen2) = backend.send(pen, step, out)
+		(backend2, pen2) = backend.send(pen1, step, out)
 		next = step + 1
 		out2 = Wire.put_batch_head(out.clear(), next, epoch)
 		(
 			{
-				world: { backend: backend2, limits, able },
+				world: { backend: backend2, limits, able, side: { mark, prelude: [] } },
 				build: { step: next, epoch, out: out2, bodies, joints, geometry, ids, asks: 0, tickets },
 				seen: { late: late2, ring, asked: asked2, view, from, done, broke_from, snapshot: stored },
 			},
@@ -323,11 +333,11 @@ Sim(b) :: {
 		]
 	take = |s, mail| {
 		{ world, build, seen } = s
-		{ backend, limits, able } = world
+		{ backend, limits, able, side } = world
 		sealed = build.step
 		velocities = limits.out.velocities
 		(backend2, seen2) = backend.take(mail, seen, |v, arrival, src| Sim.receive(v, arrival, src, sealed, velocities))
-		{ world: { backend: backend2, limits, able }, build, seen: seen2 }
+		{ world: { backend: backend2, limits, able, side }, build, seen: seen2 }
 	}
 
 	## One arrival. `sealed`: the step being built; only steps before it have results.
@@ -404,13 +414,192 @@ Sim(b) :: {
 		({ world, build, seen: { late, ring, asked, view, from, done, broke_from, snapshot: NoSnapshot } }, stored)
 	}
 
+	## Ask for the state of this step, to save it, and hold the world after the step until
+	## `release`. So the entities of the game and the bodies stay those of one step, also when
+	## the snapshot comes some turns later, as from a Worker. It does nothing for a backend that
+	## cannot restore.
+	checkpoint : Sim(b) -> Sim(b)
+	checkpoint = |s| {
+		if !s.world.able.restore {
+			return s
+		}
+		(asked, _) = s.snapshot()
+		{ world, build, seen } = asked
+		{ backend, limits, able, side } = world
+		{ world: { backend, limits, able, side: { ..side, mark: build.step } }, build, seen }
+	}
+
+	## Let the game go on after a `checkpoint`.
+	release : Sim(b) -> Sim(b)
+	release = |s| {
+		{ world, build, seen } = s
+		{ backend, limits, able, side } = world
+		{ world: { backend, limits, able, side: { ..side, mark: 0 } }, build, seen }
+	}
+
+	## True while the snapshot of a `checkpoint` can still come: save later. It is False
+	## without a checkpoint, and when the result of the step is lost.
+	awaiting : Sim(b) -> Bool
+	awaiting = |s| {
+		mark = s.world.side.mark
+		if mark == 0 or s.has_snapshot(mark) {
+			False
+		} else {
+			mark == s.build.step or s.seen.late.pending_step(mark)
+		}
+	}
+
+	waits_for_release : Sim(b) -> Bool
+	waits_for_release = |s| s.world.side.mark != 0 and s.build.step > s.world.side.mark
+
+	has_snapshot : Sim(b), U64 -> Bool
+	has_snapshot = |s, step|
+		match s.seen.snapshot {
+			Snapshot(got) => got.step == step
+			NoSnapshot => False
+		}
+
+	## The state of a world after its `checkpoint` step, as bytes that `resume` takes.
+	## `NotReady`: no checkpoint, its snapshot is not there, or a call changed the world since
+	## the step.
+	freeze : Sim(b) -> Try(List(U8), [NotReady])
+	freeze = |s| {
+		n = s.world.side.mark
+		if n == 0 or s.build.step != n + 1 or s.build.out.len() != Wire.first_record or !s.seen.ring.holds(n) {
+			return Err(NotReady)
+		}
+		stored =
+			match s.seen.snapshot {
+				Snapshot(got) =>
+					if got.step == n {
+						got.bytes
+					} else {
+						return Err(NotReady)
+					}
+				NoSnapshot => {
+					return Err(NotReady)
+				}
+			}
+		keep = s.world.limits.keep.to_u64()
+		oldest = if (n > keep) n - keep else 1
+		var $step = if (s.seen.view != 0 and s.seen.view < oldest) s.seen.view else oldest
+		var $rows = []
+		var $asked = []
+		while $step <= n {
+			match s.seen.ring.saved($step) {
+				Ok(row) => {
+					$rows = $rows.append(row)
+				}
+				Err(_) => {}
+			}
+			match s.seen.asked.get($step % s.seen.asked.len()) {
+				Ok(a) =>
+					if a.step == $step and a.count != 0 {
+						$asked = $asked.append(a)
+					}
+				Err(_) => {}
+			}
+			$step = $step + 1
+		}
+		Ok(
+			Frozen.encode({
+				config: config_bytes(s.world.limits),
+				step: n,
+				epoch: s.build.epoch,
+				ids: s.build.ids,
+				tickets: s.build.tickets,
+				view: s.seen.view,
+				from: s.seen.from,
+				done: s.seen.done,
+				broke_from: s.seen.broke_from,
+				bodies: s.build.bodies.parts(),
+				joints: s.build.joints.parts(),
+				geometry: s.build.geometry.parts(),
+				asked: $asked,
+				rows: $rows,
+				snapshot: stored,
+			}),
+		)
+	}
+
+	## A world that goes on from the bytes of `freeze`, with the same bits. `s` is a world as a
+	## new game makes it, before its first `seal`: its config and loaded geometry must be those
+	## of the frozen world, and its bodies and joints are dropped for the saved ones. `Other`:
+	## the bytes are of another backend, version, config or geometry. `BadState`: they are
+	## damaged.
+	resume : Sim(b), List(U8) -> Try(Sim(b), [Other, BadState])
+	resume = |s, bytes| {
+		if !s.world.able.restore or s.build.step != 1 {
+			return Err(Other)
+		}
+		f = Frozen.decode(bytes).map_err(|e| if (e == Other) Other else BadState)?
+		if f.config != config_bytes(s.world.limits) {
+			return Err(Other)
+		}
+		n = f.step
+		state = Snapshot.decode(f.snapshot).map_err(|_| BadState)?
+		match Snapshot.private_for(state, s.world.able.name, s.world.able.version) {
+			Ok(_) => {}
+			Err(_) => {
+				return Err(Other)
+			}
+		}
+		{ world, build, seen } = s
+		bodies = build.bodies.from_parts(f.bodies).map_err(|_| BadState)?
+		joints = build.joints.from_parts(f.joints).map_err(|_| BadState)?
+		if f.geometry.entries.map(|e| (e.gen, e.died)) != build.geometry.parts().entries.map(|e| (e.gen, e.died)) {
+			return Err(Other)
+		}
+		geometry = build.geometry.from_parts(f.geometry).map_err(|_| BadState)?
+		if state.step != n or f.view > f.done or f.done > n or f.from > f.done + 1 or !Frozen.fits(state, bodies, joints, geometry) {
+			return Err(BadState)
+		}
+		rows = seen.asked.len()
+		var $ring = seen.ring
+		for row in f.rows {
+			if row.head.step > n or row.head.step + rows <= n {
+				return Err(BadState)
+			}
+			$ring = $ring.restore(row).map_err(|_| BadState)?
+		}
+		if !$ring.holds(n) {
+			return Err(BadState)
+		}
+		var $asked = seen.asked
+		for a in f.asked {
+			if a.step > n or a.step + rows <= n {
+				return Err(BadState)
+			}
+			$asked = $asked.set(a.step % rows, a) ?? []
+		}
+		ring = $ring
+		late = seen.late.resume({ asked: n, done: f.done, view: f.view }, |step| ring.holds(step)).map_err(|_| BadState)?
+		{ step: _, epoch: _, out, bodies: _, joints: _, geometry: _, ids: _, asks: _, tickets: _ } = build
+		prelude = Wire.patch(Wire.patch(Wire.patch(out, 4, n.to_u32_wrap()), 8, n.shr_zf_wrap(32).to_u32_wrap()), 12, 0)
+		head = Wire.put_batch_head(List.with_capacity(f.snapshot.len() + 64), n + 1, f.epoch)
+		{ backend, limits, able, side: _ } = world
+		Ok({
+			world: { backend, limits, able, side: { mark: 0, prelude } },
+			build: { step: n + 1, epoch: f.epoch, out: Wire.put_correct(head, n, f.snapshot), bodies, joints, geometry, ids: f.ids, asks: 0, tickets: f.tickets },
+			seen: { late, ring, asked: $asked, view: f.view, from: f.from, done: f.done, broke_from: f.broke_from, snapshot: NoSnapshot },
+		})
+	}
+
+	## True from a `resume` until the first `seal`: the handles of the saved world are valid, and
+	## the joints are there.
+	resumed : Sim(b) -> Bool
+	resumed = |s| !s.world.side.prelude.is_empty()
+
 	## True when `gate` does not hold.
 	can_run : Sim(b) -> Bool
-	can_run = |s| s.seen.late.can_run(s.build.step)
+	can_run = |s| !s.waits_for_release() and s.seen.late.can_run(s.build.step)
 
 	## Before gameplay step `now`. It never waits.
 	gate : Sim(b) -> (Sim(b), Sim.Gate)
 	gate = |s| {
+		if s.waits_for_release() {
+			return (s, Hold)
+		}
 		{ world, build, seen } = s
 		{ late, ring, asked, view, from, done, broke_from, snapshot: stored } = seen
 		(late2, got) = late.gate(build.step)
@@ -449,11 +638,14 @@ Sim(b) :: {
 
 	## True when `gate_view(v)` does not hold.
 	can_run_view : Sim(b), U64 -> Bool
-	can_run_view = |s, v| s.seen.late.can_run_view(v)
+	can_run_view = |s, v| !s.waits_for_release() and s.seen.late.can_run_view(v)
 
 	## `gate` of a replay: the step reads result `v`, as the recorded run did (`Late.gate_view`).
 	gate_view : Sim(b), U64 -> (Sim(b), Sim.Gate)
 	gate_view = |s, v| {
+		if s.waits_for_release() {
+			return (s, Hold)
+		}
 		{ world, build, seen } = s
 		{ late, ring, asked, view, from, done, broke_from, snapshot: stored } = seen
 		(late2, got) = late.gate_view(v)
@@ -650,6 +842,17 @@ Sim(b) :: {
 			}
 			Err(_) => Err(Gone)
 		}
+}
+
+# What two worlds must have in common to go on from each other's state.
+config_bytes : Phys.Config -> List(U8)
+config_bytes = |c| {
+	(kind, k) =
+		match c.latency {
+			Fixed(n) => (0, n)
+			WhenReady({ max }) => (1, max)
+		}
+	Wire.put(Wire.put(Wire.put(Wire.put(Wire.put_setup([], c), kind), k), c.keep), c.max_steps)
 }
 
 key_of : Phys.Body -> Slots.Key

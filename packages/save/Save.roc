@@ -3,6 +3,10 @@ import core.Events
 import core.Game
 import core.Store
 import core.Timer
+import phys.Phys
+import phys.Sim
+import phys.Snapshot
+import phys.Wire
 
 ## A save file is a list of named sections, one for each part of the world that the game keeps.
 ## The values are MessagePack, so a type can gain an optional field (`mood ?: U8`) and still read
@@ -71,6 +75,40 @@ Save :: [].{
 		units: |_| 1,
 		write: |w, from, to, out| if (from < to) encode_onto(out, get(w)) else out,
 		read: |w, payload| set(w, parse_all(payload)?),
+	}
+
+	## The state of a physics world, so that a load goes on with the same bits. Before the file
+	## is written, ask for the state with `Sim.checkpoint` and wait until `Sim.awaiting` is False;
+	## without it, the section is empty. A load into a world of another backend, version, config or
+	## geometry leaves that world as it is, and so does a damaged section: then the entities wait
+	## for new bodies. `Sim.resumed` of the loaded world says which of the two it is.
+	physics : Str, Game.Lens(w, Sim(b), List(List(U8)), List(List(U8))) -> Save.Section(w)
+	physics = |name, lens| {
+		name,
+		units: |_| 1,
+		write: |w, from, to, out|
+			if from < to {
+				got = lens(w, [], |sim, _| {
+					frozen = sim.freeze() ?? []
+					(sim, [frozen])
+				}).1
+				got.fold(out, |acc, bytes| acc.concat(bytes))
+			} else {
+				out
+			},
+		read: |w, payload|
+			if payload.is_empty() {
+				Ok(w)
+			} else {
+				Ok(
+					lens(w, [payload], |sim, given| {
+						match sim.resume(given.first() ?? []) {
+							Ok(resumed) => (resumed, [])
+							Err(_) => (sim, [])
+						}
+					}).0,
+				)
+			},
 	}
 
 	## The file of a world record.
@@ -952,3 +990,94 @@ expect {
 }
 
 expect said(Save.read(layout({}), empty({}), made([("zone", list_of(65537))]))).starts_with("zone: invalid value")
+
+# The section of a physics world. `Stub` is a backend that answers at once with a snapshot of no
+# bodies; the bits of a real world are in the tests of `game` and `phys-cpu`.
+
+Stub :: { answers : List({ stamp : U64, bytes : List(U8) }) }.{
+	caps : Stub -> Phys.Caps
+	caps = |_| {
+		name: "stub",
+		version: 1,
+		determinism: Exact,
+		dims3: True,
+		shapes: [Sphere],
+		joints: [],
+		geometry: [],
+		character: False,
+		bullet: False,
+		history: 8,
+		min_latency: 1,
+		capacity: 8,
+		restore: True,
+		readback_bytes: 0,
+	}
+
+	send : Stub, p, U64, List(U8) -> (Stub, p)
+	send = |{ answers }, pen, step, batch| {
+		out = Wire.Writer.new(64).begin(step, 0, 0)
+		var $out = out
+		var $at = Wire.first_record
+		var $more = True
+		while $more {
+			match Wire.next(batch, $at) {
+				Next(Snapshot(ticket), end) => {
+					none = { step, bodies: [], joints: [], geometry: [], private: Private({ backend: "stub", version: 1, bytes: [] }) }
+					$out = $out.snapshot(ticket, Snapshot.encode(none))
+					$at = end
+				}
+				Next(_, end) => {
+					$at = end
+				}
+				_ => {
+					$more = False
+				}
+			}
+		}
+		({ answers: answers.append({ stamp: step, bytes: $out.end().bytes() }) }, pen)
+	}
+
+	take : Stub, {}, a, (a, Wire.Arrival, Wire.Bytes -> a) -> (Stub, a)
+	take = |{ answers }, _, acc, f| {
+		got = answers.fold(acc, |a, m| f(a, { stamp: m.stamp, status: 200, at: 0, len: m.bytes.len().to_u32_wrap() }, Wire.Bytes.new(m.bytes)))
+		({ answers: [] }, got)
+	}
+}
+
+P : { sim : Sim(Stub) }
+
+sim_of : Game.Lens(P, Sim(Stub), b, c)
+sim_of = |w, b, f| {
+	(a, c) = f(w.sim, b)
+	({ sim: a }, c)
+}
+
+fresh_sim : {} -> Sim(Stub)
+fresh_sim = |{}| Sim.start(Phys.config(4), { answers: [] }) ?? crash "refused"
+
+# One step of a world with its result.
+advanced : Sim(Stub) -> Sim(Stub)
+advanced = |s| s.gate().0.seal({}).0.take({})
+
+physics_file : Sim(Stub) -> List(U8)
+physics_file = |sim| Save.write([Save.physics("sim", sim_of)], { sim: sim })
+
+loaded_sim : List(U8) -> Try(Sim(Stub), Save.Error)
+loaded_sim = |file| Save.read([Save.physics("sim", sim_of)], { sim: fresh_sim({}) }, file).map_ok(|w| w.sim)
+
+# A world held at a checkpoint goes into the file, and a load resumes at its step.
+expect {
+	held = advanced(advanced(fresh_sim({})).checkpoint())
+	match loaded_sim(physics_file(held)) {
+		Ok(sim) => sim.resumed() and sim.now() == 3 and sim.view_step() == held.view_step()
+		Err(_) => False
+	}
+}
+
+# Without a checkpoint the section is empty, and a damaged one is left out: both load a world as
+# it was.
+expect {
+	plain = physics_file(advanced(advanced(fresh_sim({}))))
+	broken = Save.write([Save.part("sim", |_| "not a state", |w, _| Ok(w))], {})
+	[plain, broken].all(|file| loaded_sim(file).map_ok(|sim| !sim.resumed() and sim.now() == 1) == Ok(True))
+}

@@ -440,3 +440,54 @@ expect {
 	b = corrected(opened_forked(conf, 5, split_all(9)))
 	!a.is_empty() and a == b
 }
+
+# freeze and resume through the mail.
+
+## Turns until `n` gameplay steps ran, at most 400.
+ran : Run, U64, U64 -> Run
+ran = |r, delay, n| {
+	var $r = r
+	while $r.log.len() < n and $r.turn < 400 {
+		$r = turn($r, box, delay, [])
+	}
+	$r
+}
+
+## The bytes of the world after step `n`: a checkpoint, then turns until they are there.
+frozen_at : Phys.Config, U64, U64 -> (Run, List(U8))
+frozen_at = |c, delay, n| {
+	before = ran(opened(c, 5), delay, n - 1)
+	var $r = ran({ ..before, sim: before.sim.checkpoint() }, delay, n)
+	while $r.sim.freeze().is_err() and $r.turn < 400 {
+		$r = turn($r, box, delay, [])
+	}
+	($r, $r.sim.freeze() ?? [])
+}
+
+## A new game in a new service: the loaded ground that `rig` uses, then the state of the bytes.
+resumed_in : Phys.Config, List(U8) -> Run
+resumed_in = |c, bytes| {
+	r = opened(c, 6)
+	(grounded, _) = r.sim.load(Heights({ side: 3, step: 2.0, data: List.repeat(0, 36) }))
+	{ ..r, sim: grounded.resume(bytes) ?? r.sim }
+}
+
+# A world saved through the mail, with its answers one or three turns late, goes on in a new
+# service with the bits of the run that was not saved. So does the saved world after `release`.
+expect {
+	want = reference(rigged, box)
+	[1, 3].all(|delay| {
+		(held, bytes) = frozen_at(rigged, delay, 30)
+		loaded = ran(resumed_in(rigged, bytes), delay, steps - 30)
+		went_on = ran({ ..held, sim: held.sim.release() }, delay, steps)
+		held.log == want.take_first(30) and loaded.sim.now() == steps + 1 and loaded.log == want.drop_first(30) and went_on.log == want
+	})
+}
+
+# Until the snapshot comes the world is held and `awaiting` says so. A lost result ends the wait.
+expect {
+	before = ran(opened(conf, 5), 5, 3)
+	stuck = ran({ ..before, sim: before.sim.checkpoint() }, 5, 4)
+	lost = stuck.sim.turn(Vsync).take(Fake.Mail.new(stuck.flight.map(|m| { ..m, status: 11 })))
+	stuck.sim.awaiting() and !stuck.sim.can_run() and !lost.awaiting() and lost.freeze() == Err(NotReady) and lost.release().gate().1 != Hold
+}

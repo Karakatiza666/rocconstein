@@ -74,9 +74,12 @@ Bodies :: [].{
 	embody : Game.World(w, ev, c), Game.Lens(w, Store(e), Store(e), Store(e)), Game.Lens(w, Sim(b), Store(e), Store(e)) -> Game.World(w, ev, c)
 		where [e.body : e -> Body, e.with_body : e, Body -> e, e.spec : e -> Phys.Spec]
 	embody = |g, all, sim| both(g, all, sim, |s, list|
-		list.each_with({}, { r: {}, q: s, pad: [] }, |_, e, _, _, world| match e.body().tie {
-			Has(_) => (e, world)
-			_ => link_or_wait(e, "Bodies.embody", world, Fresh)
+		list.each_with({}, { r: {}, q: s, pad: [] }, |_, e, _, _, world| {
+			kept = adopted(e, world)
+			match kept.body().tie {
+				Has(_) => (kept, world)
+				_ => link_or_wait(kept, "Bodies.embody", world, Fresh)
+			}
 		}))
 }
 
@@ -94,7 +97,8 @@ both = |g, all, sim, f| {
 
 follow_one : e, { name : Str, velocities : Bool }, Sim(b) -> (e, Sim(b))
 	where [e.body : e -> Body, e.with_body : e, Body -> e, e.spec : e -> Phys.Spec]
-follow_one = |e, { name, velocities }, sim| {
+follow_one = |saved, { name, velocities }, sim| {
+	e = adopted(saved, sim)
 	b = e.body()
 	match b.tie {
 		Has({ id, stage }) => {
@@ -121,7 +125,8 @@ follow_one = |e, { name, velocities }, sim| {
 
 drive_one : e, Str, Sim(b) -> (e, Sim(b))
 	where [e.body : e -> Body, e.with_body : e, Body -> e, e.spec : e -> Phys.Spec, e.alive : e -> Bool]
-drive_one = |e, name, sim| {
+drive_one = |saved, name, sim| {
+	e = adopted(saved, sim)
 	b = e.body()
 	match b.tie {
 		Has({ id, stage }) => {
@@ -161,9 +166,20 @@ link_or_wait = |e, name, sim, stage| {
 	(made ?? e, sim2)
 }
 
+# An entity of a save keeps its body in a world that resumed from that save.
+adopted : e, Sim(b) -> e where [e.body : e -> Body, e.with_body : e, Body -> e]
+adopted = |e, sim| {
+	b = e.body()
+	match b.tie {
+		Saved({ id, stage, .. }) => if (sim.resumed() and sim.shape(id).is_ok()) e.with_body(b.linked(id, stage)) else e
+		_ => e
+	}
+}
+
 is_loaded : Tie -> Bool
 is_loaded = |tie| match tie {
 	Loaded(_) => True
+	Saved(_) => True
 	_ => False
 }
 
@@ -373,4 +389,13 @@ Thrown := { body : Body }.{
 		Ok(made) => made.body.v.x
 		Err(_) => -1
 	}
+}
+
+# The handle that a save held means nothing in a world that did not resume from it, also when a
+# body of that world has the same handle.
+expect {
+	world = Slow.start(test_config(4)).add(Phys.solid(Sphere({ r: 1 }), Phys.identity)).0
+	held : Thrown
+	held = Thrown.({ body: { ..Body.new(Phys.identity), tie: Saved({ id: Phys.Body.make(0, 0), stage: Driven, asks: 0 }) } })
+	world.shape(Phys.Body.make(0, 0)).is_ok() and adopted(held, world).body.id() == Err(Waits)
 }

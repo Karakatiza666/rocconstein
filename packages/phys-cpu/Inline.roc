@@ -163,3 +163,163 @@ expect {
 	(s5, g2) = s4.seal({}).0.turn(Vsync).take({}).gate()
 	g == Ready(1) and g2 == Ready(2) and s5.hash(2).is_ok()
 }
+
+# freeze and resume: the state of a world from one `Sim` to a new one.
+
+## A config with room for joints, and with the hash of each step.
+kept_config : Phys.Config
+kept_config = { ..conf, capacity: 12, joints_cap: 4, hash_every: 1, out: { poses: All, velocities: True } }
+
+## The world of a new game: the floor.
+floored : Phys.Config -> Sim(Inline)
+floored = |c| started(c).add(slab).0
+
+## The script of the game, by step: a ball on a rope, a lift with a character on it that goes to
+## and fro, and a pile of boxes. A kick now and then.
+script : Sim(Inline) -> Sim(Inline)
+script = |s| {
+	step = s.now()
+	if step == 1 {
+		lift = { ..ball, kind: Kinematic, shape: Box({ hx: 1.0, hy: 0.25, hz: 1.0 }), at: { ..Phys.identity, x: 4.0, y: 1.0 } }
+		(s1, _) = s.add(lift)
+		(s2, _) = s1.add({ ..ball, kind: Character, shape: Capsule({ r: 0.4, half: 0.5 }), at: { ..Phys.identity, x: 4.0, y: 2.16 } })
+		(s3, hung) = s2.add({ ..ball, at: { ..Phys.identity, x: -3.0, y: 3.0 } })
+		(s4, _) = s3.join({ a: hung ?? Phys.Body.make(9, 9), b: World, on_a: Phys.identity, on_b: { ..Phys.identity, x: -4.0, y: 4.0 }, kind: Rope({ min: 0.0, max: 1.0, spring: Hard }), collide: False, break_at: Never })
+		var $s = s4
+		for y in [0.0.F32, 1.0, 2.0] {
+			$s = $s.add({ ..ball, shape: Box({ hx: 0.5, hy: 0.5, hz: 0.5 }), at: { ..Phys.identity, x: 8.0, y: y + 0.5 } }).0
+		}
+		$s
+	} else {
+		x = 4.0 + (step % 40).to_f32() / 40.0
+		moved = s.drive(Phys.Body.make(1, 0), Place({ ..Phys.identity, x, y: 1.0 }))
+		if (step % 7 == 0) moved.drive(Phys.Body.make(3, 0), Kick({ ix: 0.3, iy: 0.0, iz: 0.0 })) else moved
+	}
+}
+
+## One step of the script and what it shows: hash, events and poses.
+played : Sim(Inline) -> (Sim(Inline), List(U64))
+played = |s| {
+	(s1, _) = s.turn(Vsync).take({}).gate()
+	head = [s1.view_step(), s1.hash(s1.view_step()) ?? 0]
+	events = s1.fold_events(head, |l, e| match e {
+		Begin(p) => l.append(1).append(p.a.slot().to_u64()).append(p.b.slot().to_u64())
+		End(p) => l.append(2).append(p.a.slot().to_u64()).append(p.b.slot().to_u64())
+		_ => l.append(3)
+	})
+	seen = s1.fold_bodies(events, |l, body, p| l.append(body.slot().to_u64()).append(p.x.to_bits().to_u64()).append(p.y.to_bits().to_u64()).append(if (s1.grounded(body) ?? False) 1 else 0))
+	(s2, _) = script(s1).seal({})
+	(s2.take({}), seen)
+}
+
+playing : Sim(Inline), U64 -> (Sim(Inline), List(List(U64)))
+playing = |s, n| {
+	var $s = s
+	var $log = []
+	var $i = 0.U64
+	while $i < n {
+		(next, seen) = played($s)
+		$s = next
+		$log = $log.append(seen)
+		$i = $i + 1
+	}
+	($s, $log)
+}
+
+## The world after step `n`, held for a save.
+held_at : Phys.Config, U64 -> Sim(Inline)
+held_at = |c, n| {
+	(before, _) = playing(floored(c), n - 1)
+	played(before.checkpoint()).0
+}
+
+# A world that resumed from a frozen one shows the same bits as that one, from a lift with a
+# rider, a rope, contacts and a pile that sleeps. So does the frozen world after `release`, and
+# a world that resumed from a save of a resumed one.
+expect {
+	[Fixed(1), Fixed(2)].all(|latency| {
+		c = { ..kept_config, latency }
+		held = held_at(c, 90)
+		bytes = held.freeze() ?? []
+		(_, want) = playing(held.release(), 60)
+		(_, unsaved) = playing(playing(floored(c), 90).0, 60)
+		match floored(c).resume(bytes) {
+			Ok(resumed) => {
+				(_, got) = playing(resumed, 60)
+				second = played(playing(resumed, 9).0.checkpoint()).0
+				(_, resaved) = match floored(c).resume(second.freeze() ?? []) {
+					Ok(r) => playing(r, 50)
+					Err(_) => (second, [])
+				}
+				resumed.resumed() and resumed.now() == 91 and got == want and want == unsaved and resaved == want.drop_first(10)
+					and !playing(resumed, 1).0.resumed()
+			}
+			Err(_) => False
+		}
+	})
+}
+
+# The script reads something: the views differ over time, contacts began, the rider is on the
+# ground and the boxes rest.
+expect {
+	(_, log) = playing(floored(kept_config), 150)
+	grounded = log.get(120) ?? []
+	log.get(100) != log.get(120) and log.any(|w| w.len() > 30) and grounded.len() > 20
+}
+
+# A held world runs no step until `release`; `freeze` needs the checkpoint, its step sealed and
+# no call since.
+expect {
+	held = held_at(kept_config, 5)
+	(stuck, gate) = held.turn(Vsync).take({}).gate()
+	(free, after) = stuck.release().turn(Vsync).take({}).gate()
+	(touched, _) = held.add(ball)
+	gate == Hold and !held.can_run() and !held.awaiting() and held.now() == 6 and after == Ready(5) and free.can_run()
+		and held.freeze().is_ok() and touched.freeze() == Err(NotReady) and floored(kept_config).freeze() == Err(NotReady)
+		and floored(kept_config).checkpoint().freeze() == Err(NotReady) and floored(kept_config).checkpoint().awaiting()
+}
+
+# A world of another config or another world with a step takes no state.
+expect {
+	bytes = held_at(kept_config, 5).freeze() ?? []
+	other = floored({ ..kept_config, gravity: { x: 0.0, y: -1.0, z: 0.0 } }).resume(bytes)
+	late = playing(floored(kept_config), 1).0.resume(bytes)
+	cut = floored(kept_config).resume(bytes.sublist({ start: 0, len: bytes.len() - 4 }))
+	bytes.len() > 500 and other.map_ok(|_| {}) == Err(Other) and late.map_ok(|_| {}) == Err(Other) and cut.map_ok(|_| {}) == Err(BadState)
+}
+
+## Resume from the bytes and run two steps, when they are taken. True: nothing to fail but a
+## crash.
+survives : List(U8) -> Bool
+survives = |bytes|
+	match floored(kept_config).resume(bytes) {
+		Ok(s) => playing(s, 2).1.len() == 2
+		Err(_) => True
+	}
+
+# A damaged state is refused or runs: each word in turn as a large count, a large number and a
+# float that is not a number.
+expect {
+	bytes = held_at(kept_config, 70).freeze() ?? []
+	var $at = 0.U64
+	var $ok = bytes.len() > 0
+	while $at < bytes.len() {
+		for word in [0xFFFF_FFFF.U32, 0x0001_0000, 0x7FC0_0000] {
+			$ok = $ok and survives(Wire.patch(bytes, $at, word))
+		}
+		$at = $at + 4
+	}
+	$ok
+}
+
+# The ids of the asks go on: an id that the saved world gave is not given again.
+expect {
+	down = { what: Ray({ dx: 0.0, dy: -1.0, dz: 0.0, len: 10.0 }), from: { ..Phys.identity, y: 5.0 }, mask: 1, at: Now }
+	(asked, first) = floored(kept_config).ask(down)
+	held = played(played(asked).0.checkpoint()).0
+	bytes = held.freeze() ?? []
+	match floored(kept_config).resume(bytes) {
+		Ok(resumed) => first == Ok(0) and resumed.ask(down).1 == Ok(1) and held.release().ask(down).1 == Ok(1)
+		Err(_) => False
+	}
+}

@@ -549,7 +549,8 @@ CpuWorld :: {
 		var $cache = []
 		match Snapshot.private_for(s, CpuWorld.name, CpuWorld.version) {
 			Ok(p) => {
-				count = Wire.word_at(p, 0).to_u64()
+				# Each count is bounded by the bytes that there are: a snapshot can come from a file.
+				count = Wire.word_at(p, 0).to_u64().min(p.len() / 24)
 				{ gen, kind, shape, material, inv_m, inv_i, still: still0, air: air0, fall: fall0, walk } = $cold
 				var $still = still0
 				var $air = air0
@@ -567,7 +568,7 @@ CpuWorld :: {
 				}
 				$cold = { gen, kind, shape, material, inv_m, inv_i, still: $still, air: $air, fall: $fall, walk }
 				t_at = 4 + count * 24
-				touch_count = Wire.word_at(p, t_at).to_u64()
+				touch_count = Wire.word_at(p, t_at).to_u64().min(p.len() / 16)
 				$i = 0
 				while $i < touch_count {
 					at = t_at + 4 + $i * 16

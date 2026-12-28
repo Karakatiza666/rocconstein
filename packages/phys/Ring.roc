@@ -69,6 +69,59 @@ Ring :: {
 		}
 	}
 
+	## The words of the records of a held step: poses, events and answers.
+	saved : Ring, U64 -> Try({ head : Ring.Row, words : List(U32) }, [Gone])
+	saved = |ring, step| {
+		head = ring.row(step)?
+		base = (step % ring.rows) * ring.row_words
+		var $out = List.with_capacity(head.poses.to_u64() * ring.pose_words + head.events.to_u64() * Layout.event_words + head.answers.to_u64() * Layout.answer_words)
+		for part in ring.parts_of(head) {
+			var $i = 0.U64
+			while $i < part.len {
+				$out = $out.append(ring.word(base + part.at + $i))
+				$i = $i + 1
+			}
+		}
+		Ok({ head, words: $out })
+	}
+
+	# Where the records of a row are, from the first word of the row.
+	parts_of : Ring, Ring.Row -> List({ at : U64, len : U64 })
+	parts_of = |ring, head| {
+		events_at = ring.pose_cap * ring.pose_words
+		[
+			{ at: 0, len: head.poses.to_u64() * ring.pose_words },
+			{ at: events_at, len: head.events.to_u64() * Layout.event_words },
+			{ at: events_at + ring.event_cap * Layout.event_words, len: head.answers.to_u64() * Layout.answer_words },
+		]
+	}
+
+	## Put a row of `saved` into a ring of the same config. `Bad`: it does not fit.
+	restore : Ring, { head : Ring.Row, words : List(U32) } -> Try(Ring, [Bad])
+	restore = |ring, { head, words: from }| {
+		if head.step == 0 or head.poses.to_u64() > ring.pose_cap or head.events.to_u64() > ring.event_cap or head.answers.to_u64() > ring.ask_cap {
+			return Err(Bad)
+		}
+		places = ring.parts_of(head)
+		if places.fold(0, |n, part| n + part.len) != from.len() {
+			return Err(Bad)
+		}
+		{ rows, pose_cap, event_cap, ask_cap, pose_words, row_words, words, heads } = ring
+		base = (head.step % rows) * row_words
+		var $words = words
+		var $next = 0.U64
+		for part in places {
+			var $i = 0.U64
+			while $i < part.len {
+				$words = $words.set(base + part.at + $i, from.get($next) ?? 0) ?? []
+				$i = $i + 1
+				$next = $next + 1
+			}
+		}
+		heads2 = heads.set(head.step % rows, head) ?? []
+		Ok({ rows, pose_cap, event_cap, ask_cap, pose_words, row_words, words: $words, heads: heads2 })
+	}
+
 	## Copy `n` words from byte `from` of `src` to word `to`, in place.
 	copy : List(U32), U64, src, U64, U64 -> List(U32) where [src.u32_at : src, U64 -> U32]
 	copy = |words, to, src, from, n| {
@@ -307,4 +360,18 @@ expect {
 		(Ok(h), Err(_)) => ring.write(src, 0, h).0.fold_events(1, [], |acc, e| acc.append(e)) == events
 		_ => False
 	}
+}
+
+# A saved row gives the same row in another ring of the same config: its poses, events and
+# answers. A row with counts past the config or with other words is refused.
+expect {
+	config = { ..Phys.config(4), events_cap: 2, asks_cap: 2 }
+	blank = Ring.new(4, config)
+	row = { head: { step: 6, epoch: 1, hash: 9, poses: 2, events: 1, answers: 1 }, words: List.repeat(0, 2 * 8 + Layout.event_words + Layout.answer_words).map_with_index(|_, i| i.to_u32_wrap() + 1) }
+	held = blank.restore(row) ?? blank
+	got = held.saved(6) ?? { head: row.head, words: [] }
+	refused = |bad| blank.restore(bad).is_err()
+	got == row and held.row(6) == Ok(row.head) and blank.saved(6) == Err(Gone)
+		and refused({ ..row, head: { ..row.head, poses: 100 }, words: List.repeat(0, 800 + Layout.event_words + Layout.answer_words) })
+		and refused({ ..row, words: row.words.drop_last(1) }) and refused({ ..row, head: { ..row.head, step: 0 } })
 }

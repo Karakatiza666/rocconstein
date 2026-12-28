@@ -4,6 +4,16 @@
 PACKAGE = "packages/phys-cpu"
 
 MUTANTS = [
+    ('a held world runs on', '../phys/Sim.roc', 'waits_for_release = |s| s.world.side.mark != 0 and s.build.step > s.world.side.mark', 'waits_for_release = |_| False'),
+    ('release keeps the hold', '../phys/Sim.roc', 'side: { ..side, mark: 0 } }, build, seen }', 'side }, build, seen }'),
+    ('a state with records that wait is frozen', '../phys/Sim.roc', 'or s.build.out.len() != Wire.first_record or', 'or'),
+    ('only the last row is saved', '../phys/Sim.roc', 'var $step = if (s.seen.view != 0 and s.seen.view < oldest) s.seen.view else oldest', 'var $step = n'),
+    ('a world of another config resumes', '../phys/Sim.roc', 'if f.config != config_bytes(s.world.limits) {', 'if Bool.False {'),
+    ('a world with a step resumes', '../phys/Sim.roc', 'if !s.world.able.restore or s.build.step != 1 {', 'if !s.world.able.restore {'),
+    ('the new world does not get its setup', '../phys/Sim.roc', '(backend, pen1) = if (prelude.is_empty()) (before, pen) else before.send(pen, step - 1, prelude)', '(backend, pen1) = (before, pen)'),
+    ('the next step does not restore', '../phys/Sim.roc', 'out: Wire.put_correct(head, n, f.snapshot)', 'out: head'),
+    ('the ids of asks start again', '../phys/Sim.roc', 'geometry, ids: f.ids, asks: 0', 'geometry, ids: 0, asks: 0'),
+    ('a resumed world does not say so', '../phys/Sim.roc', 'resumed = |s| !s.world.side.prelude.is_empty()', 'resumed = |_| False'),
     # Collide.roc
     ("sphere normal from b to a", "Collide.roc", "n = if (dist > 0.0) Vec3.scale(d, 1.0 / dist) else ey", "n = if (dist > 0.0) Vec3.scale(d, -1.0 / dist) else ey"),
     ("spheres with no gap", "Collide.roc", "reach = ra + rb + gap", "reach = ra + rb"),

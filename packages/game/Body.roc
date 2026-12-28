@@ -19,7 +19,8 @@ import Tie
 ## | `ask` | what the body should do in this step (`do`) |
 ## | `tie` | of the engine |
 ##
-## A save keeps all of it but the handle, so after a load the entity waits for a new body.
+## A save keeps all of it. After a load the entity waits for a new body, unless its `Sim` resumed
+## from the save (`Sim.resumed`): then it keeps the body that it had.
 Body := { tie : Tie, at : Phys.Pose, v : Body.Vec, spin : Body.Vec, grounded : Bool, ask : [Rest, Do(Phys.Drive)] }.{
 	encoder_for : _
 	parser_for : _
@@ -57,6 +58,7 @@ Body := { tie : Tie, at : Phys.Pose, v : Body.Vec, spin : Body.Vec, grounded : B
 	unlink : Body -> Body
 	unlink = |b| match b.tie {
 		Has(_) => { ..b, tie: Loaded(0) }
+		Saved(_) => { ..b, tie: Loaded(0) }
 		_ => b
 	}
 

@@ -96,6 +96,31 @@ Late :: {
 	}
 
 	## The number of byte areas the caller needs.
+	## A new queue as it is after the steps up to `asked` were asked for, the gates gave out the
+	## steps up to `done`, and the newest of those that came is `view`. `here` says which of the
+	## steps after `done` have their answer; the others are lost.
+	resume : Late, { asked : U64, done : U64, view : U64 }, (U64 -> Bool) -> Try(Late, [Bad])
+	resume = |late, { asked, done, view }, here| {
+		if view > done or done > asked or asked - done >= late.cap {
+			return Err(Bad)
+		}
+		var $known = 0.U128
+		var $here = 0.U128
+		var $lost = 0.U128
+		var $step = done + 1
+		while $step <= asked {
+			bit = bit_at(asked - $step)
+			$known = $known.bitwise_or(bit)
+			if here($step) {
+				$here = $here.bitwise_or(bit)
+			} else {
+				$lost = $lost.bitwise_or(bit)
+			}
+			$step = $step + 1
+		}
+		Ok({ ..late, top: asked, known: $known, here: $here, lost: $lost, asked, done, view })
+	}
+
 	capacity : Late -> U64
 	capacity = |late| late.cap
 
@@ -208,6 +233,10 @@ Late :: {
 	}
 
 	## True when `gate_view(v)` does not hold.
+	## True when the answer of `step` was asked for and has neither come nor been lost.
+	pending_step : Late, U64 -> Bool
+	pending_step = |late, step| late.pending(late.bit_of(step))
+
 	can_run_view : Late, U64 -> Bool
 	can_run_view = |late, v| late.settled_upto() >= v or late.stalled > late.stall_frames
 
@@ -726,4 +755,20 @@ expect {
 	(_, k) = l2.arrive(1, 200)
 	(a, _) = l2.arrive(1000, 200)
 	k == Drop and a.arrived(1000) and !a.arrived(1) and !a.arrived(1001) and a.can_run(1001)
+}
+
+# A resumed queue is as after its gates: the newest step has its answer, and the next step reads
+# it. A step with no answer is lost, and the older view stays.
+expect {
+	resumed = |here| queue(Fixed(1), 30).resume({ asked: 5, done: 4, view: 4 }, here) ?? queue(Fixed(1), 30)
+	resumed(|_| True).gate(6).1 == Ready({ view: 5, from: 5, to: 5 })
+		and resumed(|_| False).gate(6).1 == Lost({ step: 5, view: 4, from: 5, to: 5 })
+}
+
+# Refused: a view past what was given out, a step given out that was never asked for, and more
+# steps in flight than the queue holds.
+expect {
+	resume = |asked, done, view| queue(Fixed(1), 30).resume({ asked, done, view }, |_| True).is_ok()
+	cap = queue(Fixed(1), 30).capacity()
+	resume(5, 4, 4) and !resume(5, 4, 5) and !resume(4, 5, 4) and resume(cap + 3, 4, 4) and !resume(cap + 4, 4, 4)
 }

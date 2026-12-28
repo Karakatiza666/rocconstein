@@ -4,6 +4,9 @@
 PACKAGE = "packages/core"
 
 MUTANTS = [
+    ('a resumed queue loses every answer', 'Late.roc', 'if here($step) {', 'if Bool.False {'),
+    ('a resumed queue takes a view after what it gave out', 'Late.roc', 'if view > done or done > asked', 'if done > asked'),
+    ('a resumed queue forgets what it gave out', 'Late.roc', 'asked, done, view })', 'asked, done: 0, view })'),
     ("latency 0 is accepted", "Late.roc", "if lag == 0 or base > max_slots {", "if base > max_slots {"),
     ("Fixed: too few areas", "Late.roc", "base = lag.to_u64() + 2 + max_steps.to_u64()", "base = lag.to_u64() + max_steps.to_u64()"),
     ("WhenReady: the areas of Fixed", "Late.roc", "if (ring > base) ring else base", "base"),

@@ -4,6 +4,11 @@
 PACKAGE = "packages/game"
 
 MUTANTS = [
+    ('a saved body is not kept', 'Bodies.roc', 'if (sim.resumed() and sim.shape(id).is_ok()) e.with_body(b.linked(id, stage)) else e', 'e'),
+    ('a saved body is kept in any world', 'Bodies.roc', 'sim.resumed() and sim.shape(id).is_ok()', 'sim.shape(id).is_ok()'),
+    ('a new body is saved as a loaded one', 'Tie.roc', 'New(_) => "new"', 'New(_) => ""'),
+    ('a save holds no handle', 'Tie.roc', 'Has(h) => handle_text(h.id, h.stage)', 'Has(_) => ""'),
+    ('the stage of a saved body is lost', 'Tie.roc', 'Ok(Followed)', 'Ok(Fresh)'),
     # Loop.roc
     ("no turn of the worlds", "Loop.roc", "(Link.turn(s, y.kind, y.mail), y)", "(s, y)"),
     ("contacts skip the first event", "Loop.roc", "(react_all(g2, react, ctx, y.events, 0), y)\n\t\t\t},\n\t\t},\n\t)\n\n\t## `contacts` for a world", "(react_all(g2, react, ctx, y.events, 1), y)\n\t\t\t},\n\t\t},\n\t)\n\n\t## `contacts` for a world"),
@@ -27,9 +32,9 @@ MUTANTS = [
     ("no body goes after drive", "Bodies.roc", "Ok(id) => g.over(sim, |s| s.remove(id))", "Ok(_) => g"),
     ("the body starts at the pose of the spec", "Bodies.roc", "spec = { ..wanted, at: b.at, velocity }", "spec = { ..wanted, velocity }"),
     ("a loaded body starts at rest", "Bodies.roc", "sim.config().out.velocities and is_loaded(b.tie)", "Bool.False"),
-    ("embody links again", "Bodies.roc", "Has(_) => (e, world)", "Has(_) => link_or_wait(e, \"\", world, Fresh)"),
+    ("embody links again", "Bodies.roc", "Has(_) => (kept, world)", "Has(_) => link_or_wait(kept, \"\", world, Fresh)"),
     # Tie.roc
-    ("a loaded tie is new", "Tie.roc", "value: Loaded(0)", "value: New(0)"),
+    ("a loaded tie is new", "Tie.roc", "Loaded(_) => \"\"", "Loaded(_) => \"new\""),
     # Owners.roc
     ("a body of a reused slot has the old owner", "Owners.roc", "if (o.gen == body.gen()) Ok(o.who) else Err(Nobody)", "Ok(o.who)"),
     ("a reused slot keeps its owner", "Owners.roc", "known = match slots.get(i) {\n\t\t\t\tOk(Own(o)) => o.gen == body.gen()", "known = match slots.get(i) {\n\t\t\t\tOk(Own(_)) => Bool.True"),

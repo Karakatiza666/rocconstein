@@ -51,23 +51,54 @@ When both phases are missing and no entity calls `Body.do` or `Body.walk`, no me
 Reload.game(state, {
 	fresh: |{}| new_world(seed),                          # new Sims with walls, floors and geometry
 	read: |base| Save.read_game(sections({}), base, file),
-	rejoin: |g| make_ropes(Bodies.embody(g, crates, sim)),  # |g| g when there is nothing to make
+	rejoin: |g| {
+		g2 = Bodies.embody(g, crates, sim)
+		if (g2.read(|w| w.sim.resumed())) g2 else make_ropes(g2)   # |g| g when there is nothing to make
+	},
 })
 ```
 
 - The store of a save replaces the store of `fresh`. So `fresh` must not give an entity a body (`Bodies.spawn`), because the body would stay without its entity.
-- Make joints between entities in `rejoin`, from what the entities hold. A joint that broke before the save comes back unless the entity records that it broke.
+- Make joints between entities in `rejoin`, from what the entities hold, and only for a `Sim` that did not resume. A joint that broke before the save comes back unless the entity records that it broke.
 - Load the geometry in `fresh` in the same order as in a new game, so that a saved `Phys.Geometry` names the same shape.
 - With a physics world in a worker, `fresh` takes the port of a new service.
 - The config needs `out.velocities`. Without it, a body starts with the velocity of its `spec`.
 
-### What differs from a run without the save
+### The same bits after a load
+
+A save can hold the state of a physics world. A run that is loaded from it gives the same bits as the run that went on: bodies, joints, a character on a platform, sleeping piles, and contacts, so `Begin` does not come again.
+
+1. Add `Save.physics("sim", sim_of)` to the sections.
+2. To save, call `checkpoint` on the `Sim` between two frames, then run the frame.
+3. When `awaiting` is False, write the file and call `release`.
+
+```roc
+state = { ..state, user: { ..state.user, sim: state.user.sim.checkpoint() } }   # 2
+..                                                                              # the frame
+if (!state.user.sim.awaiting()) {                                               # 3
+	bytes = Save.write_game(sections({}), state)
+	state = { ..state, user: { ..state.user, sim: state.user.sim.release() } }
+}
+```
+
+The world runs the step of the checkpoint and then holds the game until `release`, so the entities and the bodies stay those of one step. An `Inline` world has its state at the end of that frame, a world in a worker one or more frames later. With several gameplay worlds, call `checkpoint` on each in the same frame and give each its section. Add nothing to the world between the frame and the write, or the section is empty.
+
+| After such a load | |
+| --- | --- |
+| `Past(n)` asks and corrections of steps before the save | have no history |
+| The answer of an ask that was given more than `keep` steps before the save | is `Gone` |
+| Cosmetic worlds without a section of their own | start as new worlds |
+
+The load resumes the `Sim` only into a world of the same backend, backend version, config and loaded geometry: `phys-cpu`, on `Inline` or in a worker. `Sim.resumed` is then True until the first step. A file without the state, a GPU world, another version or config, and a damaged section all load as below.
+
+### What differs without the state of the physics world
 
 A load of one file always gives the same run, whatever game it is loaded into. That run is not the run that went on after the save:
 
 | Difference | Size |
 | --- | --- |
 | A body starts where the last view had it. The view is behind the physics world by the latency (1 step by default), so the physics world goes back by that many steps and the game logic does not | a body that flies at 20 m/s is 0.4 m behind after 2 s |
+| What the last step asked of a body (a kick, a jump) is in the physics world only | it is lost |
 | Contact impulses and sleeping are not saved | a stack or a hanging body moves a few cm in another way |
 | Contacts that existed at the save give `Begin` again, and the events of the results that the old game had not read are lost | a sound on `Begin` plays again |
 | A character on a moving platform does not get the velocity of the platform in its first step | 7 cm on a platform at 2 m/s |

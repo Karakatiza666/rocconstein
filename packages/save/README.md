@@ -10,6 +10,7 @@ sections = |_| [
 	Save.store("rocks", 1024, rocks),        # a store and its ids. `store3` for 3D
 	Save.value("score", score),              # one value of the world record
 	Save.value("seed", seed),
+	Save.physics("sim", sim_of),             # the state of a physics world (see below)
 	Save.part(                               # a part with its own form or check
 		"zone",
 		|w| w.zone.saved(),
@@ -53,7 +54,7 @@ A section that is missing leaves its part unchanged, so give `read` the world of
 
 | Not restored | What to do |
 | --- | --- |
-| The physics world: contacts, sleeping bodies, impulses of the solver, joints | Load with `Reload.game` of `game`. It starts from a new world, and the first step makes a body for each entity |
+| The physics world: contacts, sleeping bodies, impulses of the solver, joints | Add a `Save.physics` section and `checkpoint` the `Sim` before the write. Without it, or for a world that cannot take it, `Reload.game` of `game` starts from a new world and the first step makes a body for each entity |
 | Velocities that only the physics world had | A `Body` of `game` keeps `at`, `v` and `spin`. Without it, keep the velocity in the entity |
 | `Mirror`, `Owners`, `Replay` of `game` | `Reload.game` takes them from the new world |
 | `Rewind` | Keep it. It gives no step from before the load |
@@ -63,11 +64,11 @@ A section that is missing leaves its part unchanged, so give `read` the world of
 
 A pile of bodies at rest stays at rest or settles for some steps. A pile that moves goes on with its velocities only.
 
-Do not put a raw `Phys.Body` or joint handle in a saved type: it names a body of the old world.
+Do not put a raw `Phys.Body` or joint handle in a saved type: without the state of the physics world it names a body of the old world. A `Body` of `game` can be saved: its handle counts only after a load that resumed the `Sim`.
 
 `read_game` loads by `Game.load`: each cue that the old game sent gets a `Stop` in the next frame, and `Rewind` gives no step from before the load. A cue older than `cues.window` steps is no longer in the list, so stop long sounds that the game started itself.
 
-A game with a physics world loads with `Reload.game` of `game`, which lists what differs after a load.
+A game with a physics world loads with `Reload.game` of `game`. Its README says how a save holds the state of the physics world and what differs without it.
 
 ## Large worlds
 

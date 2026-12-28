@@ -4,6 +4,21 @@
 PACKAGE = "packages/phys"
 
 MUTANTS = [
+    ('the free slots come back in another order', 'Slots.roc', '$free = $free.append(b.ring.get((b.head + $i) % b.ring.len()) ?? 0)', '$free = $free.append(b.ring.get($i) ?? 0)'),
+    ('a free slot past the used ones', 'Slots.roc', '!free.all(|slot| slot.to_u64() < entries.len())', 'Bool.False'),
+    ('a row keeps no answers', 'Ring.roc', '{ at: events_at + ring.event_cap * Layout.event_words, len: head.answers.to_u64() * Layout.answer_words },', '{ at: events_at + ring.event_cap * Layout.event_words, len: 0 },'),
+    ('a row of any size', 'Ring.roc', 'head.step == 0 or head.poses.to_u64() > ring.pose_cap or', 'head.step == 0 or'),
+    ('another version is damage', 'Frozen.roc', 'return Err(Other)\n', 'return Err(Bad)\n'),
+    ('bytes after the state are taken', 'Frozen.roc', 'if end != b.len() {', 'if Bool.False {'),
+    ('a table of any size', 'Frozen.roc', 'used * size + free * 4 > b.len() - (at + 8)', 'Bool.False'),
+    ('any step', 'Frozen.roc', 'if (n > Frozen.last_step) Err(Bad) else Ok(n)', 'Ok(n)'),
+    ('a body of another generation fits', 'Frozen.roc', 'slot >= $next and e.gen == body.gen and', 'slot >= $next and'),
+    ('bodies in any order fit', 'Frozen.roc', 'slot >= $next and e.gen', 'e.gen'),
+    ('a body born after the step fits', 'Frozen.roc', 'e.born <= state.step and ', 'Bool.True and '),
+    ('any geometry fits', 'Frozen.roc', 'Loaded(g) => geometry.live({ slot: g.slot(), gen: g.gen() })', 'Loaded(_) => True'),
+    ('a joint of any generation fits', 'Frozen.roc', 'Ok(e) => e.gen == j.joint.gen()', 'Ok(_) => True'),
+    ('a joint of any body fits', 'Frozen.roc', 'known and other and slots.contains(j.spec.a.slot())', 'known'),
+    ('a joint is saved without its generation', 'Frozen.roc', 'Wire.put(Wire.put(Wire.put(b, j.a.slot()), j.a.gen()), tag)', 'Wire.put(Wire.put(Wire.put(b, j.a.slot()), 0), tag)'),
     ("sections are not aligned", "Layout.roc", "up = |n| (n + Layout.align - 1) // Layout.align * Layout.align", "up = |n| n"),
     ("result header of 9 words", "Layout.roc", "head_words = 13", "head_words = 9"),
     ("latency above 2 accepted", "Phys.roc", "(k < 1 or k > 2, ", "(k < 1 or k > 3, "),

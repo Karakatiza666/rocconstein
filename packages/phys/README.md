@@ -16,6 +16,7 @@ One physics API for every backend: `Sim`, the wire format, admission, queries, j
 | Main-thread queries | `Hull`, `Mesh` and `Loaded` have no geometry there, so nothing hits them |
 | `Lockstep` | a gameplay world needs an `Exact` backend and a `Fixed` latency |
 | Snapshots | they name the loaded geometry and do not hold its bytes. The private block is only for a backend of the same name and version |
+| `freeze` and `resume` | the state of one world for a save: after `checkpoint`, to a new `Sim` of the same backend, config and geometry. The history of steps before it is not in it |
 
 ## Determinism
 

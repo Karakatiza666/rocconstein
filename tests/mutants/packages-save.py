@@ -4,6 +4,8 @@
 PACKAGE = "packages/save"
 
 MUTANTS = [
+    ('the state of a world is not written', 'Save.roc', 'got.fold(out, |acc, bytes| acc.concat(bytes))', 'out'),
+    ('the state of a world is not read', 'Save.roc', 'Ok(resumed) => (resumed, [])', 'Ok(_) => (sim, [])'),
     ("the checksum is not compared", "Save.roc", "if hash_range(file, hash_seed, 0, end).to_u64() != get_le(file, end, 4) {", "if Bool.False {"),
     ("another version is read", "Save.roc", "if file.get(4) != Ok(1) {", "if Bool.False {"),
     ("a section may pass the end", "Save.roc", "if len > end - payload_at {", "if Bool.False {"),

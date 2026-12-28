@@ -49,8 +49,17 @@ Export one `.glb` file (glTF 2.0) without compression and with the pictures insi
 | `scale` | Multiplies all sizes |
 | `one_sided` | Draws no material from behind |
 | `rate` | Poses for each second of a clip, 30 without it |
-| `clips` | A new name (`call`), `loops` and `markers` for a clip |
+| `clips` | A new name (`call`), `loops`, `markers` and `pace` for a clip |
 | `masks`, `sockets` | A name and the name of a node |
+
+## The pace of a clip
+
+A walk that stays in place has a speed at which its feet do not slide. The bake finds it for each clip that loops, from the vertices closest to the ground, and `Anim.play_paced` uses it. The bake finds none in these cases, and the clip then plays at its own speed:
+
+- The file has no mesh. Give `pace` in the options.
+- The clip moves the model itself, or nothing walks in it.
+
+The speed of a foot on the ground is not even, so the pace is a middle value. The walk and the run of the knight in `examples/cove` have 0.9 m/s and 4.4 m/s.
 
 ## Limits
 

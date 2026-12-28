@@ -69,39 +69,105 @@ Clips :: [].{
 		Ok({ seconds: seconds.to_f32_wrap(), samples, extent, keys: keys_of(poses, samples, extent), poses })
 	}
 
-	## The largest distance of a vertex from the origin of the model in any pose. `reach` is the
-	## distance from each joint to its farthest vertex, measured in the scale of the joint, or less
-	## than 0 for a joint without vertices.
-	radius : Clips.Clip, Bones, List(F64) -> F64
-	radius = |clip, bones, reach| {
+	## The largest distance of a vertex from the origin of the model in any pose.
+	radius : Clips.Clip, Bones, List(Bones.Hull) -> F64
+	radius = |clip, bones, hulls| {
 		joints = bones.joints()
 		var $most = 0.F64
 		var $k = 0.U64
 		while $k < clip.samples {
-			var $places = List.with_capacity(joints.len())
-			var $j = 0.U64
-			while $j < joints.len() {
-				parent = (joints.get($j) ?? no_joint).parent
-				local = (clip.poses.get($j) ?? []).get($k) ?? Space.here
-				place = if (parent == Bones.no_parent) local else Space.compose($places.get(parent.to_u64()) ?? Space.here, local)
-				far = reach.get($j) ?? -1
-				if far >= 0 {
-					$most = $most.max(Space.length({ x: place.x, y: place.y, z: place.z }) + far * place.s)
+			for (place, hull) in List.map2(places_at(clip, joints, $k), hulls, |p, h| (p, h)) {
+				if hull.far >= 0 {
+					$most = $most.max(Space.length({ x: place.x, y: place.y, z: place.z }) + hull.far * place.s)
 				}
-				$places = $places.append(place)
-				$j = $j + 1
 			}
 			$k = $k + 1
 		}
 		$most
 	}
+
+	## The speed over the ground, in units of the model for each second, at which the feet of a
+	## clip that stays in place do not slide. 0 if nothing walks: a clip that stands still, one
+	## that moves the model itself, or a file without a mesh.
+	##
+	## Between two poses, the lowest corner of the boxes stands on the ground, if it is close to
+	## the lowest point of the whole clip. Most of these moves go one way, and those of a foot
+	## that swings forward go the other way. In a run, both feet are in the air for a time and
+	## almost still, so moves slower than half of the fast ones do not count. The pace is the
+	## middle one of the others.
+	pace : Clips.Clip, Bones, List(Bones.Hull) -> F64
+	pace = |clip, bones, hulls| pace_of(clip, bones.joints(), hulls)
+}
+
+pace_of : Clips.Clip, List(Bones.Joint), List(Bones.Hull) -> F64
+pace_of = |clip, joints, hulls| {
+	boxes = List.map2(joints, hulls, |j, h| if (h.low.x <= h.high.x) corners(Space.inverse(j.rest), h) else [])
+	corners_at = |k| List.map2(places_at(clip, joints, k), boxes, |place, box| box.map(|c| Space.apply(place, c))).join()
+	first = corners_at(0)
+	height = |points, start, pick| points.fold(start, |y, p| pick(y, p.y))
+	top = height(first, 0 - far_away, |a, b| a.max(b))
+	var $floor = height(first, far_away, |a, b| a.min(b))
+	var $before = first
+	var $steps = []
+	var $k = 1.U64
+	while $k < clip.samples {
+		after = corners_at($k)
+		$floor = height(after, $floor, |a, b| a.min(b))
+		start = { high: far_away, sum: far_away, x: 0, z: 0 }
+		$steps = $steps.append(List.map2($before, after, |a, b| (a, b)).fold(start, |low, (a, b)| if (a.y + b.y < low.sum) { high: a.y.max(b.y), sum: a.y + b.y, x: b.x - a.x, z: b.z - a.z } else low))
+		$before = after
+		$k = $k + 1
+	}
+	seconds = clip.seconds.to_f64() / (clip.samples - 1).to_f64()
+	# A closure below must not capture a `var`.
+	floor = $floor
+	tall = top - floor
+	slow = 0.05 * tall
+	size = |s| Space.length({ x: s.x, y: 0, z: s.z })
+	stands = $steps.keep_if(|s| s.high <= floor + 0.05 * tall)
+	moves = stands.map(|s| { x: s.x / seconds, z: s.z / seconds }).keep_if(|v| size(v) > slow)
+	votes = moves.fold({ x: 0, z: 0 }, |sum, v| { x: sum.x + v.x / size(v), z: sum.z + v.z / size(v) })
+	if moves.len() * 10 < clip.samples or size(votes) == 0 {
+		return 0
+	}
+	speeds = moves.map(|v| (v.x * votes.x + v.z * votes.z) / size(votes)).keep_if(|v| v > 0)
+	fast = part_of(speeds, 3)
+	part_of(speeds.keep_if(|v| v >= fast / 2), 2)
+}
+
+far_away : F64
+far_away = 1000000000
+
+# The number behind `quarters` quarters of the sorted list.
+part_of : List(F64), U64 -> F64
+part_of = |list, quarters| list.sort_with(|a, b| if (a < b) Before else if (a > b) After else Same).get(list.len() * quarters // 4) ?? 0
+
+corners : Place, Bones.Hull -> List(Vec)
+corners = |undo, { low, high, .. }| [
+	{ x: low.x, y: low.y, z: low.z },
+	{ x: high.x, y: low.y, z: low.z },
+	{ x: low.x, y: high.y, z: low.z },
+	{ x: high.x, y: high.y, z: low.z },
+	{ x: low.x, y: low.y, z: high.z },
+	{ x: high.x, y: low.y, z: high.z },
+	{ x: low.x, y: high.y, z: high.z },
+	{ x: high.x, y: high.y, z: high.z },
+].map(|c| Space.apply(undo, c))
+
+# The places of all joints in pose `k`, in the space of the model.
+places_at : Clips.Clip, List(Bones.Joint), U64 -> List(Place)
+places_at = |clip, joints, k| {
+	var $places = List.with_capacity(joints.len())
+	for (joint, column_) in List.map2(joints, clip.poses, |j, c| (j, c)) {
+		local = column_.get(k) ?? Space.here
+		place = if (joint.parent == Bones.no_parent) local else Space.compose($places.get(joint.parent.to_u64()) ?? Space.here, local)
+		$places = $places.append(place)
+	}
+	$places
 }
 
 max_times : U64
 max_times = 16_777_216
-
-no_joint : Bones.Joint
-no_joint = { node: Scene.none, parent: Bones.no_parent, rest: Space.here, above: Space.identity, unit: 1 }
 
 Path : [Move, Turn, Scale, Other]
 
@@ -306,3 +372,65 @@ expect [0.F64, 1.75, 2, 9].map(|t| test_number(test_track(Step, [0, 4]), t)) == 
 expect [0.F64, 1, 2, 9].map(|t| test_number(test_track(Cubic, [7, 0, 1, 3, 4, 7]), t)) == [0, 1.5, 4, 4]
 
 expect check_times(test_view([0, 1, 1])).is_err() and check_times(test_view([-1, 1])).is_err() and check_times(test_view([0, F32.nan])).is_err() and check_times(test_view([0, 1])).is_ok()
+
+# A hip at a height of 1 and two feet below it, boxes of 0.2. A foot stands for four steps of
+# 0.1 s and goes 0.2, 0.3, 0.3 and 0.4 back, then swings forward for four steps.
+test_joints : List(Bones.Joint)
+test_joints = [(Bones.no_parent, 0.F64, 1.F64), (0, -0.2, 0.1), (0, 0.2, 0.1)].map(|(parent, x, y)| { node: 0, parent, rest: { ..Space.here, x, y }, above: Space.identity, unit: 1 })
+
+test_hulls : List(Bones.Hull)
+test_hulls = test_joints.map(|{ rest: { x, y, z, .. }, .. }| { far: 0.2, low: { x: x - 0.1, y: y - 0.1, z: z - 0.1 }, high: { x: x + 0.1, y: y + 0.1, z: z + 0.1 } })
+
+test_foot : F64, F64, (U64 -> F64) -> List(Place)
+test_foot = |x, lift, z| List.repeat({}, 9).map_with_index(|_, k| {
+	up = if (x < 0) k > 4 and k < 8 else k > 0 and k < 4
+	{ ..Space.here, x, y: -0.9 + (if (up) lift else 0), z: z(if (x < 0) k else k + 4) }
+})
+
+test_walk : F64, (U64 -> F64) -> Clips.Clip
+test_walk = |lift, z| { seconds: 0.8, samples: 9, extent: 1, keys: [], poses: [List.repeat({ ..Space.here, y: 1 }, 9), test_foot(-0.2, lift, z), test_foot(0.2, lift, z)] }
+
+# Where a foot is, `k` steps after it comes down.
+strides : U64 -> F64
+strides = |k| [0.6, 0.4, 0.1, -0.2, -0.6, -0.3, 0, 0.3].get(k % 8) ?? 0
+
+# A foot of the clip `test_beat`: its heights and places in eight steps, `late` steps later.
+test_beat : List(F64), List(F64) -> Clips.Clip
+test_beat = |heights, zs| {
+	foot = |x, late| List.repeat({}, 9).map_with_index(|_, k| {
+		n = (k + late) % 8
+		{ ..Space.here, x, y: heights.get(n) ?? 0, z: zs.get(n) ?? 0 }
+	})
+	{ ..test_walk(0, strides), poses: [List.repeat({ ..Space.here, y: 1 }, 9), foot(-0.2, 0), foot(0.2, 4)] }
+}
+
+is_near : F64, F64 -> Bool
+is_near = |a, b| (a - b).abs() < 0.0001
+
+expect is_near(pace_of(test_walk(0.3, strides), test_joints, test_hulls), 3)
+
+# Backwards and at half the speed.
+expect is_near(pace_of(test_walk(0.3, |k| 0 - strides(k) / 2), test_joints, test_hulls), 1.5)
+
+# A run: a foot stands for one step of eight, and in the next three both hang just above the
+# ground and move a little.
+expect {
+	low = -0.89
+	is_near(pace_of(test_beat([-0.9, -0.9, low, low, low, -0.7, -0.7, -0.7], [0.3, 0, -0.1, -0.2, -0.3, -0.1, 0, 0.1]), test_joints, test_hulls), 3)
+}
+
+# A foot that swings forward is lower than the one that stands.
+expect is_near(pace_of(test_beat([-0.9, -0.9, -0.9, -0.9, -0.9, -0.92, -0.92, -0.6], [0.6, 0.3, 0, -0.3, -0.6, -0.6, 0.3, 0.6]), test_joints, test_hulls), 3)
+
+# The pack stores the feet at another height than the clip has them, and the hip moves no vertex.
+expect {
+	raised = test_joints.map(|j| if (j.parent == 0) { ..j, rest: { ..j.rest, y: 5 } } else j)
+	hulls = test_hulls.map(|h| if (h.low.y < 0.5) { ..h, low: { ..h.low, y: 4.9 }, high: { ..h.high, y: 5.1 } } else h)
+	is_near(pace_of(test_walk(0.3, strides), raised, hulls), 3) and is_near(pace_of(test_walk(0.3, strides), test_joints, [Bones.bare].concat(test_hulls.drop_first(1))), 3)
+}
+
+# Clips that do not walk: the feet stand, or they shift by less than 5% of the height in a second.
+expect pace_of(test_walk(0.3, |_| 0), test_joints, test_hulls) == 0 and pace_of(test_walk(0.3, |k| strides(k) / 100), test_joints, test_hulls) == 0
+
+# One pose, and a file without a mesh.
+expect pace_of({ ..test_walk(0.3, strides), seconds: 0, samples: 1 }, test_joints, test_hulls) == 0 and pace_of(test_walk(0.3, strides), test_joints, test_joints.map(|_| Bones.bare)) == 0

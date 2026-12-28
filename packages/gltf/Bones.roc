@@ -1,6 +1,6 @@
 import Glb
 import Scene
-import Space exposing [Mat, Place]
+import Space exposing [Mat, Place, Vec]
 import Tree
 
 ## The skeleton of a file: the joints of its skins and the nodes that its animations move, so a
@@ -25,6 +25,14 @@ Bones :: { joints : List(Bones.Joint), skins : List(Bones.Skin) }.{
 
 	no_parent : U32
 	no_parent = 0xFFFF_FFFF
+
+	## The vertices that a joint moves. `far` is the distance from the joint to the farthest one, in
+	## the scale of the joint, or less than 0 if there is none. `low` and `high` are the corners of
+	## a box around the vertices that the joint moves most, where the pack stores them.
+	Hull : { far : F64, low : Vec, high : Vec }
+
+	bare : Bones.Hull
+	bare = { far: -1, low: { x: huge, y: huge, z: huge }, high: { x: 0 - huge, y: 0 - huge, z: 0 - huge } }
 
 	## A file with no skeleton.
 	empty : Bones
@@ -100,6 +108,9 @@ Bones :: { joints : List(Bones.Joint), skins : List(Bones.Skin) }.{
 		b.joints.map_with_index(|j, n| (j.node, n.to_u32_wrap())).keep_if(|(node, _)| scene.nearest(root, node) == i).map(|(_, n)| n)
 	}
 }
+
+huge : F64
+huge = 1000000000
 
 max_skins : U64
 max_skins = 1024

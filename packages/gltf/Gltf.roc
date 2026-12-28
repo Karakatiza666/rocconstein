@@ -21,7 +21,8 @@ Gltf :: [].{
 	## - `one_sided`: draw no material from behind, also if the file says so. Some exporters mark
 	##   every material as two-sided, which costs speed.
 	## - `rate`: poses for each second of a clip, 30 without it.
-	## - `clips` changes the clips with these names. `call` is a new name.
+	## - `clips` changes the clips with these names. `call` is a new name. `pace` is a speed in
+	##   units of the game for each second, for a clip whose pace the bake does not find.
 	## - `masks`: a part of the skeleton, the joint of the node `node` with all joints below it.
 	## - `sockets`: a place for another model, at the node `node`.
 	Options : {
@@ -29,7 +30,7 @@ Gltf :: [].{
 		scale ?: F64,
 		one_sided ?: Bool,
 		rate ?: F64,
-		clips ?: List({ clip : Str, call ?: Str, loops ?: Bool, markers ?: List({ name : Str, at : List(F64) }) }),
+		clips ?: List({ clip : Str, call ?: Str, loops ?: Bool, markers ?: List({ name : Str, at : List(F64) }), pace ?: F64 }),
 		masks ?: List({ name : Str, node : Str }),
 		sockets ?: List({ name : Str, node : Str }),
 	}
@@ -55,7 +56,8 @@ Gltf :: [].{
 	}
 
 	## `first_key` of `row` is 0.
-	Clip : { name : Str, row : Pack.Clip, keys : List(U8) }
+	## `pace` is the speed over the ground at which the feet do not slide, or 0.
+	Clip : { name : Str, row : Pack.Clip, keys : List(U8), pace : F32 }
 
 	## `notes`: what the pack cannot show as the file has it.
 	Made : { models : List(Gltf.Model), clips : List(Gltf.Clip), images : List({ number : U64, bytes : List(U8) }), notes : List(Str) }
@@ -99,7 +101,7 @@ Gltf :: [].{
 				Ok((list.append(made.model), made.bones, made.room, old.concat(made.notes)))
 			},
 		)?
-		(clips, more) = if (is_kit) ([], kit_notes(doc)) else clips_of(context, still_bones, name)?
+		(clips, more) = if (is_kit) ([], kit_notes(doc)) else clips_of(context, still_bones, name, models.map(|m| m.hulls))?
 		if models.is_empty() and clips.is_empty() {
 			return Err(Refused("the file has no mesh and no animation"))
 		}
@@ -130,7 +132,7 @@ Context : { doc : Glb.Doc, scene : Scene, options : Gltf.Options, is_kit : Bool 
 Group : { name : Str, start : Mat, nodes : List(U64) }
 
 # A model with what is needed to include its clips in its radius.
-Draft : { model : Gltf.Model, reach : List(F64) }
+Draft : { model : Gltf.Model, hulls : List(Bones.Hull) }
 
 ClipDraft : { clip : Gltf.Clip, poses : Clips.Clip }
 
@@ -242,7 +244,7 @@ model_of = |context, bones_before, group, room_before| {
 		sockets: sockets.map(|s| s.name),
 		masks: masks,
 	}
-	Ok({ model: { model, reach: bounds.reach }, bones, room: $room, notes: $notes.concat(coated.notes).concat(socket_notes).concat(mask_notes) })
+	Ok({ model: { model, hulls: bounds.hulls }, bones, room: $room, notes: $notes.concat(coated.notes).concat(socket_notes).concat(mask_notes) })
 }
 
 # The next F32 that is not smaller, or a little more.
@@ -396,8 +398,8 @@ short_name = |full| {
 	{ name: if (loops) Str.from_utf8(last.to_utf8().drop_last(5)) ?? last else last, loops }
 }
 
-clips_of : Context, Bones, Str -> Try((List(ClipDraft), List(Str)), [Refused(Str)])
-clips_of = |{ doc, scene, options, .. }, bones, file_name| {
+clips_of : Context, Bones, Str, List(List(Bones.Hull)) -> Try((List(ClipDraft), List(Str)), [Refused(Str)])
+clips_of = |{ doc, scene, options, .. }, bones, file_name, hulls| {
 	rate = options.?rate ?? 30
 	if !(rate >= 1 and rate <= 240) {
 		return Err(Refused("the option `rate` is not from 1 to 240"))
@@ -445,7 +447,15 @@ clips_of = |{ doc, scene, options, .. }, bones, file_name| {
 			markers = markers_of(asked.concat(markers_in(extras)), poses.seconds).map_err(about)?
 			per_second = if (poses.samples > 1) (poses.samples - 1).to_f32() / poses.seconds else 0
 			row = { seconds: poses.seconds, loops, joints: bones.joints().len().to_u32_wrap(), keys_per_second: per_second, first_key: 0, samples: poses.samples.to_u32_wrap(), extent: poses.extent, markers }
-			clip = { name, row, keys: poses.keys }
+			measured = |_| if (loops) hulls.fold(0.F64, |most, h| most.max(Clips.pace(poses, bones, h))) else 0
+			pace = match change {
+				Ok(c) => c.?pace ?? measured({})
+				Err(_) => measured({})
+			}
+			if !(pace >= 0 and pace < 1000000) {
+				return Err(about(Refused("the option `pace` is not a number of at least 0")))
+			}
+			clip = { name, row, keys: poses.keys, pace: pace.to_f32_wrap() }
 			Ok((before.append({ clip, poses }), keys_left - poses.samples * bones.joints().len()))
 		},
 	)?
@@ -480,8 +490,8 @@ markers_of = |named, seconds| {
 
 # The radius of a model for culling must also cover its poses.
 widened : Draft, List(ClipDraft), Bones -> Gltf.Model
-widened = |{ model, reach }, clips, bones| {
+widened = |{ model, hulls }, clips, bones| {
 	row = model.row
-	most = clips.fold(row.radius, |r, c| r.max(rounded_up(Clips.radius(c.poses, bones, reach))))
+	most = clips.fold(row.radius, |r, c| r.max(rounded_up(Clips.radius(c.poses, bones, hulls))))
 	{ ..model, row: { ..row, radius: most } }
 }

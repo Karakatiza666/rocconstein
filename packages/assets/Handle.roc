@@ -14,8 +14,10 @@ Handle :: [].{
 	Data := { id : U32 }
 
 	## A step reads the length and the loop flag from the constant, never from `Library`,
-	## because a `Library` differs between machines while packs load.
-	Clip := { id : U32, seconds : F32, loops : Bool }
+	## because a `Library` differs between machines while packs load. `pace` is the speed over the
+	## ground at which the feet of the clip do not slide, for `Anim.play_paced`. A clip that does
+	## not walk has none.
+	Clip := { id : U32, seconds : F32, loops : Bool, pace ?: F32 }
 
 	## A marker of one name, such as a footstep, in all clips of a pack that have it. `clip` is
 	## the id of a clip and `at` a time in it, in seconds.

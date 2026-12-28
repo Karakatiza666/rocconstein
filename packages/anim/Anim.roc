@@ -7,7 +7,7 @@ import assets.Handle
 ##
 ## ```roc
 ## # In the step of an entity
-## anim = (if (hero.speed > 0.5) hero.anim.play_synced(Hero.run, 0.2) else hero.anim.play(Hero.idle, 0.3)).advance(c.dt)
+## anim = (if (hero.speed > 0.5) hero.anim.play_paced(Hero.run, { speed: hero.speed, fade: 0.2 }) else hero.anim.play(Hero.idle, 0.3)).advance(c.dt)
 ## if anim.passed(Hero.footstep) { .. }
 ## ```
 ##
@@ -59,6 +59,16 @@ Anim :: {
 			# A product that is rounded up to the length is the start of a loop.
 			change(a, layer(clip, if (clip.loops and first >= clip.seconds) 0 else first), seconds)
 		}
+
+	## `play_synced` for a clip that walks or runs, at the speed that keeps its feet on the
+	## ground. `speed` is the speed over the ground in units of the model for each second, so
+	## divide it by the scale of the model. Less than 0 plays the clip backwards. A clip with no
+	## `pace` plays at its own speed.
+	play_paced : Anim, Handle.Clip, { speed : F32, fade : F32 } -> Anim
+	play_paced = |a, clip, { speed, fade }| {
+		pace = clip.?pace ?? 0
+		a.play_synced(clip, fade).at_speed(if (pace > 0) speed / pace else 1)
+	}
 
 	## `play` from the start, also when `clip` is the current clip.
 	restart : Anim, Handle.Clip, F32 -> Anim
@@ -333,6 +343,18 @@ expect {
 expect {
 	a = after(Anim.start(walk), 3, 0.1)
 	near(a.play_synced(run, 0.2).time(), 0.15) and a.play(run, 0.2).time() == 0 and near(a.play_synced(run, 0.2).play_synced(walk, 0.2).time(), 0.3)
+}
+
+# `play_paced` moves the feet as fast as the ground, for the current clip and for a new one. It
+# keeps the part of the length. A clip without a pace has its own speed.
+expect {
+	paced = { ..walk, pace: 2.F32 }
+	a = after(Anim.start(walk), 3, 0.1)
+	time = |b| b.advance(0.1).time()
+	near(time(a.play_paced(paced, { speed: 1, fade: 0.2 })), 0.35)
+		and near(time(a.play_paced({ ..run, pace: 4 }, { speed: 8, fade: 0.2 })), 0.35)
+		and near(time(a.play_paced(paced, { speed: -4, fade: 0.2 })), 0.1)
+		and near(time(a.at_speed(3).play_paced(walk, { speed: 9, fade: 0.2 })), 0.4)
 }
 
 # A draw between two steps goes over the end of a loop.

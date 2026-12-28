@@ -16,6 +16,9 @@ MUTANTS = [
     ("the old clip stays", "Anim.roc", "if (a.fade.now >= 1) no_layer else moved_by(a.from, dt)", "moved_by(a.from, dt)"),
     ("the old clip stands still", "Anim.roc", "if (a.fade.now >= 1) no_layer else moved_by(a.from, dt)", "if (a.fade.now >= 1) no_layer else a.from"),
     ("the old clip has the weight of the new one", "Anim.roc", "sample(a.from, alpha, 1 - fade)", "sample(a.from, alpha, fade)"),
+    ("a pace is not used", "Anim.roc", "if (pace > 0) speed / pace else 1", "1"),
+    ("a clip without a pace takes the speed", "Anim.roc", "if (pace > 0) speed / pace else 1", "speed / pace.max(1)"),
+    ("play_paced starts at 0", "Anim.roc", "a.play_synced(clip, fade)", "a.play(clip, fade)"),
     # Anim.roc: the overlay
     ("an overlay starts again in each step", "Anim.roc", "if clip.id == a.over.clip and a.lift.rate > 0 {", "if Bool.False {"),
     ("an overlay that fades out cannot start", "Anim.roc", "if clip.id == a.over.clip and a.lift.rate > 0 {", "if clip.id == a.over.clip {"),

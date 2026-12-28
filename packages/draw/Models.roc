@@ -1366,6 +1366,7 @@ expect {
 # The rest pose: a clip that is not loaded, one for another skeleton, and a model without a
 # skeleton. The old clip goes on while the new one is not loaded.
 expect {
+	far : Handle.Clip
 	far = { id: 2 * 65536, seconds: 1, loops: Bool.True }
 	matrix_of = |i, anim| {
 		{ list, .. } = acted(|m| act(m, i, anim).0)

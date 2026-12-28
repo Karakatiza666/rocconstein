@@ -35,9 +35,9 @@ Mesh :: [].{
 	all_room : Mesh.Room
 	all_room = { vertices: 8_388_608, corners: 25_165_824 }
 
-	## The extent, the box and the reach of the parts. `rects` has the lowest and highest texture
-	## coordinates of each material. `reach` is for `Clips.radius`.
-	Bounds : { low : Vec, high : Vec, radius : F64, rects : List(Rect), reach : List(F64) }
+	## The extent and the box of the parts, and what each joint moves. `rects` has the lowest and highest texture
+	## coordinates of each material.
+	Bounds : { low : Vec, high : Vec, radius : F64, rects : List(Rect), hulls : List(Bones.Hull) }
 
 	Rect : { u0 : F64, v0 : F64, u1 : F64, v1 : F64 }
 
@@ -100,7 +100,7 @@ Mesh :: [].{
 			high: { x: 0 - far, y: 0 - far, z: 0 - far },
 			radius: 0,
 			rects: materials.map(|_| { u0: far, v0: far, u1: 0 - far, v1: 0 - far }),
-			reach: bones.joints().map(|_| -1),
+			hulls: bones.joints().map(|_| Bones.bare),
 		}
 		parts.fold_try(start, |b, p| part_bounds(b, p, materials, bones))
 	}
@@ -223,7 +223,7 @@ part_bounds = |b, p, materials, bones| {
 	var $high = b.high
 	var $radius = b.radius
 	var $rect = b.rects.get(p.slot.to_u64()) ?? { u0: 0, v0: 0, u1: 0, v1: 0 }
-	var $reach = b.reach
+	var $hulls = b.hulls
 	for i in p.order {
 		at = Space.point(p.to_model, vec(p.points, i))
 		far = Space.length(at)
@@ -241,32 +241,44 @@ part_bounds = |b, p, materials, bones| {
 		match p.hold {
 			Still => {}
 			One(j) => {
-				$reach = farther($reach, joints, j, at)
+				$hulls = held($hulls, joints, j, at, True)
 			}
 			Skin(numbers) => {
 				(four, weights) = bind_of(p, numbers, i)?
+				weight = |shift| weights.shr_zf_wrap(shift).bitwise_and(255)
+				most = weight(0).max(weight(8)).max(weight(16)).max(weight(24))
 				for shift in [0.U8, 8, 16, 24] {
-					if weights.shr_zf_wrap(shift).bitwise_and(255) > 0 {
-						$reach = farther($reach, joints, four.shr_zf_wrap(shift).bitwise_and(255), at)
+					if weight(shift) > 0 {
+						$hulls = held($hulls, joints, four.shr_zf_wrap(shift).bitwise_and(255), at, weight(shift) == most)
 					}
 				}
 			}
 		}
 	}
 	rects = b.rects.set(p.slot.to_u64(), $rect) ?? []
-	Ok({ low: $low, high: $high, radius: $radius, rects, reach: $reach })
+	Ok({ low: $low, high: $high, radius: $radius, rects, hulls: $hulls })
 }
 
-farther : List(F64), List(Bones.Joint), U32, Vec -> List(F64)
-farther = |reach, joints, j, at| {
+# Joint `j` moves the vertex `at`. `leads`: no other joint moves it more.
+held : List(Bones.Hull), List(Bones.Joint), U32, Vec, Bool -> List(Bones.Hull)
+held = |hulls, joints, j, at, leads| {
 	i = j.to_u64()
 	match joints.get(i) {
 		Ok({ rest, .. }) => {
 			distance = Space.distance(at, { x: rest.x, y: rest.y, z: rest.z }) / rest.s
-			old = reach.get(i) ?? 0
-			if (distance > old) reach.set(i, distance) ?? [] else reach
+			old = hulls.get(i) ?? Bones.bare
+			grown = if leads {
+				{
+					far: old.far,
+					low: { x: old.low.x.min(at.x), y: old.low.y.min(at.y), z: old.low.z.min(at.z) },
+					high: { x: old.high.x.max(at.x), y: old.high.y.max(at.y), z: old.high.z.max(at.z) },
+				}
+			} else {
+				old
+			}
+			hulls.set(i, { ..grown, far: old.far.max(distance) }) ?? []
 		}
-		Err(_) => reach
+		Err(_) => hulls
 	}
 }
 

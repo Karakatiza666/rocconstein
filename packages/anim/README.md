@@ -13,7 +13,7 @@ Fighter := { x : F32, speed : F32, anim : Anim }.{
 anim: Anim.start(Hero.idle)
 
 # In its step
-next = if (f.speed > 4) f.anim.play_synced(Hero.run, 0.2) else if (f.speed > 0.1) f.anim.play_synced(Hero.walk, 0.2) else f.anim.play(Hero.idle, 0.3)
+next = if (f.speed > 4) f.anim.play_paced(Hero.run, { speed: f.speed, fade: 0.2 }) else if (f.speed > 0.1) f.anim.play_paced(Hero.walk, { speed: f.speed, fade: 0.2 }) else f.anim.play(Hero.idle, 0.3)
 anim = (if (fires) next.overlay(Hero.shoot, { mask: Hero.upper_body, fade: 0.1 }) else next).advance(c.dt)
 sounds = if (anim.passed(Hero.footstep)) sounds.play(..) else sounds
 ```
@@ -25,6 +25,7 @@ The handles `Hero.idle`, `Hero.upper_body` and `Hero.footstep` are constants tha
 | `start` | plays a clip |
 | `play` | fades to a clip. It does nothing while the clip plays |
 | `play_synced` | the same, and the new clip starts at the same part of its length |
+| `play_paced` | the same, at the speed that keeps the feet on the ground. `speed` is the speed of the entity, divided by the scale of its model |
 | `restart` | fades to the start of a clip, also of the current one |
 | `at_speed` | speed of the current clip, less than 0 backwards |
 | `overlay`, `end_overlay` | a clip for the joints of a mask, over the other clips |
@@ -38,6 +39,10 @@ An `Anim` is a value without lists. It has the lengths of its clips, so a step d
 ## Markers
 
 A marker is a named moment of one or more clips, such as a footstep. `passed` is true in one step for each time that the clip goes past it, also over the end of a loop, backwards, and with an `advance` longer than the loop. More than one pass in one step counts as one. The clip that fades out does not count.
+
+## Pace
+
+The bake measures how fast the feet of a clip go over the ground and writes it into the constant as `pace`. `play_paced` divides the speed of the entity by it. Only clips that loop have a pace. The speed is limited by nothing, so change from the walk to the run at the speed where both look right. For a clip without feet in its file, give `pace` in the options of the bake.
 
 ## Formats
 

@@ -35,7 +35,7 @@ Bake :: [].{
 		Sound(U32),
 		Font(U32),
 		Data(U32),
-		Clip({ index : U32, seconds : F32, loops : Bool }),
+		Clip({ index : U32, seconds : F32, loops : Bool, pace : F32 }),
 		Marker(List({ clip : U32, at : F32 })),
 		Socket({ model : U32, index : U32 }),
 		Mask(U32),
@@ -207,7 +207,7 @@ assembled = |name, read, page| {
 				for c in made.clips {
 					row = { ..c.row, first_key: ($pools.keys.len() // 16).to_u32_wrap() }
 					$pools = { ..$pools, keys: $pools.keys.concat(c.keys) }
-					$clips = $clips.append({ path, name: Names.value(c.name), row })
+					$clips = $clips.append({ path, name: Names.value(c.name), row, pace: c.pace })
 				}
 			}
 			_ => {}
@@ -260,7 +260,7 @@ assembled = |name, read, page| {
 	clip_id = |i| i.to_u32_wrap()
 	names = models.map_with_index(|m, i| { name: m.name, from: m.path, value: Model(i.to_u32_wrap()) })
 		.concat(models.map_with_index(|m, i| m.sockets.map_with_index(|s, k| { name: Names.value(s), from: m.path, value: Socket({ model: i.to_u32_wrap(), index: k.to_u32_wrap() }) })).join())
-		.concat(clips.map_with_index(|c, i| { name: c.name, from: c.path, value: Clip({ index: clip_id(i), seconds: c.row.seconds, loops: c.row.loops }) }))
+		.concat(clips.map_with_index(|c, i| { name: c.name, from: c.path, value: Clip({ index: clip_id(i), seconds: c.row.seconds, loops: c.row.loops, pace: c.pace }) }))
 		.concat(marker_names(clips.map(|c| { path: c.path, markers: c.row.markers })))
 		.concat(mask_names.map_with_index(|n, i| { name: n, from: "", value: Mask((1.U32).shl_wrap(i.to_u8_wrap())) }))
 		.concat(pictures.map_with_index(|p, i| { name: p.name, from: p.path, value: Image(i.to_u32_wrap()) }))
@@ -387,7 +387,7 @@ marker_names = |clips| {
 # The text of a value that the app has as a constant, for the hash of the names.
 value_text : Bake.Named -> Try(Str, [None])
 value_text = |{ name, value, .. }| match value {
-	Clip({ seconds, loops, index: _ }) => Ok("clip ${name} ${seconds.to_bits().to_str()} ${if (loops) "loops" else "ends"}")
+	Clip({ seconds, loops, pace, index: _ }) => Ok("clip ${name} ${seconds.to_bits().to_str()} ${if (loops) "loops" else "ends"} ${pace.to_bits().to_str()}")
 	Marker(marks) => Ok("marker ${name} ${Str.join_with(marks.map(|m| "${m.clip.to_str()}:${m.at.to_bits().to_str()}"), " ")}")
 	Mask(bits) => Ok("mask ${name} ${bits.to_str()}")
 	_ => Err(None)
@@ -580,7 +580,7 @@ expect {
 	p = bake_one(hero, {})?
 	value = |name| p.names.find_first(|n| n.name == name).map_ok(|n| n.value)
 	value("step") == Ok(Marker([{ clip: 0, at: 0.25 }, { clip: 0, at: 0.75 }, { clip: 1, at: 0.5 }]))
-		and value("walk") == Ok(Clip({ index: 0, seconds: 1, loops: True }))
+		and value("walk") == Ok(Clip({ index: 0, seconds: 1, loops: True, pace: 0 }))
 		and value("hand") == Ok(Socket({ model: 0, index: 0 }))
 		and value("upper") == Ok(Mask(1))
 		and U32.from_le_bytes(pool_of(p, Joints), 0) == Ok(0)
@@ -620,6 +620,14 @@ expect {
 		) == [1, 2]
 		and U32.from_le_bytes(pool_of(p, Joints), 0) == Ok(1)
 		and U32.from_le_bytes(pool_of(p, Joints), 64) == Ok(3)
+}
+
+# The option `pace` goes into the constant and the hash of the names, and a wrong one is refused.
+expect {
+	paced = |pace| bake_one(hero, { clips: [{ clip: "Walk", pace }] })
+	p = paced(1.5)?
+	p.names.map(|n| n.value).contains(Clip({ index: 0, seconds: 1, loops: True, pace: 1.5 })) and p.entry.ids != bake_one(hero, {})?.entry.ids
+		and [-1, F64.nan, 1000000].all(|x| problem_of(paced(x)).contains("the option `pace`"))
 }
 
 # A kit: each node at the top is a model at its own origin.

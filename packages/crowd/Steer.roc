@@ -469,8 +469,8 @@ steer_twin = |d, windows| {
 			var $fy = (float($want, at + 1) - a.vy) * p.response + s.apart.y * p.separation
 			if s.count > 0 {
 				k = s.count.to_f32()
-				$fx = $fx + ((s.velocity.x / k - a.vx) * p.alignment + (s.centre.x / k - a.x) * p.cohesion)
-				$fy = $fy + ((s.velocity.y / k - a.vy) * p.alignment + (s.centre.y / k - a.y) * p.cohesion)
+				$fx = $fx + (s.velocity.x / k - a.vx) * p.alignment + (s.centre.x / k - a.x) * p.cohesion
+				$fy = $fy + (s.velocity.y / k - a.vy) * p.alignment + (s.centre.y / k - a.y) * p.cohesion
 			}
 			var $vx = a.vx + $fx * p.dt
 			var $vy = a.vy + $fy * p.dt

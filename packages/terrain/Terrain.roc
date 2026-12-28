@@ -163,7 +163,11 @@ Terrain :: {
 	## The collider of a tile of level 0, from the `data` section of its cell (`Cells.data`).
 	## The body stands at the corner of the cell, at height 0.
 	collider : Terrain, List(U8) -> Phys.Collider
-	collider = |terrain, data| Heights({ side: 33, step: terrain.conf.edge / 32, data: data.take_first(33 * 33 * 4) })
+	collider = |terrain, data| Terrain.collider_of(terrain.conf.edge, data)
+
+	## `collider` with no `Terrain`, for a simulation that draws nothing. `edge`: of a cell of level 0.
+	collider_of : F32, List(U8) -> Phys.Collider
+	collider_of = |edge, data| Heights({ side: 33, step: edge / 32, data: data.take_first(33 * 33 * 4) })
 
 	## The height of the ground at (x, z), on the triangles of the collider. `edge`: of a cell of
 	## level 0. `Pending`: the cell is not here yet. `Empty`: it has no ground.

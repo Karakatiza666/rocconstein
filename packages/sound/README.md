@@ -32,13 +32,15 @@ speakers = Speakers.new({ voices: 64 }).on_port(audio.port())
 # Each frame that draws.
 (speakers2, pen2) = speakers
     .begin(clock)
-    .hear3({ pose: eye })
+    .hear3(camera)
     .take(library, state.cues)
     .batch3(library, 0, w.trucks, Game.alpha(state))
     .music(library, 0, Track(calm, { fade_ns: 1000000000, start: Now }))
     .bus(Effects, { gain: volume, lowpass_hz: 0, paused: False })
     .finish(pen)
 ```
+
+`camera` is the `math.Camera` that the picture uses (`Deep(camera)` of `stage`). A 2D game calls `hear2`.
 
 `clock` joins the times of the frame, the audio words of `Frame.Input` and the tick of the game. `pen` is any value with `post : p, U32, U64, List(U8) -> p`, such as the `Encoder` of roc-boink core. The adapter `roc-boink/rocco` does both.
 

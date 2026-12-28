@@ -2,6 +2,7 @@ import assets.Library
 import assets.Pack
 import core.Cues
 import core.Store
+import math.Camera
 import Sound
 
 ## The sounds that play, against those that the game wants to hear. `Speakers` lives in the
@@ -10,7 +11,7 @@ import Sound
 ##
 ##     (speakers2, pen2) = speakers
 ##         .begin(clock)
-##         .hear3({ pose: eye })
+##         .hear3(camera)
 ##         .take(library, state.cues)
 ##         .batch3(library, 0, w.trucks, Game.alpha(state))
 ##         .hold(library, 1, wind, Here)
@@ -45,9 +46,6 @@ Speakers :: {
 
 	## The ear in the plane: `height` above it, x to the right.
 	Ear2 : { x : F32, y : F32, height : F32 }
-
-	## The ear in 3D, as a camera: it looks along the -z axis of its pose, and +x is right.
-	Ear3 : { pose : Store.Pose3 }
 
 	## The clocks of a frame. `now_ns` and `audio_ns` are the same moment on the clock of the
 	## frame and of the mixer. `tick`, `alpha` and `step_ns` are those of the game. `epoch` and
@@ -171,12 +169,13 @@ Speakers :: {
 	hear2 : Speakers, Speakers.Ear2 -> Speakers
 	hear2 = |s, { x, y, height }| hear(s, { x, y, z: height, right: { x: 1, y: 0, z: 0 }, forward: { x: 0, y: 0, z: -1 } })
 
-	hear3 : Speakers, Speakers.Ear3 -> Speakers
-	hear3 = |s, { pose }| {
-		{ x, y, z, qx, qy, qz, qw } = pose
-		right = { x: 1 - 2 * (qy * qy + qz * qz), y: 2 * (qx * qy + qw * qz), z: 2 * (qx * qz - qw * qy) }
-		forward = { x: -2 * (qx * qz + qw * qy), y: -2 * (qy * qz - qw * qx), z: -(1 - 2 * (qx * qx + qy * qy)) }
-		hear(s, { x, y, z, right, forward })
+	## The ear of a game in 3D, at the camera of the picture: the `Camera` that `Stage` draws
+	## with, as `Deep(camera)`. What the picture shows on the right sounds on the right.
+	hear3 : Speakers, Camera.Camera -> Speakers
+	hear3 = |s, camera| {
+		{ c0, c1, c2, .. } = Camera.view(camera)
+		{ x, y, z } = camera.eye
+		hear(s, { x, y, z, right: { x: c0.x, y: c1.x, z: c2.x }, forward: { x: -c0.z, y: -c1.z, z: -c2.z } })
 	}
 
 	## The news of the cues: each new one plays once, and one that a rollback took back stops.
@@ -1252,22 +1251,46 @@ expect {
 	stopped(posted(two)) == [2] and posted(name(next_frame(two), [1, 3])) == [] and stopped(posted(name(next_frame(two), []))) == [1, 3]
 }
 
-# The ear turns with its pose: a quarter turn about y looks along -x.
-expect {
-	half = 0.70710678
-	data = posted(fresh(1).begin(clock0).hear3({ pose: { x: 1, y: 2, z: 3, qx: 0, qy: half, qz: 0, qw: half } }))
-	got = records(data).first().map_ok(|r| r.args.map(F32.from_bits)) ?? []
-	want = [1.F32, 2, 3, 0, 0, -1, -1, 0, 0]
-	got.len() == 9 and got.map_with_index(|x, i| (x - (want.get(i) ?? 9)).abs() < 0.001).keep_if(|ok| !ok) == []
+# The three words of the ear record from word `at`.
+ear_axis : List(U8), U64 -> { x : F32, y : F32, z : F32 }
+ear_axis = |data, at| {
+	part = |i| F32.from_bits(words_of(data, 5, i).first() ?? 0)
+	{ x: part(at), y: part(at + 1), z: part(at + 2) }
 }
 
-# A pose turned about each axis gives the axes that the quaternion turns x and -z to.
+# How far to the right of the ear and ahead of it a source sits, by the ear record that a camera
+# gives. The mixer pans by the first.
+sides : Camera.Camera, { x : F32, y : F32, z : F32 } -> (F32, F32)
+sides = |camera, source| {
+	data = posted(fresh(1).begin(clock0).hear3(camera))
+	ear = ear_axis(data, 0)
+	away = { x: source.x - ear.x, y: source.y - ear.y, z: source.z - ear.z }
+	dot = |a| a.x * away.x + a.y * away.y + a.z * away.z
+	(dot(ear_axis(data, 3)), dot(ear_axis(data, 6)))
+}
+
+# A source 3 to the right of a camera and 4 ahead of it is so for the ear, at each yaw, and the
+# picture shows it in its right half.
+expect [0.F32, 0.7, 1.5707964, 3.1415927, -2.2].map(|yaw| {
+	eye = { x: 1, y: 2, z: 3 }
+	camera = Camera.fly(eye, yaw, 0)
+	ahead = Camera.forward(yaw, 0)
+	side = Camera.right(yaw)
+	source = { x: eye.x + 4 * ahead.x + 3 * side.x, y: eye.y, z: eye.z + 4 * ahead.z + 3 * side.z }
+	(right, front) = sides(camera, source)
+	shown = match Camera.project(camera, source, { width: 800, height: 600 }) {
+		Screen(at) => at.x > 400
+		Behind => False
+	}
+	shown and (right - 3).abs() < 0.001 and (front - 4).abs() < 0.001
+}) == [True, True, True, True, True]
+
+# A camera that looks down keeps its right level, and its forward points down.
 expect {
-	# A third of a turn about (1, 1, 1) takes x to y, y to z and z to x.
-	data = posted(fresh(1).begin(clock0).hear3({ pose: { x: 0, y: 0, z: 0, qx: 0.5, qy: 0.5, qz: 0.5, qw: 0.5 } }))
-	got = records(data).first().map_ok(|r| r.args.map(F32.from_bits)) ?? []
-	want = [0.F32, 0, 0, 0, 1, 0, -1, 0, 0]
-	got.len() == 9 and got.map_with_index(|x, i| (x - (want.get(i) ?? 9)).abs() < 0.001).keep_if(|ok| !ok) == []
+	camera = Camera.fly({ x: 0, y: 10, z: 0 }, 0, -1)
+	(right, front) = sides(camera, { x: -3, y: 10, z: 0 })
+	(below_right, below_front) = sides(camera, { x: 0, y: 0, z: 0 })
+	(right - 3).abs() < 0.001 and front.abs() < 0.001 and below_right.abs() < 0.001 and below_front > 8
 }
 
 # The ear and a bus go out when they change, and the distance is from the ear.

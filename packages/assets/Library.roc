@@ -1,0 +1,1322 @@
+## Which asset packs a game wants, which are loaded, and where each asset lies. The library is
+## a plain value of the model. It allocates the ranges of fixed GPU buffers and sheet slots,
+## and it describes each load as a `Job` that the engine adapter runs.
+##
+## A simulation step must not read a library, because load times differ between machines.
+##
+## A loader calls `next`, then `begin` with the job before any other change, then runs the job,
+## then calls `finish`. Several loaders can run at once.
+##
+## The rows of the models of all packs lie behind each other in the order of the pack numbers,
+## so the row of a model does not depend on the order of the loads.
+import Handle
+import Pack
+import Room
+
+Library :: {
+	config : Library.Config,
+	room : Room,
+	packs : List(Library.State),
+	spans : List(Library.Span),
+	wants : List(Library.Want),
+	models : List(Library.Model),
+	sounds : List(Library.Sound),
+	images : List(Library.Image),
+	clips : List(Library.Clip),
+	trash : Library.Freed,
+	rev : U64,
+	releases : U64,
+	index_hash : U64,
+	has_index : Bool,
+}.{
+
+	## Capacities are elements of each `Pack.Pool`. `sheets` is the number of texture arrays
+	## that can be loaded at once, and `sheet_bytes` the texture memory of all of them. `packs`
+	## are the `Handle.Pack` constants of the app, which `indexed` checks against the index.
+	Config : {
+		vertices : U32,
+		skinned : U32,
+		indices : U32,
+		materials : U32,
+		joints : U32,
+		keys : U32,
+		sheets : U32,
+		sheet_bytes : U64,
+		variant : [Plain, Bc, Astc],
+		packs : List(Handle.Pack),
+	}
+
+	Want : { owner : U32, pack : Handle.Pack, priority : U32 }
+
+	## Where the rows of one pack lie. A count is 0 while the pack is not loaded, so a lookup
+	## reads one span and then one row.
+	Span : { model0 : U32, models : U32, sound0 : U32, sounds : U32, image0 : U32, images : U32, clip0 : U32, clips : U32 }
+
+	## A range of the index buffer.
+	IndexRange : { first : U32, count : U32 }
+
+	## The row of one model. `l0` to `l3` are the levels of detail, the finest first. Level `i`
+	## can be drawn when its error `e<i>` is smaller than a pixel. Do not draw a row that is not
+	## `live`.
+	Model : {
+		radius : F32,
+		extent : F32,
+		lods : U32,
+		e1 : F32,
+		e2 : F32,
+		e3 : F32,
+		kind : U32,
+		sheet : U32,
+		base : I32,
+		skinned : Bool,
+		live : Bool,
+		casts : Bool,
+		material0 : U32,
+		joint0 : U32,
+		joints : U32,
+		l0 : Library.IndexRange,
+		l1 : Library.IndexRange,
+		l2 : Library.IndexRange,
+		l3 : Library.IndexRange,
+	}
+
+	## `clip` is the id of the sound in the host, and `ns` its length.
+	Sound : { clip : U32, ns : U64 }
+
+	## A rectangle of a layer of the texture array in slot `sheet`, which is `page_width` by
+	## `page_height`.
+	Image : { sheet : U32, layer : U32, x : U32, y : U32, width : U32, height : U32, page_width : U32, page_height : U32 }
+
+	## The poses of a clip in the `Keys` buffer: `samples` times `joints` keys from `first_key`.
+	Clip : { first_key : U32, samples : U32, joints : U32, keys_per_second : F32 }
+
+	Status : [Absent, Loading, Ready, Failed(Str)]
+
+	Progress : { done : U64, total : U64, failed : U32 }
+
+	## A range of the file `file` of the job.
+	Slice : { file : U32, at : U64, len : U64, size : U64, codec : Pack.Codec }
+
+	## `Buffer`: `offset` is in bytes. `Layer`: a `Picture` slice fills level 0 of the layer
+	## and the host makes the other levels. Other slices hold all `levels`, the largest first.
+	Upload : [
+		Buffer({ pool : Pack.Pool, offset : U64, from : Library.Slice }),
+		Layer({ slot : U32, layer : U32, levels : U32, from : Library.Slice }),
+	]
+
+	## A texture array that the loader creates in slot `slot`.
+	NewSheet : { slot : U32, width : U32, height : U32, layers : U32, levels : U32, format : Pack.Format }
+
+	## Host objects that nothing uses. The loader destroys them before it does anything else,
+	## because a `NewSheet` of the same job can take a slot of `sheets`.
+	Freed : { clips : List(U32), sheets : List(U32) }
+
+	## What `begin` changes.
+	Plan :: {
+		room : Room,
+		taken : Library.Taken,
+		evict : List(U32),
+		verdict : [Load, NoRoom(Str), Broken(Str)],
+	}
+
+	## One load. The loader destroys `free`, creates `sheets`, opens `files` (paths under the
+	## assets of the app), does `uploads`, loads `sounds` as clips, gives `fonts` to the text
+	## system under their names, and reads `keep` into lists. `finish` takes the clip ids in
+	## the order of `sounds` and the lists in the order of `keep`. A job can be empty apart
+	## from `free`.
+	Job : {
+		ticket : U64,
+		pack : U32,
+		free : Library.Freed,
+		sheets : List(Library.NewSheet),
+		files : List(Str),
+		uploads : List(Library.Upload),
+		sounds : List({ from : Library.Slice, mode : Pack.Mode }),
+		fonts : List({ name : Str, from : Library.Slice }),
+		keep : List(Library.Slice),
+		plan : Library.Plan,
+	}
+
+	Loaded : { clips : List(U32), data : List(List(U8)) }
+
+	## The state of one pack. `taken` is what it holds of the room.
+	State : {
+		entry : Pack.Entry,
+		status : [Absent, Loading, Dropping, Ready, NoRoom(Str), Broken(Str)],
+		priority : I64,
+		released : U64,
+		ticket : U64,
+		taken : Library.Taken,
+		clips : List(U32),
+		data : List(List(U8)),
+	}
+
+	## First element and count in each space of the room, and the texture bytes.
+	Taken : { firsts : List(U32), counts : List(U32), bytes : U64 }
+
+	## The number of built-in models of pack 0.
+	builtin_models : U32
+	builtin_models = 5
+
+	defaults : Library.Config
+	defaults = {
+		vertices: 262144,
+		skinned: 65536,
+		indices: 1048576,
+		materials: 4096,
+		joints: 4096,
+		keys: 262144,
+		sheets: 32,
+		sheet_bytes: 268435456,
+		variant: Plain,
+		packs: [],
+	}
+
+	new : Library.Config -> Library
+	new = |config| {
+		room = Room.new(
+			[config.vertices, config.skinned, config.indices, config.materials, config.joints, config.keys, config.sheets],
+			config.sheet_bytes,
+		)
+		{
+			config,
+			room,
+			packs: [fresh(empty_entry)],
+			spans: [builtin_span],
+			wants: [],
+			models: List.repeat(dead_model, Library.builtin_models.to_u64()),
+			sounds: [],
+			images: [],
+			clips: [],
+			trash: { clips: [], sheets: [] },
+			rev: 1,
+			releases: 1,
+			index_hash: 0,
+			has_index: False,
+		}
+	}
+
+	## Set the rows of the built-in models (ids 0 to 4) and reserve the first `vertices` and
+	## `indices` of the buffers for their meshes. Call it before `indexed`. It crashes when the
+	## capacities are smaller than the reservation.
+	builtin : Library, { models : List(Library.Model), vertices : U32, indices : U32 } -> Library
+	builtin = |{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index }, built| {
+		room2 = match room.take([built.vertices, 0, built.indices, 0, 0, 0, 0], 0) {
+			Ok((taken, _)) => taken
+			Err(_) => {
+				crash "assets: the capacities are smaller than the built-in models"
+			}
+		}
+		var $models = models
+		var $i = 0.U64
+		for built_row in built.models.take_first(Library.builtin_models.to_u64()) {
+			$models = $models.set($i, built_row) ?? $models
+			$i = $i + 1
+		}
+		{ config, room: room2, packs, spans, wants, models: $models, sounds, images, clips, trash, rev: rev + 1, releases, index_hash, has_index }
+	}
+
+	## Read the pack index. `Stale` when a pack of `config.packs` differs from the index, which
+	## means that the app and the assets are from different bakes. A later call with a changed
+	## index reloads the packs that changed. `Err` leaves the caller with its library.
+	indexed : Library, List(U8) -> Try(Library, [Stale(Str), BadIndex(Str)])
+	indexed = |lib, bytes| {
+		index = match Pack.read_index(bytes) {
+			Ok(read) => read
+			Err(BadIndex(problem)) => return Err(BadIndex(problem))
+		}
+		for pack in lib.config.packs {
+			matches = pack.id >= 1 and match index.packs.get(pack.id.to_u64() - 1) {
+				Ok(e) => e.ids == pack.ids
+				Err(_) => False
+			}
+			if !matches {
+				return Err(Stale("pack ${pack.id.to_str()} of the app is not in the index"))
+			}
+		}
+		if index.packs.len() + 1 < lib.packs.len() {
+			return Err(Stale("the index has fewer packs than before"))
+		}
+		Ok(settle(adopt(lib, index, fnv64(bytes))))
+	}
+
+	is_indexed : Library -> Bool
+	is_indexed = |l| l.has_index
+
+	## A number of the index bytes, 0 before `indexed`. Peers of a lockstep game compare it.
+	hash : Library -> U64
+	hash = |l| l.index_hash
+
+	## Load `pack` and the packs that it needs. `owner` is a number that the game chooses, such
+	## as a level. A repeated call changes only the priority. Higher priorities load first.
+	want : Library, Library.Want -> Library
+	want = |lib, added| {
+		same = |w| w.owner == added.owner and w.pack.id == added.pack.id
+		if lib.wants.any(|w| same(w) and w.priority == added.priority) {
+			return lib
+		}
+		{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index } = lib
+		wants2 = wants.drop_if(same).append(added)
+		settle({ config, room, packs, spans, wants: wants2, models, sounds, images, clips, trash, rev: rev + 1, releases, index_hash, has_index })
+	}
+
+	## Remove all wants of `owner`. A pack that no owner wants stays loaded until another pack
+	## needs its room. The pack that lost its last owner first is evicted first.
+	release : Library, U32 -> Library
+	release = |lib, owner| {
+		if !lib.wants.any(|w| w.owner == owner) {
+			return lib
+		}
+		{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index } = lib
+		wants2 = wants.drop_if(|w| w.owner == owner)
+		settle(retry_no_room({ config, room, packs, spans, wants: wants2, models, sounds, images, clips, trash, rev: rev + 1, releases, index_hash, has_index }))
+	}
+
+	## `Absent` for a pack that the index does not have.
+	state : Library, Handle.Pack -> Library.Status
+	state = |l, pack|
+		match l.packs.get(pack.id.to_u64()) {
+			Ok(s) => match s.status {
+				Absent => Absent
+				Loading => Loading
+				Dropping => Loading
+				Ready => Ready
+				NoRoom(why) => Failed(why)
+				Broken(why) => Failed(why)
+			}
+			Err(_) => Absent
+		}
+
+	## Bytes of the files of the packs that `owner` wants, with the packs that they need.
+	## `failed` counts the packs that cannot load, unknown ones included.
+	progress : Library, U32 -> Library.Progress
+	progress = |l, owner| {
+		tally = tally_of(l, owner)
+		{ done: tally.done, total: tally.total, failed: tally.failed }
+	}
+
+	## Whether all packs that `owner` wants are loaded.
+	ready : Library, U32 -> Bool
+	ready = |l, owner| tally_of(l, owner).waiting == 0
+
+	## The row of a model handle. Row 0, a box, stands for a model that is not loaded.
+	row_of : Library, U32 -> U32
+	row_of = |l, id| match l.spans.get(id.shr_zf_wrap(16).to_u64()) {
+		Ok(span) => {
+			at = id.bitwise_and(0xFFFF)
+			if (at < span.models) span.model0 + at else 0
+		}
+		Err(_) => 0
+	}
+
+	## All rows, built-in ones first. The number of rows changes only when `indexed` runs.
+	models_of : Library -> List(Library.Model)
+	models_of = |l| l.models
+
+	sound : Library, Handle.Sound -> Try(Library.Sound, [Absent])
+	sound = |l, h| match l.spans.get(h.id.shr_zf_wrap(16).to_u64()) {
+		Ok(span) => {
+			at = h.id.bitwise_and(0xFFFF)
+			if at >= span.sounds {
+				return Err(Absent)
+			}
+			match l.sounds.get((span.sound0 + at).to_u64()) {
+				Ok(found) => if (found.clip == 0) Err(Absent) else Ok(found)
+				Err(_) => Err(Absent)
+			}
+		}
+		Err(_) => Err(Absent)
+	}
+
+	## The sphere of a model around `centre`. Known as soon as the index is, before the pack is.
+	bounds : Library, Handle.Model -> Try({ centre : { x : F32, y : F32, z : F32 }, radius : F32 }, [Absent])
+	bounds = |l, h| match l.packs.get(h.id.shr_zf_wrap(16).to_u64()) {
+		Ok(s) => match s.entry.models.get(h.id.bitwise_and(0xFFFF).to_u64()) {
+			Ok(m) => Ok({ centre: { x: m.cx, y: m.cy, z: m.cz }, radius: m.radius })
+			Err(_) => Err(Absent)
+		}
+		Err(_) => Err(Absent)
+	}
+
+	image : Library, Handle.Image -> Try(Library.Image, [Absent])
+	image = |l, h| match l.spans.get(h.id.shr_zf_wrap(16).to_u64()) {
+		Ok(span) => {
+			at = h.id.bitwise_and(0xFFFF)
+			if at >= span.images {
+				return Err(Absent)
+			}
+			match l.images.get((span.image0 + at).to_u64()) {
+				Ok(found) => Ok(found)
+				Err(_) => Err(Absent)
+			}
+		}
+		Err(_) => Err(Absent)
+	}
+
+	## The name under which the loader gave the font to the text system.
+	font : Library, Handle.Font -> Try(Str, [Absent])
+	font = |l, h| {
+		s = ready_pack(l, h.id)?
+		if h.id.bitwise_and(0xFFFF).to_u64() < s.entry.fonts.len() Ok(font_name(h.id)) else Err(Absent)
+	}
+
+	clip : Library, Handle.Clip -> Try(Library.Clip, [Absent])
+	clip = |l, h| match l.spans.get(h.id.shr_zf_wrap(16).to_u64()) {
+		Ok(span) => {
+			at = h.id.bitwise_and(0xFFFF)
+			if at >= span.clips {
+				return Err(Absent)
+			}
+			match l.clips.get((span.clip0 + at).to_u64()) {
+				Ok(found) => Ok(found)
+				Err(_) => Err(Absent)
+			}
+		}
+		Err(_) => Err(Absent)
+	}
+
+	## Bytes of a loaded pack, such as a level or a collision mesh.
+	data : Library, Handle.Data -> Try(List(U8), [NotReady])
+	data = |l, h|
+		match ready_pack(l, h.id) {
+			Ok(s) => match s.data.get(h.id.bitwise_and(0xFFFF).to_u64()) {
+				Ok(bytes) => Ok(bytes)
+				Err(_) => Err(NotReady)
+			}
+			Err(_) => Err(NotReady)
+		}
+
+	## The next job: the wanted pack of the highest priority, or only objects to destroy.
+	## `Nothing` costs no allocation, so a task can wait for a job with a read of the model.
+	next : Library -> Try(Library.Job, [Nothing])
+	next = |l| {
+		var $best = 0.U64
+		var $priority = -1.I64
+		var $i = 1.U64
+		while $i < l.packs.len() {
+			match l.packs.get($i) {
+				Ok(s) => if s.status == Absent and s.priority > $priority {
+					$best = $i
+					$priority = s.priority
+				}
+				Err(_) => {}
+			}
+			$i = $i + 1
+		}
+		if $best > 0 {
+			job_for(l, $best.to_u32_wrap())
+		} else {
+			free_only(l)
+		}
+	}
+
+	## Take the room of the job. A job from an older state of the library changes nothing.
+	begin : Library, Library.Job -> Library
+	begin = |lib, job| {
+		if job.ticket != lib.rev {
+			return lib
+		}
+		var $lib = lib
+		for number in job.plan.evict {
+			$lib = unload($lib, number)
+		}
+		{ config, room: _, packs, spans, wants, models, sounds, images, clips, trash: _, rev, releases, index_hash, has_index } = $lib
+		number = job.pack.to_u64()
+		packs2 = match packs.get(number) {
+			Ok(s) => if (job.pack == 0) packs else {
+				status = match job.plan.verdict {
+					Load => Loading
+					NoRoom(why) => NoRoom(why)
+					Broken(why) => Broken(why)
+				}
+				taken = if (status == Loading) job.plan.taken else nothing_taken
+				packs.set(number, { ..s, status, taken, ticket: job.ticket }) ?? packs
+			}
+			Err(_) => packs
+		}
+		{ config, room: job.plan.room, packs: packs2, spans, wants, models, sounds, images, clips, trash: { clips: [], sheets: [] }, rev: rev + 1, releases, index_hash, has_index }
+	}
+
+	## The end of a job. `Err` marks the pack `Failed` with the text, until no owner wants it.
+	finish : Library, Library.Job, Try(Library.Loaded, Str) -> Library
+	finish = |lib, job, result| {
+		number = job.pack.to_u64()
+		current = match lib.packs.get(number) {
+			Ok(s) => if (job.pack > 0 and s.ticket == job.ticket and (s.status == Loading or s.status == Dropping)) Ok(s) else Err(Gone)
+			Err(_) => Err(Gone)
+		}
+		s = match current {
+			Ok(found) => found
+			Err(Gone) => return match result {
+				Ok(loaded) => discard(lib, loaded.clips)
+				Err(_) => lib
+			}
+		}
+		outcome = match result {
+			Ok(loaded) => if loaded.clips.len() == job.sounds.len() and loaded.data.len() == job.keep.len() {
+				Ok(loaded)
+			} else {
+				Err({ why: "the load gave a wrong number of results", clips: loaded.clips })
+			}
+			Err(why) => Err({ why, clips: [] })
+		}
+		if s.status == Dropping {
+			clips = match outcome {
+				Ok(loaded) => loaded.clips
+				Err(failed) => failed.clips
+			}
+			return settle(retry_no_room(discard(unload(lib, job.pack), clips)))
+		}
+		match outcome {
+			Ok(loaded) => {
+				{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index } = lib
+				packs2 = packs.set(number, { ..s, status: Ready, clips: loaded.clips, data: loaded.data }) ?? packs
+				place({ config, room, packs: packs2, spans, wants, models, sounds, images, clips, trash, rev: rev + 1, releases, index_hash, has_index }, job.pack)
+			}
+			Err(failed) => {
+				emptied = discard(unload(lib, job.pack), failed.clips)
+				{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index } = emptied
+				broken = match packs.get(number) {
+					Ok(empty) => packs.set(number, { ..empty, status: Broken(failed.why) }) ?? packs
+					Err(_) => packs
+				}
+				retry_no_room({ config, room, packs: broken, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index })
+			}
+		}
+	}
+}
+
+# The space of the sheet slots, behind the spaces of the pools.
+sheet_space : U64
+sheet_space = 6
+
+dead_model : Library.Model
+dead_model = {
+	radius: 0,
+	extent: 0,
+	lods: 0,
+	e1: 0,
+	e2: 0,
+	e3: 0,
+	kind: 0,
+	sheet: Pack.no_sheet,
+	base: 0,
+	skinned: False,
+	live: False,
+	casts: False,
+	material0: 0,
+	joint0: 0,
+	joints: 0,
+	l0: { first: 0, count: 0 },
+	l1: { first: 0, count: 0 },
+	l2: { first: 0, count: 0 },
+	l3: { first: 0, count: 0 },
+}
+
+builtin_span : Library.Span
+builtin_span = { model0: 0, models: Library.builtin_models, sound0: 0, sounds: 0, image0: 0, images: 0, clip0: 0, clips: 0 }
+
+empty_entry : Pack.Entry
+empty_entry = { name: "", ids: 0, needs: [], files: [], blocks: [], sheets: [], models: [], images: [], sounds: [], fonts: [], clips: [], data: [] }
+
+nothing_taken : Library.Taken
+nothing_taken = { firsts: [], counts: [], bytes: 0 }
+
+fresh : Pack.Entry -> Library.State
+fresh = |entry| { entry, status: Absent, priority: -1, released: 0, ticket: 0, taken: nothing_taken, clips: [], data: [] }
+
+nth : List(U32), U64 -> U32
+nth = |list, i| list.get(i) ?? 0
+
+font_name : U32 -> Str
+font_name = |id| "asset-font-${id.to_str()}"
+
+fnv64 : List(U8) -> U64
+fnv64 = |bytes| bytes.fold(0xCBF2_9CE4_8422_2325, |h, b| h.bitwise_xor(b.to_u64()).times_wrap(0x0000_0100_0000_01B3))
+
+ready_pack : Library, U32 -> Try(Library.State, [Absent])
+ready_pack = |l, id| match l.packs.get(id.shr_zf_wrap(16).to_u64()) {
+	Ok(s) => if (s.status == Ready) Ok(s) else Err(Absent)
+	Err(_) => Err(Absent)
+}
+
+# Add to the trash the clips of a load that the library does not keep.
+discard : Library, List(U32) -> Library
+discard = |{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index }, dropped| {
+	trash2 = { clips: trash.clips.concat(dropped), sheets: trash.sheets }
+	{ config, room, packs, spans, wants, models, sounds, images, clips, trash: trash2, rev: rev + 1, releases, index_hash, has_index }
+}
+
+slots_of : Library.Taken -> List(U32)
+slots_of = |taken| {
+	first = nth(taken.firsts, sheet_space)
+	var $slots = []
+	var $i = 0.U32
+	while $i < nth(taken.counts, sheet_space) {
+		$slots = $slots.append(first + $i)
+		$i = $i + 1
+	}
+	$slots
+}
+
+# Give back the room of pack `number`, put its host objects into the trash, and make its rows
+# dead.
+unload : Library, U32 -> Library
+unload = |lib, number| {
+	{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index } = lib
+	s = match packs.get(number.to_u64()) {
+		Ok(found) => found
+		Err(_) => return { config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index }
+	}
+	room2 = room.give(s.taken.firsts, s.taken.counts, s.taken.bytes)
+	trash2 = { clips: trash.clips.concat(s.clips), sheets: trash.sheets.concat(slots_of(s.taken)) }
+	emptied = { ..s, status: Absent, taken: nothing_taken, clips: [], data: [] }
+	packs2 = packs.set(number.to_u64(), emptied) ?? packs
+	place({ config, room: room2, packs: packs2, spans, wants, models, sounds, images, clips, trash: trash2, rev: rev + 1, releases, index_hash, has_index }, number)
+}
+
+# Write the span and the rows of pack `number` from its state.
+place : Library, U32 -> Library
+place = |{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index }, number| {
+	var $spans = spans
+	var $models = models
+	var $sounds = sounds
+	var $images = images
+	var $clips = clips
+	match (packs.get(number.to_u64()), spans.get(number.to_u64())) {
+		(Ok(s), Ok(span)) => {
+			is_ready = s.status == Ready
+			shown = |list_len| if (is_ready) list_len.to_u32_wrap() else 0
+			$spans = $spans.set(number.to_u64(), { ..span, models: shown(s.entry.models.len()), sounds: shown(s.entry.sounds.len()), images: shown(s.entry.images.len()), clips: shown(s.entry.clips.len()) }) ?? $spans
+			$models = place_models($models, span.model0.to_u64(), s, 0)
+			$sounds = place_sounds($sounds, span.sound0.to_u64(), s, 0)
+			# The rows of images and clips are read only through a span that counts them.
+			if is_ready {
+				$images = place_images($images, span.image0.to_u64(), s, 0)
+				$clips = place_clips($clips, span.clip0.to_u64(), s, 0)
+			}
+		}
+		_ => {}
+	}
+	{ config, room, packs, spans: $spans, wants, models: $models, sounds: $sounds, images: $images, clips: $clips, trash, rev, releases, index_hash, has_index }
+}
+
+# The loops over rows are recursions, because a `for` loop that carries a list copies it once
+# (nightly-2026-12-16).
+place_models : List(Library.Model), U64, Library.State, U64 -> List(Library.Model)
+place_models = |rows, first, s, i|
+	match s.entry.models.get(i) {
+		Ok(m) => place_models(rows.set(first + i, if (s.status == Ready) model_row(m, s.taken.firsts) else dead_model) ?? [], first, s, i + 1)
+		Err(_) => rows
+	}
+
+place_sounds : List(Library.Sound), U64, Library.State, U64 -> List(Library.Sound)
+place_sounds = |rows, first, s, i|
+	match s.entry.sounds.get(i) {
+		Ok(found) => {
+			clip = if (s.status == Ready) s.clips.get(i) ?? 0 else 0
+			place_sounds(rows.set(first + i, { clip, ns: found.ns }) ?? [], first, s, i + 1)
+		}
+		Err(_) => rows
+	}
+
+place_images : List(Library.Image), U64, Library.State, U64 -> List(Library.Image)
+place_images = |rows, first, s, i|
+	match s.entry.images.get(i) {
+		Ok(image) => place_images(rows.set(first + i, image_row(image, s.entry.sheets, s.taken.firsts)) ?? [], first, s, i + 1)
+		Err(_) => rows
+	}
+
+place_clips : List(Library.Clip), U64, Library.State, U64 -> List(Library.Clip)
+place_clips = |rows, first, s, i|
+	match s.entry.clips.get(i) {
+		Ok(c) => {
+			first_key = nth(s.taken.firsts, Pack.pool_number(Keys).to_u64()) + c.first_key
+			place_clips(rows.set(first + i, { first_key, samples: c.samples, joints: c.joints, keys_per_second: c.keys_per_second }) ?? [], first, s, i + 1)
+		}
+		Err(_) => rows
+	}
+
+image_row : Pack.Image, List(Pack.Sheet), List(U32) -> Library.Image
+image_row = |i, sheets, firsts| {
+	(page_width, page_height) = match sheets.get(i.sheet.to_u64()) {
+		Ok(sheet) => (sheet.width, sheet.height)
+		Err(_) => (0, 0)
+	}
+	{ sheet: nth(firsts, sheet_space) + i.sheet, layer: i.layer, x: i.x, y: i.y, width: i.width, height: i.height, page_width, page_height }
+}
+
+model_row : Pack.Model, List(U32) -> Library.Model
+model_row = |m, firsts| {
+	first_of = |pool| nth(firsts, Pack.pool_number(pool).to_u64())
+	index0 = first_of(Indices)
+	range = |i| match m.lods.get(i) {
+		Ok(l) => { first: index0 + l.first_index, count: l.index_count }
+		Err(_) => { first: 0, count: 0 }
+	}
+	error = |i| match m.lods.get(i) {
+		Ok(l) => l.error
+		Err(_) => 0
+	}
+	vertex0 = first_of(if (m.skinned) Skinned else Vertices)
+	{
+		radius: m.radius,
+		extent: m.extent,
+		lods: m.lods.len().to_u32_wrap(),
+		e1: error(1),
+		e2: error(2),
+		e3: error(3),
+		kind: m.kind,
+		sheet: if (m.sheet == Pack.no_sheet) Pack.no_sheet else nth(firsts, sheet_space) + m.sheet,
+		base: (vertex0 + m.first_vertex).to_i32_wrap(),
+		skinned: m.skinned,
+		live: True,
+		casts: m.casts,
+		material0: first_of(Materials) + m.first_material,
+		joint0: first_of(Joints) + m.first_joint,
+		joints: m.joints,
+		l0: range(0),
+		l1: range(1),
+		l2: range(2),
+		l3: range(3),
+	}
+}
+
+# Take over a new index. A pack whose record did not change keeps its state. A changed pack
+# gives back its room. A changed pack that is loading keeps the room until its `finish`,
+# because the loader still writes there.
+adopt : Library, Pack.Index, U64 -> Library
+adopt = |lib, index, new_hash| {
+	var $lib = lib
+	var $number = 1.U32
+	for entry in index.packs {
+		match $lib.packs.get($number.to_u64()) {
+			Ok(old) => if Pack.entry_bytes(old.entry) != Pack.entry_bytes(entry) {
+				if old.status == Loading or old.status == Dropping {
+					$lib = set_state($lib, $number, { ..old, entry, status: Dropping })
+				} else {
+					$lib = unload($lib, $number)
+					$lib = set_state($lib, $number, { ..fresh(entry), priority: old.priority, released: old.released })
+				}
+			}
+			Err(_) => {}
+		}
+		$number = $number + 1
+	}
+	{ config, room, packs, spans: _, wants, models, sounds: _, images: _, clips: _, trash, rev, releases, index_hash: _, has_index: _ } = $lib
+	var $packs = packs
+	for entry in index.packs.drop_first(packs.len() - 1) {
+		$packs = $packs.append(fresh(entry))
+	}
+	# The rows of all packs are laid out again, because the counts of a pack can change.
+	var $spans = [builtin_span]
+	var $models = models.take_first(Library.builtin_models.to_u64())
+	var $sounds = []
+	var $images = []
+	var $clips = []
+	var $i = 1.U64
+	while $i < $packs.len() {
+		match $packs.get($i) {
+			Ok(s) => {
+				$spans = $spans.append({ model0: $models.len().to_u32_wrap(), models: 0, sound0: $sounds.len().to_u32_wrap(), sounds: 0, image0: $images.len().to_u32_wrap(), images: 0, clip0: $clips.len().to_u32_wrap(), clips: 0 })
+				$models = $models.concat(List.repeat(dead_model, s.entry.models.len()))
+				$sounds = $sounds.concat(List.repeat({ clip: 0, ns: 0 }, s.entry.sounds.len()))
+				$images = $images.concat(List.repeat({ sheet: 0, layer: 0, x: 0, y: 0, width: 0, height: 0, page_width: 0, page_height: 0 }, s.entry.images.len()))
+				$clips = $clips.concat(List.repeat({ first_key: 0, samples: 0, joints: 0, keys_per_second: 0 }, s.entry.clips.len()))
+			}
+			Err(_) => {}
+		}
+		$i = $i + 1
+	}
+	var $done = { config, room, packs: $packs, spans: $spans, wants, models: $models, sounds: $sounds, images: $images, clips: $clips, trash, rev: rev + 1, releases, index_hash: new_hash, has_index: True }
+	var $n = 1.U32
+	while $n.to_u64() < $packs.len() {
+		$done = place($done, $n)
+		$n = $n + 1
+	}
+	$done
+}
+
+set_state : Library, U32, Library.State -> Library
+set_state = |{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index }, number, s| {
+	packs2 = packs.set(number.to_u64(), s) ?? packs
+	{ config, room, packs: packs2, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index }
+}
+
+# Raise the priority of pack `number` and of the packs that it needs to `priority`.
+visit : List(I64), List(Library.State), U64, I64 -> List(I64)
+visit = |priorities, packs, number, priority|
+	match (priorities.get(number), packs.get(number)) {
+		(Ok(old), Ok(s)) => if number == 0 or old >= priority {
+			priorities
+		} else {
+			var $out = priorities.set(number, priority) ?? priorities
+			for need in s.entry.needs {
+				$out = visit($out, packs, need.to_u64(), priority)
+			}
+			$out
+		}
+		_ => priorities
+	}
+
+# Set the priority of each pack from the wants, and note the packs that lost their last owner.
+settle : Library -> Library
+settle = |{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index }| {
+	var $priorities = List.repeat(-1.I64, packs.len())
+	for w in wants {
+		$priorities = visit($priorities, packs, w.pack.id.to_u64(), w.priority.to_i64())
+	}
+	var $packs = packs
+	var $releases = releases
+	var $i = 1.U64
+	while $i < $packs.len() {
+		match $packs.get($i) {
+			Ok(s) => {
+				priority = $priorities.get($i) ?? -1
+				if priority != s.priority {
+					lost = s.priority >= 0 and priority < 0
+					status = match s.status {
+						Broken(why) => if (lost) Absent else Broken(why)
+						other => other
+					}
+					released = if (lost) $releases else s.released
+					$releases = if (lost) $releases + 1 else $releases
+					$packs = $packs.set($i, { ..s, priority, released, status }) ?? $packs
+				}
+			}
+			Err(_) => {}
+		}
+		$i = $i + 1
+	}
+	{ config, room, packs: $packs, spans, wants, models, sounds, images, clips, trash, rev, releases: $releases, index_hash, has_index }
+}
+
+# Room became free, or the wants changed: try again the packs that did not fit.
+retry_no_room : Library -> Library
+retry_no_room = |{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index }| {
+	var $packs = packs
+	var $i = 1.U64
+	while $i < $packs.len() {
+		match $packs.get($i) {
+			Ok(s) => match s.status {
+				NoRoom(_) => {
+					$packs = $packs.set($i, { ..s, status: Absent }) ?? $packs
+				}
+				_ => {}
+			}
+			Err(_) => {}
+		}
+		$i = $i + 1
+	}
+	{ config, room, packs: $packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index }
+}
+
+Tally : { done : U64, total : U64, failed : U32, waiting : U32 }
+
+tally_of : Library, U32 -> Tally
+tally_of = |l, owner| {
+	var $wanted = List.repeat(-1.I64, l.packs.len())
+	var $unknown = 0.U32
+	for w in l.wants {
+		if w.owner == owner {
+			number = w.pack.id.to_u64()
+			if number >= l.packs.len() or number == 0 {
+				$unknown = $unknown + 1
+			} else {
+				$wanted = visit($wanted, l.packs, number, 0)
+			}
+		}
+	}
+	# Before the index, every pack is unknown and none of them has failed.
+	var $tally = { done: 0.U64, total: 0.U64, failed: if (l.has_index) $unknown else 0, waiting: $unknown }
+	var $i = 1.U64
+	while $i < l.packs.len() {
+		match l.packs.get($i) {
+			Ok(s) => if ($wanted.get($i) ?? -1) >= 0 {
+				size = bytes_of(s.entry, l.config.variant)
+				is_ready = s.status == Ready
+				failed = match s.status {
+					NoRoom(_) => 1
+					Broken(_) => 1
+					_ => 0
+				}
+				$tally = {
+					done: $tally.done + (if (is_ready) size else 0),
+					total: $tally.total + size,
+					failed: $tally.failed + failed,
+					waiting: $tally.waiting + (if (is_ready) 0 else 1),
+				}
+			}
+			Err(_) => {}
+		}
+		$i = $i + 1
+	}
+	$tally
+}
+
+# The bytes that a device with `variant` downloads for the pack.
+bytes_of : Pack.Entry, [Plain, Bc, Astc] -> U64
+bytes_of = |entry, variant| {
+	wanted : Pack.Variant
+	wanted = match variant {
+		Plain => Plain
+		Bc => Bc
+		Astc => Astc
+	}
+	used = if (entry.files.any(|f| f.variant == wanted)) wanted else Plain
+	entry.files.fold(0, |sum, f| if (f.variant == Any or f.variant == used) sum + f.size else sum)
+}
+
+# The texture memory of a sheet with all its mip levels.
+sheet_size : Pack.Sheet, Pack.SheetVariant -> U64
+sheet_size = |sheet, v| {
+	var $width = sheet.width.to_u64()
+	var $height = sheet.height.to_u64()
+	var $bytes = 0.U64
+	var $level = 0.U32
+	while $level < v.levels {
+		level_bytes = match v.format {
+			Rgba8 => $width * $height * 4
+			Rgba8Srgb => $width * $height * 4
+			_ => (($width + 3) // 4) * (($height + 3) // 4) * 16
+		}
+		$bytes = $bytes + level_bytes
+		$width = if ($width > 1) $width // 2 else 1
+		$height = if ($height > 1) $height // 2 else 1
+		$level = $level + 1
+	}
+	$bytes * sheet.layers.to_u64()
+}
+
+# The variant of each sheet for this device: the configured one, else the plain one.
+choose_variants : List(Pack.Sheet), [Plain, Bc, Astc] -> Try(List((Pack.Sheet, Pack.SheetVariant)), [Missing])
+choose_variants = |sheets, variant| {
+	var $chosen = []
+	for sheet in sheets {
+		of = |wanted| sheet.variants.keep_if(|v| v.variant == wanted).first()
+		found = match variant {
+			Plain => of(Plain)
+			Bc => match of(Bc) {
+				Ok(v) => Ok(v)
+				Err(_) => of(Plain)
+			}
+			Astc => match of(Astc) {
+				Ok(v) => Ok(v)
+				Err(_) => of(Plain)
+			}
+		}
+		match found {
+			Ok(v) => {
+				$chosen = $chosen.append((sheet, v))
+			}
+			Err(_) => return Err(Missing)
+		}
+	}
+	Ok($chosen)
+}
+
+free_only : Library -> Try(Library.Job, [Nothing])
+free_only = |l|
+	if l.trash.clips.is_empty() and l.trash.sheets.is_empty() {
+		Err(Nothing)
+	} else {
+		Ok(empty_job(l, 0, l.trash, { room: l.room, taken: nothing_taken, evict: [], verdict: Load }))
+	}
+
+empty_job : Library, U32, Library.Freed, Library.Plan -> Library.Job
+empty_job = |l, pack, free, plan| { ticket: l.rev, pack, free, sheets: [], files: [], uploads: [], sounds: [], fonts: [], keep: [], plan }
+
+# The wanted pack without an owner that lost its last owner first.
+victim : List(Library.State), List(U32) -> Try(U32, [NoVictim])
+victim = |packs, evicted| {
+	var $best = Err(NoVictim)
+	var $released = 0.U64
+	var $i = 1.U64
+	while $i < packs.len() {
+		match packs.get($i) {
+			Ok(s) => {
+				number = $i.to_u32_wrap()
+				free = s.status == Ready and s.priority < 0 and !evicted.contains(number)
+				if free and ($best.is_err() or s.released < $released) {
+					$best = Ok(number)
+					$released = s.released
+				}
+			}
+			Err(_) => {}
+		}
+		$i = $i + 1
+	}
+	$best
+}
+
+# The job of pack `number`: choose what to evict, and describe the load.
+job_for : Library, U32 -> Try(Library.Job, [Nothing])
+job_for = |l, number| {
+	s = match l.packs.get(number.to_u64()) {
+		Ok(found) => found
+		Err(_) => return Err(Nothing)
+	}
+	refuse = |verdict| Ok(empty_job(l, number, l.trash, { room: l.room, taken: nothing_taken, evict: [], verdict }))
+	sheets = match choose_variants(s.entry.sheets, l.config.variant) {
+		Ok(chosen) => chosen
+		Err(Missing) => return refuse(Broken("no texture variant for this device"))
+	}
+	var $counts = [0.U32, 0, 0, 0, 0, 0, sheets.len().to_u32_wrap()]
+	for b in s.entry.blocks {
+		$counts = $counts.set(Pack.pool_number(b.pool).to_u64(), b.count) ?? $counts
+	}
+	bytes = sheets.fold(0.U64, |sum, (sheet, v)| sum + sheet_size(sheet, v))
+
+	var $room = l.room
+	var $evicted = []
+	var $firsts = []
+	var $fits = False
+	while !$fits {
+		match $room.take($counts, bytes) {
+			Ok((taken_room, firsts)) => {
+				$room = taken_room
+				$firsts = firsts
+				$fits = True
+			}
+			Err(Full(space)) => match victim(l.packs, $evicted) {
+				Ok(other) => match l.packs.get(other.to_u64()) {
+					Ok(o) => {
+						$room = $room.give(o.taken.firsts, o.taken.counts, o.taken.bytes)
+						$evicted = $evicted.append(other)
+					}
+					Err(_) => return Err(Nothing)
+				}
+				Err(NoVictim) =>
+					# A load that no owner wants any more frees its room when it ends.
+					if l.packs.any(|o| o.priority < 0 and (o.status == Loading or o.status == Dropping)) {
+						return free_only(l)
+					} else {
+						return refuse(NoRoom(no_room(space, $counts, bytes, l.config)))
+					}
+			}
+		}
+	}
+
+	free = $evicted.fold(l.trash, |freed, other| match l.packs.get(other.to_u64()) {
+		Ok(o) => { clips: freed.clips.concat(o.clips), sheets: freed.sheets.concat(slots_of(o.taken)) }
+		Err(_) => freed
+	})
+	taken = { firsts: $firsts, counts: $counts, bytes }
+	plan = { room: $room, taken, evict: $evicted, verdict: Load }
+	Ok(describe(empty_job(l, number, free, plan), s.entry, sheets, $firsts))
+}
+
+no_room : U64, List(U32), U64, Library.Config -> Str
+no_room = |space, counts, bytes, config| {
+	names = ["vertices", "skinned vertices", "indices", "materials", "joints", "keys", "sheet slots"]
+	capacities = [config.vertices, config.skinned, config.indices, config.materials, config.joints, config.keys, config.sheets]
+	match names.get(space) {
+		Ok(name) => "no room: the pack needs ${nth(counts, space).to_str()} ${name}, and the capacity is ${nth(capacities, space).to_str()}"
+		Err(_) => "no room: the pack needs ${bytes.to_str()} sheet bytes, and the capacity is ${config.sheet_bytes.to_str()}"
+	}
+}
+
+# Fill the loads of a job. Only the files that a slice reads are in `files`.
+describe : Library.Job, Pack.Entry, List((Pack.Sheet, Pack.SheetVariant)), List(U32) -> Library.Job
+describe = |job, entry, sheets, firsts| {
+	var $files = []
+	var $uploads = []
+	var $new = []
+	var $sounds = []
+	var $fonts = []
+	var $keep = []
+	for b in entry.blocks {
+		(files, from) = slice($files, entry.files, b.section)
+		$files = files
+		offset = nth(firsts, Pack.pool_number(b.pool).to_u64()).to_u64() * Pack.stride(b.pool).to_u64()
+		$uploads = $uploads.append(Buffer({ pool: b.pool, offset, from }))
+	}
+	var $slot = nth(firsts, sheet_space)
+	for (sheet, v) in sheets {
+		$new = $new.append({ slot: $slot, width: sheet.width, height: sheet.height, layers: sheet.layers, levels: v.levels, format: v.format })
+		var $layer = 0.U32
+		for section in v.layers {
+			(files, from) = slice($files, entry.files, section)
+			$files = files
+			$uploads = $uploads.append(Layer({ slot: $slot, layer: $layer, levels: v.levels, from }))
+			$layer = $layer + 1
+		}
+		$slot = $slot + 1
+	}
+	for sound in entry.sounds {
+		(files, from) = slice($files, entry.files, sound.section)
+		$files = files
+		$sounds = $sounds.append({ from, mode: sound.mode })
+	}
+	var $font = job.pack.shl_wrap(16)
+	for section in entry.fonts {
+		(files, from) = slice($files, entry.files, section)
+		$files = files
+		$fonts = $fonts.append({ name: font_name($font), from })
+		$font = $font + 1
+	}
+	for section in entry.data {
+		(files, from) = slice($files, entry.files, section)
+		$files = files
+		$keep = $keep.append(from)
+	}
+	{ ..job, sheets: $new, files: $files, uploads: $uploads, sounds: $sounds, fonts: $fonts, keep: $keep }
+}
+
+# The slice of a section in the file list of a job, which gets the path when it is new.
+slice : List(Str), List(Pack.File), Pack.Section -> (List(Str), Library.Slice)
+slice = |paths, files, s| {
+	path = match files.get(s.file.to_u64()) {
+		Ok(f) => f.path
+		Err(_) => ""
+	}
+	(paths2, at) = match paths.find_first_index(|p| p == path) {
+		Ok(found) => (paths, found)
+		Err(_) => (paths.append(path), paths.len())
+	}
+	(paths2, { file: at.to_u32_wrap(), at: s.at, len: s.len, size: s.size, codec: s.codec })
+}
+
+# Tests. Pack `name` has one model with two levels of detail, one sound, one kept list and a
+# sheet of 64 by 64, so two packs need two sheet slots and 200 vertices.
+test_entry : Str, U32, List(U32) -> Pack.Entry
+test_entry = |name, ids, needs| {
+	raw = |file, at, len| { file, at, len, size: len, codec: Raw }
+	{
+		name,
+		ids,
+		needs,
+		files: [{ variant: Any, path: "${name}.pack", size: 3000 }, { variant: Plain, path: "${name}.plain", size: 500 }],
+		blocks: [{ pool: Vertices, count: 100, section: raw(0, 0, 2000) }, { pool: Indices, count: 60, section: raw(0, 2000, 240) }, { pool: Keys, count: 2, section: raw(0, 2344, 32) }],
+		sheets: [{ width: 64, height: 64, layers: 1, variants: [{ variant: Plain, format: Rgba8Srgb, levels: 1, layers: [{ file: 1, at: 0, len: 500, size: 16384, codec: Picture }] }] }],
+		models: [{ cx: 0, cy: 1, cz: 0, radius: 2, extent: 1, kind: 0, sheet: 0, first_vertex: 10, skinned: False, casts: True, first_material: 0, first_joint: 0, joints: 0, lods: [{ first_index: 0, index_count: 45, error: 0 }, { first_index: 45, index_count: 15, error: 0.5 }] }],
+		images: [{ sheet: 0, layer: 0, x: 8, y: 0, width: 8, height: 16 }],
+		sounds: [{ section: raw(0, 2240, 100), ns: 7000, mode: Memory }],
+		fonts: [],
+		clips: [{ seconds: 1, loops: True, joints: 1, keys_per_second: 30, first_key: 0, samples: 2 }],
+		data: [raw(0, 2340, 4)],
+	}
+}
+
+test_bytes : List(Pack.Entry) -> List(U8)
+test_bytes = |packs| Pack.write_index({ packs: packs }) ?? []
+
+pack_a : Handle.Pack
+pack_a = { id: 1, ids: 11 }
+
+pack_b : Handle.Pack
+pack_b = { id: 2, ids: 22 }
+
+model_a : U32
+model_a = 65536
+
+model_b : U32
+model_b = 131072
+
+two_packs : List(U8)
+two_packs = test_bytes([test_entry("a", 11, []), test_entry("b", 22, [])])
+
+# Room for `n` packs.
+test_library : U32 -> Library
+test_library = |n| {
+	config = { ..Library.defaults, vertices: 100 * n, indices: 60 * n, sheets: n, packs: [pack_a, pack_b] }
+	Library.new(config).indexed(two_packs) ?? Library.new(config)
+}
+
+# Run the next job with clip ids from `clip`, as a loader does.
+load_one : Library, U32 -> Library
+load_one = |l, clip|
+	match l.next() {
+		Ok(job) => l.begin(job).finish(job, Ok({ clips: List.repeat(clip, job.sounds.len()), data: job.keep.map(|_| [1, 2, 3, 4]) }))
+		Err(Nothing) => l
+	}
+
+want_of : Library, U32, Handle.Pack, U32 -> Library
+want_of = |l, owner, pack, priority| l.want({ owner, pack, priority })
+
+# Packs that load in any order give the same rows.
+expect {
+	base = test_library(2)
+	forward = load_one(load_one(base->want_of(1, pack_a, 2)->want_of(1, pack_b, 1), 7), 8)
+	backward = load_one(load_one(base->want_of(1, pack_a, 1)->want_of(1, pack_b, 2), 7), 8)
+	rows = |l| (l.row_of(model_a), l.row_of(model_b))
+	bases = |l| (l.models_of().get(5).map_ok(|r| r.base), l.models_of().get(6).map_ok(|r| r.base))
+	rows(forward) == (5, 6) and rows(backward) == (5, 6) and bases(forward) == (Ok(10), Ok(110)) and bases(backward) == (Ok(110), Ok(10))
+}
+
+# A model of a pack that is not loaded or not known is a box, and its sound is absent.
+expect {
+	l = test_library(2)->want_of(1, pack_a, 1)
+	unknown : Handle.Pack
+	unknown = { id: 9, ids: 0 }
+	l.row_of(model_a) == 0 and l.row_of(9 * 65536) == 0 and l.sound({ id: 9 * 65536 }) == Err(Absent) and l.sound({ id: model_a }) == Err(Absent) and l.state(unknown) == Absent
+}
+
+# The rows, the sound, the image, the data and the bounds of a loaded pack. A second asset of
+# the kind, which the pack does not have, is absent.
+expect {
+	l = load_one(test_library(2)->want_of(1, pack_a, 1), 7)
+	row_ok = match l.models_of().get(5) {
+		Ok(r) => r.live and r.base == 10 and r.lods == 2 and r.l1.first == 45 and r.l1.count == 15 and r.sheet == 0
+		Err(_) => False
+	}
+	l.ready(1) and row_ok and l.row_of(model_a + 1) == 0
+		and l.sound({ id: model_a }) == Ok({ clip: 7, ns: 7000 })
+		and l.sound({ id: model_a + 1 }) == Err(Absent)
+		and l.image({ id: model_a }) == Ok({ sheet: 0, layer: 0, x: 8, y: 0, width: 8, height: 16, page_width: 64, page_height: 64 })
+		and l.data({ id: model_a }) == Ok([1, 2, 3, 4])
+		and l.bounds({ id: model_a }) == Ok({ centre: { x: 0, y: 1, z: 0 }, radius: 2 })
+}
+
+# Each pack has its own keys. The lookups of a pack that left are absent, and the keys of the
+# pack that took its place are where its keys were.
+test_keys : Library, U32 -> Try(U32, [Absent])
+test_keys = |l, id| l.clip({ id, seconds: 1, loops: True }).map_ok(|c| c.first_key)
+
+expect {
+	both = load_one(load_one(test_library(2)->want_of(1, pack_a, 2)->want_of(1, pack_b, 1), 7), 8)
+	swapped = load_one(load_one(test_library(1)->want_of(1, pack_a, 1), 7).release(1)->want_of(1, pack_b, 1), 8)
+	test_keys(both, model_a) == Ok(0) and test_keys(both, model_b) == Ok(2)
+		and test_keys(swapped, model_b) == Ok(0) and test_keys(swapped, model_a) == Err(Absent)
+		and swapped.image({ id: model_a }) == Err(Absent) and swapped.image({ id: model_b }).map_ok(|i| i.sheet) == Ok(0)
+		and swapped.data({ id: model_a }) == Err(NotReady)
+}
+
+# A job describes the load with offsets in bytes and only the files that it reads.
+expect {
+	l = load_one(test_library(2)->want_of(1, pack_a, 1), 7)->want_of(1, pack_b, 1)
+	match l.next() {
+		Ok(job) => job.files == ["b.pack", "b.plain"] and job.sheets.map(|s| s.slot) == [1] and job.uploads.map(|u| match u {
+			Buffer(b) => b.offset
+			Layer(x) => x.slot.to_u64()
+		}) == [2000, 240, 32, 1]
+		Err(Nothing) => False
+	}
+}
+
+# The wants of one pack stay when another owner releases it.
+expect {
+	l = load_one(test_library(1)->want_of(1, pack_a, 1)->want_of(2, pack_a, 1), 7).release(1)->want_of(3, pack_b, 1)
+	after = load_one(l, 8)
+	after.state(pack_a) == Ready and after.state(pack_b) != Ready
+}
+
+# With room for one pack, a released pack is evicted, its clips are freed, and it loads again
+# later.
+expect {
+	full = load_one(test_library(1)->want_of(1, pack_a, 1), 7).release(1)
+	stays = full.state(pack_a) == Ready
+	swapping = full->want_of(1, pack_b, 1)
+	freed = swapping.next().map_ok(|j| (j.free.clips, j.free.sheets))
+	swapped = load_one(swapping, 8)
+	back = load_one(swapped.release(1)->want_of(1, pack_a, 1), 9)
+	stays and freed == Ok(([7], [0])) and swapped.state(pack_a) == Absent and swapped.row_of(model_a) == 0 and swapped.row_of(model_b) == 6
+		and back.state(pack_a) == Ready and back.sound({ id: model_a }) == Ok({ clip: 9, ns: 7000 }) and back.row_of(model_b) == 0
+}
+
+# Of two released packs, the one that lost its owner first is evicted first.
+expect {
+	c : Handle.Pack
+	c = { id: 3, ids: 33 }
+	bytes = test_bytes([test_entry("a", 11, []), test_entry("b", 22, []), test_entry("c", 33, [])])
+	config = { ..Library.defaults, vertices: 200, indices: 120, sheets: 2 }
+	start = Library.new(config).indexed(bytes) ?? Library.new(config)
+	both = load_one(load_one(start->want_of(1, pack_a, 1)->want_of(2, pack_b, 1), 7), 8)
+	after = load_one(both.release(2).release(1)->want_of(3, c, 1), 9)
+	after.state(pack_a) == Ready and after.state(pack_b) == Absent and after.state(c) == Ready
+}
+
+# Wanted packs that do not fit give `Failed` with the numbers. A release tries them again.
+expect {
+	stuck = load_one(load_one(test_library(1)->want_of(1, pack_a, 2)->want_of(2, pack_b, 1), 7), 8)
+	failed = stuck.state(pack_b) == Failed("no room: the pack needs 100 vertices, and the capacity is 100")
+	progress = stuck.progress(2)
+	retried = load_one(stuck.release(1), 8)
+	failed and progress == { done: 0, total: 3500, failed: 1 } and !stuck.ready(2) and stuck.ready(1) and retried.ready(2)
+}
+
+# A pack brings the packs that it needs, and progress counts their bytes.
+expect {
+	bytes = test_bytes([test_entry("a", 11, [2]), test_entry("b", 22, [])])
+	start = Library.new(Library.defaults).indexed(bytes) ?? Library.new(Library.defaults)
+	one = load_one(start->want_of(1, pack_a, 1), 7)
+	two = load_one(one, 8)
+	one.progress(1) == { done: 3500, total: 7000, failed: 0 } and !one.ready(1) and two.ready(1) and two.state(pack_b) == Ready and two.next().is_err()
+}
+
+# A failed load gives back its room and its sheet slot, and a new want tries again.
+expect {
+	wanted = test_library(1)->want_of(1, pack_a, 1)
+	failed = match wanted.next() {
+		Ok(job) => wanted.begin(job).finish(job, Err("network"))
+		Err(Nothing) => wanted
+	}
+	cleanup = failed.next().map_ok(|j| (j.pack, j.free.sheets))
+	again = load_one(load_one(failed.release(1)->want_of(1, pack_a, 1), 7), 7)
+	failed.state(pack_a) == Failed("network") and failed.progress(1).failed == 1 and cleanup == Ok((0, [0])) and again.ready(1)
+}
+
+# Wants made before the index arrives load after it.
+expect {
+	early = Library.new(Library.defaults)->want_of(1, pack_a, 1)
+	late = load_one(early.indexed(two_packs) ?? early, 7)
+	!early.ready(1) and early.progress(1).failed == 0 and early.next().is_err() and late.ready(1)
+}
+
+# A cut index and an index of another bake are errors.
+expect {
+	l = Library.new({ ..Library.defaults, packs: [{ id: 1, ids: 99 }] })
+	cut = match l.indexed(two_packs.take_first(two_packs.len() - 1)) {
+		Err(BadIndex(_)) => True
+		_ => False
+	}
+	stale = match l.indexed(two_packs) {
+		Err(Stale(_)) => True
+		_ => False
+	}
+	cut and stale
+}
+
+# A changed index reloads only the changed pack. The other pack keeps its place when the
+# rows move.
+expect {
+	loaded = load_one(load_one(test_library(2)->want_of(1, pack_a, 2)->want_of(1, pack_b, 1), 7), 8)
+	changed = test_entry("a", 11, [])
+	more = { ..changed, models: changed.models.concat(changed.models) }
+	reloading = loaded.indexed(test_bytes([more, test_entry("b", 22, [])])) ?? loaded
+	reloaded = load_one(reloading, 9)
+	reloading.state(pack_a) == Absent and reloading.state(pack_b) == Ready and reloading.row_of(model_b) == 7
+		and reloading.next().map_ok(|j| j.free.clips) == Ok([7]) and reloaded.row_of(model_a + 1) == 6 and reloaded.hash() != loaded.hash()
+}
+
+# A pack that changes while it loads keeps its room until the old load ends. The clips of
+# that load are freed.
+expect {
+	wanted = test_library(1)->want_of(1, pack_a, 1)
+	match wanted.next() {
+		Ok(job) => {
+			loading = wanted.begin(job)
+			changed = test_entry("a", 11, [])
+			reindexed = loading.indexed(test_bytes([{ ..changed, models: [] }, test_entry("b", 22, [])])) ?? loading
+			waiting = reindexed.next().is_err() and reindexed.state(pack_a) == Loading
+			ended = reindexed.finish(job, Ok({ clips: [7], data: [[]] }))
+			next = ended.next()
+			waiting and ended.state(pack_a) == Absent and next.map_ok(|j| (j.pack, j.free.clips, j.free.sheets)) == Ok((1, [7], [0]))
+		}
+		Err(Nothing) => False
+	}
+}
+
+# The built-in rows take the start of the buffers.
+expect {
+	box = { radius: 1, extent: 1, lods: 1, e1: 0, e2: 0, e3: 0, kind: 0, sheet: Pack.no_sheet, base: 0, skinned: False, live: True, casts: True, material0: 0, joint0: 0, joints: 0, l0: { first: 0, count: 36 }, l1: { first: 0, count: 0 }, l2: { first: 0, count: 0 }, l3: { first: 0, count: 0 } }
+	start = Library.new({ ..Library.defaults, packs: [] }).builtin({ models: [box], vertices: 24, indices: 36 })
+	l = load_one((start.indexed(two_packs) ?? start)->want_of(1, pack_a, 1), 7)
+	l.models_of().get(0).map_ok(|r| r.live) == Ok(True) and l.models_of().get(5).map_ok(|r| (r.base, r.l0.first)) == Ok((34, 36))
+}
+
+# A step takes the length of a clip from its constant.
+test_clip : Handle.Clip
+test_clip = { id: 65536, seconds: 1.5, loops: True }
+
+expect test_clip.seconds == 1.5 and test_clip.loops

@@ -1,0 +1,4 @@
+description = "Asset handles, pack index and residency of asset packs for a game engine"
+tags = ["game", "assets", "streaming"]
+license = "UPL-1.0"
+docs = "https://github.com/Karakatiza666/rocconstein/tree/main/packages/assets"

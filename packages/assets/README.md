@@ -1,5 +1,238 @@
-Not built yet. Planned for a later release.
+# assets
 
-Planned: asset packs, one load task per pack, with handles for sprites, sounds, fonts and meshes, and their owners.
+Handles of packed assets, what an entity looks like, and the residency of asset packs. The package imports no host. The engine adapter runs its load jobs.
 
-Boink-specific asset bundling goes to the roc-boink plugin `plugins/rocco`. The Boink load-task glue goes to the adapter `roc-boink/rocco`. The packs and handles stay in this package.
+| Module | Content |
+| --- | --- |
+| `Handle` | Constants that the bake writes: `Pack`, `Model`, `Image`, `Sound`, `Font`, `Data`, `Clip` |
+| `Look` | Model, colour and three scales of an entity |
+| `Library` | Which packs are wanted and loaded, the ranges of the GPU buffers, and the load jobs |
+| `Pack` | Reader and writer of the pack index |
+
+## Use
+
+```roc
+library = Library.new({ ..Library.defaults, packs: [Props.pack] })
+    .want({ owner: 1, pack: Props.pack, priority: 1 })
+
+# When the index file has arrived. It can also arrive again with changes.
+library2 = library.indexed(bytes)?
+
+# Per frame
+row = library2.row_of(look.model)        # 0, a box, while the pack is not loaded
+```
+
+A handle id is `pack * 65536 + index`, where `index` counts the assets of one kind in the pack. Pack 0 is built into the engine and has the models 0 to 4. Packs of the app are numbered from 1 in the order of their sorted names.
+
+A simulation step must not read a `Library`, because load times differ between machines. `Handle.Clip` holds the length and the loop flag of a clip for that reason.
+
+### Loaders
+
+A loader repeats these calls. Several loaders can run at once.
+
+1. `next` gives a `Job`, or `Nothing`. `Nothing` costs no allocation.
+2. `begin` takes the room of the job. No other change of the library can happen between `next` and `begin`.
+3. The loader destroys the clips and sheet slots of `job.free`, before its first await.
+4. It creates `job.sheets`, opens `job.files`, runs `job.uploads`, loads `job.sounds`, registers `job.fonts` and reads `job.keep`.
+5. `finish` takes the clip ids in the order of `sounds` and the byte lists in the order of `keep`, or an error text.
+
+A job can have only `free`, and its `pack` is then 0.
+
+### Residency
+
+- A pack loads when an owner wants it, or wants a pack that needs it. The highest priority loads first.
+- A pack with no owner stays loaded until a wanted pack needs its room. The pack that lost its last owner first is evicted first.
+- A wanted pack that does not fit is `Failed("no room: ...")`. A `release` or a failed load tries it again.
+- A load that ended with an error is `Failed` until no owner wants the pack.
+- `indexed` with a changed index frees and reloads each pack whose record changed. Those packs show boxes until they are loaded.
+- `indexed` gives `Stale` when a `Handle.Pack` of the config is not in the index, or when the index has fewer packs than before.
+
+The buffers have the fixed capacities of `Library.Config` and do not grow. `builtin` sets the rows of the models 0 to 4 and reserves the start of the vertex and index buffers. Call it before `indexed`.
+
+## Limits
+
+| Limit | Value |
+| --- | --- |
+| Index file | 16 MiB |
+| Packs of an app | 65,535 |
+| Assets of one kind in a pack | 65,536 |
+| Files of a pack | 64, each below 4 GiB |
+| Sheets of a pack | 64, each at most 8192 x 8192 with 256 layers and 14 levels |
+| Levels of detail of a model | 4 |
+| Sheets of one pack | need neighbouring slots of `Config.sheets` |
+| GPU buffers | the fixed capacities of `Library.Config` |
+
+## Determinism
+
+A `Library` differs between machines while packs load, so a simulation step must not read one. The pack numbers, the handles and `Library.hash` of the same index are equal on all machines.
+
+## Files of an app
+
+Paths are relative to the assets folder of the app.
+
+| Path | Content | Caching |
+| --- | --- | --- |
+| `packs.index` | The pack index | Revalidated at each start |
+| `<pack>.<hash>.<extension>` | The bytes of the sections of a pack. `<hash>` is a hash of the content | Can be cached for ever |
+
+The index refuses a path that is empty, has more than 1024 bytes, has a byte below 32, a backslash or a colon, or has an empty part, `.` or `..` between `/`.
+
+A host does not need to read the index. It opens files by the paths that a job names, and reads the ranges and codecs of the slices.
+
+## Pack index format, version 1
+
+All numbers are little-endian. The types are:
+
+| Type | Bytes |
+| --- | --- |
+| `u32` | 4 |
+| `u64` | 8, low word first |
+| `f32` | 4, IEEE 754 |
+| `flag` | a `u32` that is 0 or 1 |
+| `string` | a `u32` length in bytes, at most 1024, then that many bytes of UTF-8, then zeros up to a multiple of 4 |
+| `list` | a `u32` count, then the items |
+
+The file has no padding and no bytes after the last pack.
+
+### Header, 16 bytes
+
+| Field | Type | Value |
+| --- | --- | --- |
+| magic | `u32` | `0x4B415052`, the bytes `RPAK` |
+| version | `u32` | 1 |
+| length | `u32` | Bytes of the whole file, at most 16 MiB (16,777,216) |
+| packs | `u32` | Number of pack records, at most 65,535 |
+
+A reader refuses any other version.
+
+### Pack record
+
+Record `i`, counted from 0, is pack number `i + 1`. The fields come in this order.
+
+| Field | Type | Meaning | Limit |
+| --- | --- | --- | --- |
+| name | `string` | Name of the pack, for messages | |
+| ids | `u32` | Hash of the asset names, see below | |
+| needs | list of `u32` | Numbers of the packs that load with this one | 256, each exists and is not this pack |
+| files | list of File | | 64 |
+| blocks | list of Block | Data of the GPU buffers | one per pool |
+| sheets | list of Sheet | Texture arrays | 64 |
+| models | list of Model | | 65,536 |
+| images | list of Image | | 65,536 |
+| sounds | list of Sound | | 65,536 |
+| fonts | list of Section | A font file each | 65,536 |
+| clips | list of Clip | Animation clips | 65,536 |
+| data | list of Section | Bytes that Roc keeps: levels, collision meshes, metrics | 65,536 |
+
+The position of an asset in its list is the `index` of its handle id.
+
+`ids` is FNV-1a 32 (offset `0x811C9DC5`, prime `0x01000193`) over the UTF-8 bytes of each asset name in index order, with a 0 byte after each name. `Pack.ids_hash` computes it. The bake writes it into the record and into the `Handle.Pack` constant.
+
+### File, 16 bytes or more
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| variant | `u32` | 0 `Any`, 1 `Plain`, 2 `Bc`, 3 `Astc` |
+| path | `string` | See "Files of an app" |
+| size | `u64` | Bytes of the file, below 4 GiB |
+
+A device loads the files of `Any` and of one texture variant. A sheet with no layers for that variant uses `Plain`.
+
+### Section, 32 bytes
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| file | `u32` | Position in the files of the pack |
+| at | `u64` | First byte in the file |
+| len | `u64` | Stored bytes. `at + len` is at most the file size |
+| size | `u64` | Bytes after decoding, below 4 GiB |
+| codec | `u32` | 0 `Raw` (`len` equals `size`), 1 `Deflate` (a raw DEFLATE stream), 2 `Picture` (PNG, JPEG, or WebP for the web) |
+
+Only a plain sheet layer can be a `Picture`. A section of a file of another variant than `Any` can only be a sheet layer of that variant.
+
+### Block, 40 bytes
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| pool | `u32` | See the table |
+| count | `u32` | Elements |
+| section | Section | `size` is `count` times the stride |
+
+| Pool | Code | Stride | Element |
+| --- | --- | --- | --- |
+| `Vertices` | 0 | 20 | position 3 x snorm16 of the model's `extent` and U16 material slot, normal 2 x snorm16 (octahedral), UV 2 x unorm16, colour 4 x unorm8 |
+| `Skinned` | 1 | 28 | a vertex, then joints 4 x U8 and weights 4 x unorm8 |
+| `Indices` | 2 | 4 | U32, counted from the first vertex of the model |
+| `Materials` | 3 | 48 | a material row. `draw` defines the fields |
+| `Joints` | 4 | 64 | a joint of a skeleton. `anim` defines the fields |
+| `Keys` | 5 | 16 | one joint of one pose: rotation 4 x snorm16, translation 3 x snorm16, scale U16 |
+
+The package reads only the stride of an element.
+
+### Sheet, 16 bytes or more
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| width | `u32` | 1 to 8192 |
+| height | `u32` | 1 to 8192 |
+| layers | `u32` | 1 to 256 |
+| variants | list of SheetVariant | 1 to 3 |
+
+SheetVariant:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| variant | `u32` | 1 `Plain`, 2 `Bc`, 3 `Astc` |
+| format | `u32` | 0 `Rgba8`, 1 `Rgba8Srgb` (both `Plain`), 2 `Bc5`, 3 `Bc7`, 4 `Bc7Srgb` (`Bc`), 5 `Astc4x4`, 6 `Astc4x4Srgb` (`Astc`) |
+| levels | `u32` | Mip levels, 1 to 14 |
+| layers | list of Section | One per layer |
+
+A layer section holds all levels, the largest first, with no padding between rows. A `Picture` holds level 0, and the host makes the other levels.
+
+### Model, 56 bytes plus 12 per level of detail
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| cx, cy, cz | 3 x `f32` | Centre of the bounding sphere, for game code |
+| radius | `f32` | Radius for culling, around the origin of the model |
+| extent | `f32` | Scale of the snorm16 positions |
+| kind | `u32` | Material kind of `draw` |
+| sheet | `u32` | Position in the sheets of the pack, or `0xFFFFFFFF` |
+| first_vertex | `u32` | In the `Skinned` block when `skinned`, else in `Vertices` |
+| skinned | `flag` | |
+| casts | `flag` | Casts a shadow |
+| first_material | `u32` | In the `Materials` block. A vertex slot counts from it |
+| first_joint | `u32` | In the `Joints` block |
+| joints | `u32` | Joints of the skeleton, 0 without one |
+| lods | list of Lod | 1 to 4, the finest first |
+
+Lod is `first_index` (`u32`, in the `Indices` block), `index_count` (`u32`) and `error` (`f32`, the size of the largest detail that the level removes).
+
+### Image, 24 bytes
+
+`sheet`, `layer`, `x`, `y`, `width`, `height`, each a `u32`. The rectangle lies inside the sheet.
+
+### Sound, 44 bytes
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| section | Section | An audio file |
+| ns | `u64` | Length in nanoseconds |
+| streamed | `flag` | 0: decoded into memory, 1: streamed |
+
+### Clip, 24 bytes
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| seconds | `f32` | Length |
+| loops | `flag` | |
+| joints | `u32` | Joints per pose |
+| keys_per_second | `f32` | |
+| first_key | `u32` | In the `Keys` block |
+| samples | `u32` | Poses. `samples * joints` keys from `first_key` lie in the block |
+
+## Not in this version
+
+- Markers and root tracks of clips. Markers are constants of the generated module.
+- Hot reload that keeps the old data of a changed pack until the new data is loaded.
+- Buffers that grow.

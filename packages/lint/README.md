@@ -1,5 +1,47 @@
-Not built yet. Planned for a later release.
+# lint
 
-Planned: optional checks of systems (`Lint.system`, later `Lint.gpu`), for games built with the reify compiler.
+A check of the source for the forms that copy a game's lists in each turn. `roc check` accepts them and `roc test` does not show them. It needs Python 3 and no compiler.
 
-The check itself is engine-neutral and stays in this package. Its run at build time goes to the roc-boink plugin `plugins/rocco`.
+```
+python3 -I packages/lint/lint.py                 # the folder packages
+python3 -I packages/lint/lint.py my-game/        # an app
+python3 -I packages/lint/lint.py --self-test
+```
+
+A finding names the file, the line, the rule, the cost and the form to write. A comment `# lint: ok, <why>` on that line or on the line above removes it. `expect` blocks are not checked.
+
+## Rules
+
+| Rule | Form | Cost |
+| --- | --- | --- |
+| L1 | a `fold` or `for` over a store or list that `read` gave, with the World as the state, that changes any store or list | a copy of a whole list in each step, also when the loop changes another one |
+| L2 | a part that `read` gave is still used after that part changes, `over_with` reads the part that it changes, the arguments of a change read it, or `edit` puts it into a second field | the same |
+| L3 | in `packages/core` and `packages/game`: `for` over a field of a value other than `spec`, or a `for` loop that changes a store it carries | with `--opt=speed` the next change can copy the list |
+| L4 | `concat` onto a list from `clear` or `List.with_capacity` | the result is the other list and the room is lost. A buffer that each turn reuses allocates in every turn, and so does the list it came from |
+| L5 | entities with `with_body`, and neither `Bodies.follow` nor `Bodies.drive` | the entities stand still with no message |
+
+The cases of `tests/copies/cases/lint` hold the forms of L1, L2 and L4 and forms that look like them. `tests/copies/run.sh x64 wasm32 lint` measures that each marked case copies and that no other one does. The self-test checks that the lint reports exactly the marked lines. So a compiler that stops copying a form shows in the copy check, and the rule can go.
+
+These forms are free and are not reported: `read` of a number, a part kept while another part changes, a part last used before the change, and a fold over a read part that only emits, cues or changes numbers.
+
+## Which tool finds which trap
+
+No trap is checked by two tools.
+
+| Trap | Tool |
+| --- | --- |
+| a function captures a `var`, which `--specialize=yes` can miscompile | `tests/roc-hazards.py` |
+| a type parameter that its type does not use, which can crash `--opt=speed` | `tests/roc-hazards.py` |
+| the rules L1 to L5 | `lint.py`, which reads the files with the lexer of `roc-hazards.py` |
+| a copy that neither text shows | `tests/copies`, and the allocation table of the package `debug` |
+
+## Limits
+
+The check reads text, not types. It finds a form only when the text shows that it costs something, so it misses:
+
+- a part that reaches its change through a value of a function parameter, or through a lens that the app does not define (a lens of the app or package is followed)
+- a buffer that one function clears and another one fills with `concat` while it is empty
+- a part with the name of a field that another type declares as a number
+- a `for` of the engine over a list that was taken out of the record the wrong way, such as through a second binding
+
+A lint of systems with the reify compiler (`Lint.system`, later `Lint.gpu`) is Not built yet.

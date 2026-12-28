@@ -2,7 +2,7 @@
 
 A fountain of up to 8,192 sparks (the browser check uses 2,048) over three drifting balls, the demo of `particles`. The sparks
 live and collide on the GPU: with the balls (as mirrors), the walls and each other. The balls
-are sprites of `draw`.
+are sprites of `draw`. The game runs on `Kit` and makes the population in its own load task.
 
 It needs a roc-boink checkout with its web host built at `.tmp/roc-boink` of this repository:
 

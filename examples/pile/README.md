@@ -1,7 +1,8 @@
 # pile
 
-Balls drop into a box and pile up. It shows the physics glue of `game`: `Loop` (the frame
-order), `Link` (the steps of each world) and `Mirror` (proxies).
+Balls drop into a box and pile up. The game runs on `Kit` and shows the physics phases of `game`:
+`Loop` (the gameplay and the cosmetic world), `Bodies` (entities with bodies) and `Mirror`
+(proxies).
 
 | World | Backend | Holds |
 | --- | --- | --- |

@@ -2,8 +2,9 @@
 
 A field of 10,000 rocks that drift and spin, and a turret at the center that fires one shot each
 fixed step (about 1,000 shots in the air). A wave of rocks lives 6 to 8 seconds. When the field
-is empty, the next wave starts. The game uses `core` (`Store`, `Game`), `draw` (`Draw`,
-`Pen`, `Sprites`), `input` (`Mapper`, `Actions`, `Source`) and `math`.
+is empty, the next wave starts. The game uses `core` (`Store`, `Game`), `draw` (`Draw`, `Pen`),
+`stage`, `input` (`Mapper`, `Bindings`), `text` and `math`. It has no `Kit`: it has its own frame
+loop, load task and draw.
 
 | Key | Action |
 | --- | --- |
@@ -44,7 +45,7 @@ tests/b0/run.sh [checkout] [frames]    # the checkout defaults to .tmp/roc-boink
 
 | Check | Bar |
 | --- | --- |
-| Draws | 10,000 rocks and 1,000 shots in one frame, in two instanced draws |
+| Draws | 10,000 rocks and 1,000 shots in one frame, in at most two draws |
 | Display rate | one turn of the loop for each frame of the display |
 | Input | a Space press fires one ring of 32 shots |
 | Allocations, `--opt=speed` | after 120 warm-up frames, each of 10,000 frames with no input allocates the same number of times, at most 2 (the model box and the reports list of the check host) |

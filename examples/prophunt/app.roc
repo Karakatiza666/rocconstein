@@ -13,6 +13,8 @@ app [Model, main] {
 	phys: "../../packages/phys/main.roc",
 	rb: "../../packages/core/main.roc",
 	rocco: "../../.tmp/rocco/main.roc",
+	stage: "../../packages/stage/main.roc",
+	text: "../../packages/text/main.roc",
 	worker: "../../packages/phys-worker/main.roc",
 }
 
@@ -28,19 +30,16 @@ import core.Io
 import core.Lens
 import core.View
 import cpu.Inline
-import draw.Draw
 import draw.Pen
-import draw.Sprites
 import game.Link
-import game.Loop
 import game.Mirror
 import gpu.GpuBack
 import html.Html exposing [attr, el, on_click_with, text, text_of]
 import hunt.Hunt
 import hunt.Net
 import input.Actions
-import input.Mapper
-import input.Source
+import input.Binding
+import input.Bindings
 import math.Math
 import phys.Phys
 import phys.Sim
@@ -48,10 +47,13 @@ import rb.Game
 import rb.Store
 import worker.Port
 import worker.Service
+import rocco.Kit
 import rocco.RoccoFrame
 import rocco.RoccoGpu
-import rocco.RoccoInput
 import rocco.RoccoWorker
+import rocco.Show
+import stage.Stage
+import text.Book
 
 # Prop hunt on a 2D side view, in three modes: local, lockstep and server (see README.md).
 
@@ -68,8 +70,11 @@ origin_y = 560
 to_screen : Phys.Pose -> Store.Pose
 to_screen = |p| { x: origin_x + p.x * scale, y: origin_y - p.y * scale, angle: -2.0 * Math.atan2({ x: p.qw, y: p.qz }) }
 
+# The colour (0xBBGGRR), the size on the screen and the form of a sprite.
+Look : { rgb : U32, size : F32, round : Bool }
+
 # A body of a world as a sprite.
-Thing := { at : Phys.Body, x : F32, y : F32, angle : F32, look : Pen.Sprite }.{
+Thing := { at : Phys.Body, x : F32, y : F32, angle : F32, look : Look }.{
 	pose : Thing -> Store.Pose
 	pose = |t| { x: t.x, y: t.y, angle: t.angle }
 
@@ -85,8 +90,18 @@ Thing := { at : Phys.Body, x : F32, y : F32, angle : F32, look : Pen.Sprite }.{
 		{ ..t, x: s.x, y: s.y, angle: s.angle }
 	}
 
+	# A square has a dark edge of a tenth of its size on each side.
 	draw : Thing, Pen, Store.Pose -> Pen
-	draw = |t, pen, at| pen.sprite(t.look, at)
+	draw = |{ look, .. }, pen, at| {
+		rgb = look.rgb
+		full = { image: Book.white, w: look.size, h: look.size, tint: rgb.bitwise_or(0xFF00_0000) }
+		if look.round {
+			pen.disc(full, at)
+		} else {
+			edge = rgb.shr_zf_wrap(1).bitwise_and(0x7F7F7F).bitwise_or(0xFF00_0000)
+			pen.sprite({ ..full, tint: edge }, at).sprite({ ..full, w: look.size * 0.8, h: look.size * 0.8 }, at)
+		}
+	}
 }
 
 # The actions. `Move` and `Aim` hold axis values, so their indexes are below 8.
@@ -102,42 +117,30 @@ Act := [Move, Aim, Jump, Fire].{
 }
 
 # The arrows or A and D walk, up and down aim, Space jumps, F (held) fires.
-bindings : List(Source.Context(Act))
-bindings = [
-	{
-		name: "hunter",
-		priority: 0,
-		on: True,
-		bindings: [
-			Source.bind(Move, Key(ArrowRight), Down),
-			{ action: Move, source: Key(ArrowLeft), mods: [Negate], trigger: Down },
-			Source.bind(Move, Key(KeyD), Down),
-			{ action: Move, source: Key(KeyA), mods: [Negate], trigger: Down },
-			Source.bind(Aim, Key(ArrowUp), Down),
-			{ action: Aim, source: Key(ArrowDown), mods: [Negate], trigger: Down },
-			Source.bind(Jump, Key(Space), Pressed),
-			Source.bind(Fire, Key(KeyF), Down),
-		],
-	},
-]
+keys : Bindings(Act)
+keys = Bindings.new(
+	[("move", Move), ("aim", Aim), ("jump", Jump), ("fire", Fire)],
+	[
+		{
+			name: "hunter",
+			modal: False,
+			bindings: [
+				Binding.on(Move, Key(ArrowRight)),
+				Binding.scale(Binding.on(Move, Key(ArrowLeft)), -1),
+				Binding.on(Move, Key(KeyD)),
+				Binding.scale(Binding.on(Move, Key(KeyA)), -1),
+				Binding.on(Aim, Key(ArrowUp)),
+				Binding.scale(Binding.on(Aim, Key(ArrowDown)), -1),
+				Binding.on(Jump, Key(Space)),
+				Binding.on(Fire, Key(KeyF)),
+			],
+		},
+	],
+)
 
 Mode : [Menu, Local, Lockstep, Server]
 
 Fx : Auto(GpuDevice.Buffer, Encoder.Pipeline)
-
-# The worlds, the mirrors and the frame's command list; `serving`: the server world runs in this step.
-Worlds : {
-	ports : { a : U32, b : U32, open : U64 },
-	armed : Bool,
-	a : Sim(Port),
-	b : Sim(Port),
-	fx : Sim(Fx),
-	mirror : Mirror,
-	filled : Bool,
-	serving : Bool,
-	debris : U64,
-	list : Encoder,
-}
 
 # A loopback message: a pad of a step, or the server's view step and hider pose.
 Msg : { step : U64, pad : Hunt.Pad, seen : U64, x : F32, y : F32, qz : F32, qw : F32, found : U64 }
@@ -185,13 +188,50 @@ Stats : {
 	fx_steps : U64,
 }
 
-W : { phys : Worlds, game : Match, stats : Stats, things : Store(Thing), bits : Store(Thing) }
+# The gameplay worlds a and b, the effects world and its mirrors of world a, then the match, the
+# numbers of the line under the picture and the entities. `serving`: the server world runs in this
+# step. `readbacks`: those of the frame, for the effects world on the GPU.
+W : {
+	ports : { a : U32, b : U32, open : U64 },
+	armed : Bool,
+	a : Sim(Port),
+	b : Sim(Port),
+	fx : Sim(Fx),
+	mirror : Mirror,
+	filled : Bool,
+	serving : Bool,
+	debris : U64,
+	readbacks : Frame.Arrivals,
+	game : Match,
+	stats : Stats,
+	things : Store(Thing),
+	bits : Store(Thing),
+}
 
-things : Game.Lens(W, Store(Thing))
-things = { get: |w| w.things, over: |w, f| { ..w, things: f(w.things) } }
+Ev : [NoEvent]
 
-bits : Game.Lens(W, Store(Thing))
-bits = { get: |w| w.bits, over: |w, f| { ..w, bits: f(w.bits) } }
+Cue := [NoCue].{
+	index : Cue -> U64
+	index = |_| 0
+}
+
+G : Game.World(W, Ev, Cue)
+
+things : Game.Lens(W, Store(Thing), b, c)
+things = |w, b, f| {
+	(a, c) = f(w.things, b)
+	({ ..w, things: a }, c)
+}
+
+bits : Game.Lens(W, Store(Thing), b, c)
+bits = |w, b, f| {
+	(a, c) = f(w.bits, b)
+	({ ..w, bits: a }, c)
+}
+
+# The whole world, for a phase that works on several parts of it.
+whole : Game.Lens(W, W, b, c)
+whole = |w, b, f| f(w, b)
 
 # Lockstep: steps of input delay and frames of the loopback (each 50th message is 6 frames later).
 input_delay : U64
@@ -222,11 +262,6 @@ decor_count = 12
 
 burst_size : U64
 burst_size = 8
-
-# The words that the command list holds from the start: 64 KB. A turn of more steps with a
-# burst of debris writes more bytes than any turn before it; with no room it moves the list.
-list_words : U64
-list_words = 16384
 
 base : Phys.Config
 base = { ..Phys.config(32), dims: D2, keep: 32, hash_every: 1, events_cap: 64, asks_cap: 8, out: { poses: All, velocities: True } }
@@ -299,13 +334,9 @@ empty_seen = { step: 0, hx: 0, hy: 0, dx: 0, dy: 0, hash: 0 }
 start_of : Phys.Config, b -> Sim(b) where [b.caps : b -> Phys.Caps]
 start_of = |c, backend| Sim.start(c, backend) ?? crash "the world does not take this config"
 
-# The sprites: 0 hunter, 1 hider, 2 crate, 3 barrel, 4 debris, 5 decoration.
-look_of : Phys.Spec, U64 -> Pen.Sprite
+# The looks of the bodies: the hunter, the hider, a crate and a barrel.
+look_of : Phys.Spec, U64 -> Look
 look_of = |sp, slot| {
-	cell = if (slot == 4) 0 else if (slot == 3) 1 else match sp.shape {
-		Sphere(_) => 3
-		_ => 2
-	}
 	size =
 		match sp.shape {
 			Sphere(s) => 2 * s.r
@@ -313,7 +344,17 @@ look_of = |sp, slot| {
 			Capsule(c) => 2 * (c.r + c.half)
 			_ => 1
 		}
-	Pen.sprite_of({ cell, size: (size * scale).to_u32_wrap() })
+	px = (size * scale).to_u32_wrap().to_f32()
+	if slot == 4 {
+		{ rgb: 0x003838E8, size: px, round: True }
+	} else if slot == 3 {
+		{ rgb: 0x00306A9E, size: px, round: False }
+	} else {
+		match sp.shape {
+			Sphere(_) => { rgb: 0x00A08860, size: px, round: True }
+			_ => { rgb: 0x002B5A8B, size: px, round: False }
+		}
+	}
 }
 
 thing_of : U64 -> Thing
@@ -322,9 +363,11 @@ thing_of = |slot| {
 	{ at: Phys.Body.make(slot.to_u32_wrap(), 0), x: -100, y: -100, angle: 0, look: look_of(sp, slot) }
 }
 
+# Debris and decoration.
 bit_of : U64 -> Thing
 bit_of = |slot| {
-	look = if (slot < debris_count) Pen.sprite_of({ cell: 4, size: 6 }) else Pen.sprite_of({ cell: 5, size: 9 })
+	look : Look
+	look = if (slot < debris_count) { rgb: 0x0040D0F0, size: 6, round: False } else { rgb: 0x0050B050, size: 9, round: False }
 	{ at: Phys.Body.make(slot.to_u32_wrap(), 0), x: -100, y: -100, angle: 0, look }
 }
 
@@ -369,39 +412,25 @@ prefill = |b, step|
 # Start the worlds of the mode, when the mode is picked and both ports are open.
 arm : W -> W
 arm = |w| {
-	{ phys, game: g, stats, things: t, bits: bt } = w
-	if phys.armed or g.mode == Menu or phys.ports.open < 2 {
-		return { phys, game: g, stats, things: t, bits: bt }
+	{ ports, armed, a, b, fx, mirror, filled, serving, debris, readbacks, game: g, stats, things: t, bits: bt } = w
+	if armed or g.mode == Menu or ports.open < 2 {
+		return { ports, armed, a, b, fx, mirror, filled, serving, debris, readbacks, game: g, stats, things: t, bits: bt }
 	}
-	{ ports, armed: _, a: _, b: _, fx, mirror, filled, serving, debris, list } = phys
 	(ca, cb) = configs(g.mode)
-	(a, roles) = Hunt.arena(start_of(ca, Port.new(ports.a)))
-	(b, _) = Hunt.arena(start_of(cb, Port.new(ports.b)))
+	(a1, roles) = Hunt.arena(start_of(ca, Port.new(ports.a)))
+	(b1, _) = Hunt.arena(start_of(cb, Port.new(ports.b)))
 	game1 = { ..g, roles, book_a: prefill(g.book_a, 1), book_b: prefill(g.book_b, 1) }
-	{ phys: { ports, armed: True, a, b, fx, mirror, filled, serving, debris, list: roomy(list, list_words) }, game: game1, stats, things: t, bits: bt }
-}
-
-# An empty list with room for `words` words and more (`reset` keeps the capacity). It grows the
-# list of the running program, so the wasm holds no block of zeros.
-roomy : Encoder, U64 -> Encoder
-roomy = |list, words| {
-	var $out = list
-	var $i = 0.U64
-	while $i < words {
-		$out = $out.u32(0)
-		$i = $i + 1
-	}
-	$out.reset()
+	{ ports, armed: True, a: a1, b: b1, fx, mirror, filled, serving, debris, readbacks, game: game1, stats, things: t, bits: bt }
 }
 
 set_port : W, [A, B], U32 -> W
 set_port = |w, which, id| {
-	p = w.phys
+	p = w.ports
 	ports = match which {
-		A => { ..p.ports, a: id, open: p.ports.open + 1 }
-		B => { ..p.ports, b: id, open: p.ports.open + 1 }
+		A => { ..p, a: id, open: p.open + 1 }
+		B => { ..p, b: id, open: p.open + 1 }
 	}
-	{ ..w, phys: { ..p, ports } }
+	{ ..w, ports }
 }
 
 set_mode : W, Mode -> W
@@ -409,49 +438,24 @@ set_mode = |w, mode| if (w.game.mode == Menu) arm({ ..w, game: { ..w.game, mode 
 
 # The effects world that the load task chose.
 install_fx : W, Fx -> W
-install_fx = |w, chosen| {
-	p = w.phys
-	{ ..w, phys: { ..p, fx: start_of(fx_config, chosen), mirror: Mirror.new(64), filled: False, debris: 0 } }
-}
+install_fx = |w, chosen| { ..w, fx: start_of(fx_config, chosen), mirror: Mirror.new(64), filled: False, debris: 0 }
 
-# ---- the frame order (Loop.Physics)
-
-Mail : { mail : Frame.Arrivals, readbacks : Frame.Arrivals }
-
-physics : Loop.Physics(W, Actions(Act), Mail)
-physics = {
-	turn: turned,
-	ready,
-	gate,
-	seal,
-	react_contacts: |w, _, event|
-		match event {
-			Begin(_) => { ..w, stats: { ..w.stats, contacts: w.stats.contacts + 1 } }
-			_ => w
-		},
-	react_fx: |w, _, event|
-		match event {
-			Begin(_) => { ..w, stats: { ..w.stats, sparks: w.stats.sparks + 1 } }
-			_ => w
-		},
-	held: |w| w.phys.a.held() or w.phys.b.held(),
-}
+# ---- the frame order
 
 # Start a turn: take the results, then what the loopback brings in this frame.
-turned : W, [Vsync, Arrival(U32)], Mail -> W
+turned : W, [Vsync, Arrival(U32)], Frame.Arrivals -> W
 turned = |w, kind, mail| {
-	{ phys, game: g, stats, things: t, bits: bt } = w
-	{ ports, armed, a, b, fx, mirror, filled, serving, debris, list } = phys
-	a1 = Link.turn(a, kind, mail.mail)
-	b1 = Link.turn(b, kind, mail.mail)
-	fx1 = Link.turn(fx, kind, mail.readbacks)
+	{ ports, armed, a, b, fx, mirror, filled, serving, debris, readbacks, game: g, stats, things: t, bits: bt } = w
+	a1 = Link.turn(a, kind, mail)
+	b1 = Link.turn(b, kind, mail)
+	fx1 = Link.turn(fx, kind, readbacks)
 	{ mode, roles, score_a, score_b, face, frame, book_a, book_b, seen_b, to_a, to_b, parcel, remote, predicted, last_pad } = g
 	now = frame + 1
 	match mode {
 		Lockstep => {
 			(to_a1, book_a1) = drain_pads(to_a, book_a, now, Hider)
 			(to_b1, book_b1) = drain_pads(to_b, book_b, now, Hunter)
-			{ phys: { ports, armed, a: a1, b: b1, fx: fx1, mirror, filled, serving, debris, list: list.reset() }, game: { mode, roles, score_a, score_b, face, frame: now, book_a: book_a1, book_b: book_b1, seen_b, to_a: to_a1, to_b: to_b1, parcel, remote, predicted, last_pad }, stats, things: t, bits: bt }
+			{ ports, armed, a: a1, b: b1, fx: fx1, mirror, filled, serving, debris, readbacks, game: { mode, roles, score_a, score_b, face, frame: now, book_a: book_a1, book_b: book_b1, seen_b, to_a: to_a1, to_b: to_b1, parcel, remote, predicted, last_pad }, stats, things: t, bits: bt }
 		}
 		Server => {
 			(to_b1, book_b1, seen_b1) = drain_inputs(to_b, book_b, seen_b, now)
@@ -463,9 +467,9 @@ turned = |w, kind, mail| {
 					NoSnapshot => parcel
 				}
 			(a2, parcel2, stats1) = receive(a1, parcel1, predicted, roles, stats, now)
-			{ phys: { ports, armed, a: a2, b: b2, fx: fx1, mirror, filled, serving, debris, list: list.reset() }, game: { mode, roles, score_a, score_b, face, frame: now, book_a, book_b: book_b1, seen_b: seen_b1, to_a: to_a1, to_b: to_b1, parcel: parcel2, remote: remote1, predicted, last_pad }, stats: stats1, things: t, bits: bt }
+			{ ports, armed, a: a2, b: b2, fx: fx1, mirror, filled, serving, debris, readbacks, game: { mode, roles, score_a, score_b, face, frame: now, book_a, book_b: book_b1, seen_b: seen_b1, to_a: to_a1, to_b: to_b1, parcel: parcel2, remote: remote1, predicted, last_pad }, stats: stats1, things: t, bits: bt }
 		}
-		_ => { phys: { ports, armed, a: a1, b: b1, fx: fx1, mirror, filled, serving, debris, list: list.reset() }, game: { mode, roles, score_a, score_b, face, frame: now, book_a, book_b, seen_b, to_a, to_b, parcel, remote, predicted, last_pad }, stats, things: t, bits: bt }
+		_ => { ports, armed, a: a1, b: b1, fx: fx1, mirror, filled, serving, debris, readbacks, game: { mode, roles, score_a, score_b, face, frame: now, book_a, book_b, seen_b, to_a, to_b, parcel, remote, predicted, last_pad }, stats, things: t, bits: bt }
 	}
 }
 
@@ -529,11 +533,10 @@ receive = |a, parcel, predicted, roles, stats, now|
 # True when every running gameplay world is ready and, in lockstep, both pads of the step came.
 ready : W -> (W, Bool)
 ready = |w| {
-	{ phys, game: g, stats, things: t, bits: bt } = w
-	if !phys.armed {
-		return ({ phys, game: g, stats, things: t, bits: bt }, False)
+	{ ports, armed, a, b, fx, mirror, filled, serving, debris, readbacks, game: g, stats, things: t, bits: bt } = w
+	if !armed {
+		return ({ ports, armed, a, b, fx, mirror, filled, serving, debris, readbacks, game: g, stats, things: t, bits: bt }, False)
 	}
-	{ ports, armed, a, b, fx, mirror, filled, serving, debris, list } = phys
 	(a1, ga) = Link.ready(a)
 	match g.mode {
 		Lockstep => {
@@ -541,21 +544,20 @@ ready = |w| {
 			(_, ia) = Hunt.entry(g.book_a, a1.now())
 			(_, ib) = Hunt.entry(g.book_b, b1.now())
 			waits = ga and gb and !(ia and ib)
-			({ phys: { ports, armed, a: a1, b: b1, fx, mirror, filled, serving, debris, list }, game: g, stats: { ..stats, net_holds: if (waits) stats.net_holds + 1 else stats.net_holds }, things: t, bits: bt }, ga and gb and ia and ib)
+			({ ports, armed, a: a1, b: b1, fx, mirror, filled, serving, debris, readbacks, game: g, stats: { ..stats, net_holds: if (waits) stats.net_holds + 1 else stats.net_holds }, things: t, bits: bt }, ga and gb and ia and ib)
 		}
 		Server => {
 			(b1, gb) = Link.ready(b)
-			({ phys: { ports, armed, a: a1, b: b1, fx, mirror, filled, serving, debris, list }, game: g, stats, things: t, bits: bt }, ga and gb)
+			({ ports, armed, a: a1, b: b1, fx, mirror, filled, serving, debris, readbacks, game: g, stats, things: t, bits: bt }, ga and gb)
 		}
-		_ => ({ phys: { ports, armed, a: a1, b, fx, mirror, filled, serving, debris, list }, game: g, stats, things: t, bits: bt }, ga)
+		_ => ({ ports, armed, a: a1, b, fx, mirror, filled, serving, debris, readbacks, game: g, stats, things: t, bits: bt }, ga)
 	}
 }
 
 # Gate the gameplay worlds: lockstep compares the two view hashes; server mode keeps the client view.
 gate : W, List(Phys.Event) -> (W, List(Phys.Event))
 gate = |w, events| {
-	{ phys, game: g, stats, things: t, bits: bt } = w
-	{ ports, armed, a, b, fx, mirror, filled, serving, debris, list } = phys
+	{ ports, armed, a, b, fx, mirror, filled, serving, debris, readbacks, game: g, stats, things: t, bits: bt } = w
 	(a1, found, dropped) = Link.gate(a, events)
 	(b1, got_b) = if (g.mode == Local) (b, Ready(0)) else b.gate()
 	lost_b =
@@ -568,11 +570,19 @@ gate = |w, events| {
 	vb = b1.view_step()
 	pair = g.mode == Lockstep and va == vb and va > 0
 	differ = pair and (a1.hash(va) ?? 0) != (b1.hash(vb) ?? 1)
-	stats1 = { ..stats, lost, compared: if (pair) stats.compared + 1 else stats.compared, different: if (differ) stats.different + 1 else stats.different }
+	stats1 = { ..stats, lost, compared: if (pair) stats.compared + 1 else stats.compared, different: if (differ) stats.different + 1 else stats.different, contacts: stats.contacts + begins(found, 0, 0) }
 	{ mode, roles, score_a, score_b, face, frame, book_a, book_b, seen_b, to_a, to_b, parcel, remote, predicted, last_pad } = g
 	predicted1 = if (mode == Server) note_view(predicted, a1, roles) else predicted
-	({ phys: { ports, armed, a: a1, b: b1, fx, mirror, filled, serving, debris, list }, game: { mode, roles, score_a, score_b, face, frame, book_a, book_b, seen_b, to_a, to_b, parcel, remote, predicted: predicted1, last_pad }, stats: stats1, things: t, bits: bt }, found)
+	({ ports, armed, a: a1, b: b1, fx, mirror, filled, serving, debris, readbacks, game: { mode, roles, score_a, score_b, face, frame, book_a, book_b, seen_b, to_a, to_b, parcel, remote, predicted: predicted1, last_pad }, stats: stats1, things: t, bits: bt }, found)
 }
+
+begins : List(Phys.Event), U64, U64 -> U64
+begins = |events, i, n|
+	match events.get(i) {
+		Ok(Begin(_)) => begins(events, i + 1, n + 1)
+		Ok(_) => begins(events, i + 1, n)
+		Err(_) => n
+	}
 
 # `list` with `v` at `i`; past the end it is left out. `list.set(i, v) ?? list` would keep a
 # second reference to the list, so that every write copied the whole list.
@@ -595,33 +605,33 @@ note_view = |predicted, a, roles| {
 # Once a step: the pads, shots and drives of the mode, then the entities follow the views.
 react : W, Game.Ctx(Actions(Act)) -> W
 react = |w, c| {
-	{ phys, game: g, stats, things: t, bits: bt } = w
-	(phys1, g1, stats1) =
-		match g.mode {
-			Local => local_step(phys, g, stats, c)
-			Lockstep => lock_step(phys, g, stats, c)
-			Server => server_step(phys, g, stats, c)
-			Menu => (phys, g, stats)
+	next =
+		match w.game.mode {
+			Local => local_step(w, c)
+			Lockstep => lock_step(w, c)
+			Server => server_step(w, c)
+			Menu => w
 		}
-	t1 = Link.follow(t, phys1.a)
-	bt1 = Link.follow(bt, phys1.fx)
-	{ phys: phys1, game: g1, stats: stats1, things: t1, bits: bt1 }
+	{ ports, armed, a, b, fx, mirror, filled, serving, debris, readbacks, game: g, stats, things: t, bits: bt } = next
+	t1 = Link.follow(t, a)
+	bt1 = Link.follow(bt, fx)
+	{ ports, armed, a, b, fx, mirror, filled, serving, debris, readbacks, game: g, stats, things: t1, bits: bt1 }
 }
 
-local_step : Worlds, Match, Stats, Game.Ctx(Actions(Act)) -> (Worlds, Match, Stats)
-local_step = |p, g, stats, c| {
-	{ ports, armed, a, b, fx, mirror, filled, serving, debris, list } = p
+local_step : W, Game.Ctx(Actions(Act)) -> W
+local_step = |w, c| {
+	{ ports, armed, a, b, fx, mirror, filled, serving, debris, readbacks, game: g, stats, things: t, bits: bt } = w
 	{ mode, roles, score_a, score_b, face, frame, book_a, book_b, seen_b, to_a, to_b, parcel, remote, predicted, last_pad } = g
 	pad = key_pad(c.input, face)
 	bot = Hunt.bot(a.now(), a, roles)
 	(a1, score_a1) = Hunt.play(a, roles, score_a, pad, bot)
-	({ ports, armed, a: a1, b, fx, mirror, filled, serving, debris, list }, { mode, roles, score_a: score_a1, score_b, face: pad.face, frame, book_a, book_b, seen_b, to_a, to_b, parcel, remote, predicted, last_pad }, stats)
+	{ ports, armed, a: a1, b, fx, mirror, filled, serving, debris, readbacks, game: { mode, roles, score_a: score_a1, score_b, face: pad.face, frame, book_a, book_b, seen_b, to_a, to_b, parcel, remote, predicted, last_pad }, stats, things: t, bits: bt }
 }
 
 # Lockstep: each peer books its pad for `input_delay` steps later, sends it, and plays its book.
-lock_step : Worlds, Match, Stats, Game.Ctx(Actions(Act)) -> (Worlds, Match, Stats)
-lock_step = |p, g, stats, c| {
-	{ ports, armed, a, b, fx, mirror, filled, serving, debris, list } = p
+lock_step : W, Game.Ctx(Actions(Act)) -> W
+lock_step = |w, c| {
+	{ ports, armed, a, b, fx, mirror, filled, serving, debris, readbacks, game: g, stats, things: t, bits: bt } = w
 	{ mode, roles, score_a, score_b, face, frame, book_a, book_b, seen_b, to_a, to_b, parcel, remote, predicted, last_pad } = g
 	m = a.now()
 	pad = key_pad(c.input, face)
@@ -635,13 +645,13 @@ lock_step = |p, g, stats, c| {
 	(eb, _) = Hunt.entry(book_b1, b.now())
 	(a1, score_a1) = Hunt.play(a, roles, score_a, ea.hunter, ea.hider)
 	(b1, score_b1) = Hunt.play(b, roles, score_b, eb.hunter, eb.hider)
-	({ ports, armed, a: a1, b: b1, fx, mirror, filled, serving, debris, list }, { mode, roles, score_a: score_a1, score_b: score_b1, face: pad.face, frame, book_a: book_a1, book_b: book_b1, seen_b, to_a: to_a1, to_b: to_b1, parcel, remote, predicted, last_pad }, stats)
+	{ ports, armed, a: a1, b: b1, fx, mirror, filled, serving, debris, readbacks, game: { mode, roles, score_a: score_a1, score_b: score_b1, face: pad.face, frame, book_a: book_a1, book_b: book_b1, seen_b, to_a: to_a1, to_b: to_b1, parcel, remote, predicted, last_pad }, stats, things: t, bits: bt }
 }
 
 # Server mode: the client (a) predicts and sends its pads; the server (b) validates shots and sends states and snapshots.
-server_step : Worlds, Match, Stats, Game.Ctx(Actions(Act)) -> (Worlds, Match, Stats)
-server_step = |p, g, stats, c| {
-	{ ports, armed, a, b, fx, mirror, filled, serving: _, debris, list } = p
+server_step : W, Game.Ctx(Actions(Act)) -> W
+server_step = |w, c| {
+	{ ports, armed, a, b, fx, mirror, filled, serving: _, debris, readbacks, game: g, stats, things: t, bits: bt } = w
 	{ mode, roles, score_a, score_b, face, frame, book_a, book_b, seen_b, to_a, to_b, parcel, remote, predicted, last_pad } = g
 	m = a.now()
 	pad = key_pad(c.input, face)
@@ -657,7 +667,7 @@ server_step = |p, g, stats, c| {
 	at = if (seen > 0 and seen <= newest and seen + 30 >= newest) seen else newest
 	(b1, score_b1, to_a1) = if (serving) serve(b, at, roles, score_b, pad_s, frame, to_a) else (b, score_b, to_a)
 	late = if (serving and !got) stats.late_inputs + 1 else stats.late_inputs
-	({ ports, armed, a: a1, b: b1, fx, mirror, filled, serving, debris, list }, { mode, roles, score_a: score_a1, score_b: score_b1, face: pad.face, frame, book_a, book_b, seen_b, to_a: to_a1, to_b: to_b1, parcel, remote, predicted, last_pad: pad_s }, { ..stats, late_inputs: late })
+	{ ports, armed, a: a1, b: b1, fx, mirror, filled, serving, debris, readbacks, game: { mode, roles, score_a: score_a1, score_b: score_b1, face: pad.face, frame, book_a, book_b, seen_b, to_a: to_a1, to_b: to_b1, parcel, remote, predicted, last_pad: pad_s }, stats: { ..stats, late_inputs: late }, things: t, bits: bt }
 }
 
 serve : Sim(Port), U64, Hunt.Roles, Hunt.Score, Hunt.Pad, U64, Net(Msg) -> (Sim(Port), Hunt.Score, Net(Msg))
@@ -676,22 +686,25 @@ serve = |b, at, roles, score, pad, frame, net| {
 # placed. Else the places of each held step stay in its batch until it runs again, and a long
 # hold grew the batch past its room in a late turn (perf-010: a lockstep run with a turn of 3
 # allocations, a request of 9,220 bytes). The next step that runs places them at the pose of then.
-seal : W, Draw, Mail, List(Phys.Event) -> (W, Draw, List(Phys.Event))
-seal = |w, pen, mail, events| {
-	{ phys, game: g, stats, things: t, bits: bt } = w
-	{ ports, armed, a, b, fx, mirror, filled, serving, debris, list } = phys
+seal : W, RoccoFrame.Lent -> (W, RoccoFrame.Lent)
+seal = |w, x| {
+	{ ports, armed, a, b, fx, mirror, filled, serving, debris, readbacks, game: g, stats, things: t, bits: bt } = w
+	{ post, mail, kind, cache, events, go, view: seen, lost, step } = x
 	fx1 = if (filled) fx else fill(fx)
 	(gated, got) = fx1.gate()
 	held = got == Hold
 	(mirror1, fx2) = if (held) (mirror, gated) else mirror.update(a, gated, mirror_rule)
 	hit = g.score_a.burst
 	fx3 = burst(fx2, g.score_a, debris, 0)
-	(a1, list1) = Link.seal(a, list, mail.mail)
-	(b1, list2) = if (g.mode == Lockstep or serving) Link.seal(b, list1, mail.mail) else (b, list1)
-	(fx4, list3, found) = if (held) (fx3, list2, events) else fx_step(fx3, list2, mail.readbacks, events)
+	(a1, post1) = Link.seal(a, post, mail)
+	(b1, post2) = if (g.mode == Lockstep or serving) Link.seal(b, post1, mail) else (b, post1)
+	(fx4, post3, found) = if (held) (fx3, post2, events.clear()) else fx_step(fx3, post2, readbacks, events.clear())
 	debris1 = if (hit) (debris + burst_size) % debris_count else debris
-	stats1 = { ..stats, bursts: if (hit) stats.bursts + 1 else stats.bursts, mirrors: mirror1.count(), fx_gpu: if (fx4.caps().determinism == Device) 1 else 0, fx_steps: fx4.now() }
-	({ phys: { ports, armed, a: a1, b: b1, fx: fx4, mirror: mirror1, filled: True, serving, debris: debris1, list: list3 }, game: g, stats: stats1, things: t, bits: bt }, pen, found)
+	stats1 = { ..stats, bursts: if (hit) stats.bursts + 1 else stats.bursts, sparks: stats.sparks + begins(found, 0, 0), mirrors: mirror1.count(), fx_gpu: if (fx4.caps().determinism == Device) 1 else 0, fx_steps: fx4.now() }
+	(
+		{ ports, armed, a: a1, b: b1, fx: fx4, mirror: mirror1, filled: True, serving, debris: debris1, readbacks, game: g, stats: stats1, things: t, bits: bt },
+		{ post: post3, mail, kind, cache, events: found, go, view: seen, lost, step },
+	)
 }
 
 # The step of a gated effects world: its events, then its seal (`Link.fx` after the gate).
@@ -757,18 +770,40 @@ mode_code = |mode|
 	}
 
 # The steps that the gameplay worlds held.
-hold_total : Worlds -> U64
+hold_total : W -> U64
 hold_total = |p| p.a.hold_count() + p.b.hold_count()
 
-spec : Game.Spec(W, Actions(Act))
-spec = {
+# Takes the results, holds the step until the worlds are ready, and gives them their events.
+worlds : Game.Phase(W, Actions(Act), Ev, Cue, RoccoFrame.Lent)
+worlds = Game.custom(
+	{
+		name: "worlds",
+		turn: |w, x| (turned(w, x.kind, x.mail), x),
+		ready: |w, x, _| {
+			(w1, go) = ready(w)
+			(w1, x, go)
+		},
+		run: |g, x, _| g.through(whole, x, |w, { post, mail, kind, cache, events, go, view: seen, lost, step }| {
+			(w1, found) = gate(w, events.clear())
+			(w1, { post, mail, kind, cache, events: found, go, view: seen, lost, step })
+		}),
+	},
+)
+
+play : G, Game.Ctx(Actions(Act)) -> G
+play = |g, c| g.edit(|w| react(w, c))
+
+game : Game.Spec(W, Actions(Act), Ev, Cue, RoccoFrame.Lent)
+game = {
 	step_ns: 16666667,
 	max_steps: 4,
+	events: 16,
+	cues: { room: 16, window: 0 },
 	stores: [Game.store("things", things), Game.store("bits", bits)],
-	systems: [],
+	phases: [worlds, Game.run("play", play), Game.run_with("seal", |g, x, _| g.through(whole, x, seal))],
 	huds: [
 		Game.hud("mode", |w| mode_code(w.game.mode)),
-		Game.hud("steps", |w| w.phys.a.now()),
+		Game.hud("steps", |w| w.a.now()),
 		Game.hud("found", |w| w.game.score_a.found),
 		Game.hud("wrong", |w| w.game.score_a.wrong),
 		Game.hud("shots", |w| w.game.score_a.shots),
@@ -779,7 +814,7 @@ spec = {
 		Game.hud("different", hud_of(|s| s.different)),
 		Game.hud("netholds", hud_of(|s| s.net_holds)),
 		Game.hud("lost", hud_of(|s| s.lost)),
-		Game.hud("holds", |w| hold_total(w.phys)),
+		Game.hud("holds", |w| hold_total(w)),
 		Game.hud("contacts", hud_of(|s| s.contacts)),
 		Game.hud("sparks", hud_of(|s| s.sparks)),
 		Game.hud("bursts", hud_of(|s| s.bursts)),
@@ -792,41 +827,28 @@ spec = {
 		Game.hud("fxgpu", hud_of(|s| s.fx_gpu)),
 		Game.hud("fxsteps", hud_of(|s| s.fx_steps)),
 	],
-	react,
 	merge: Actions.merge,
 }
 
-# The game part of the model: the loop, and the input beside it.
-Play : { loop : Loop.State(W, Actions(Act)), mapper : Mapper(Act), contexts : List(Source.Context(Act)) }
+# The things lie behind the debris and the decoration.
+show : W, Show -> Show
+show = |w, s| s.eye(Field({ width: 800, height: 600 })).sprites(1, w.things).sprites(0, w.bits)
 
-Model : { play : Play, note : Str }
-
-frame_spec : Frame.Spec
-frame_spec = RoccoFrame.spec("board", "play", RoccoFrame.loop_labels(spec))
-
-main = App.{ init!, view, game: Frame.loop(frame_spec, Lens.new(|m| m.play, |m, f| { ..m, play: f(m.play) }), frame_step, out), services: [RoccoWorker.phys] }
-
-limits : List(U32)
-limits = [16, 64]
-
-init! : Str, Ctx(Model) => Model
-init! = |_flags, ctx| {
-	ctx.run!(|io| RoccoGpu.run!(io, scene!, |m, note| { ..m, note: "no GPU: ${note}" }))
-	ctx.run!(open!)
+# The world at the start, before the ports of the gameplay worlds are open.
+start : {} -> W
+start = |_| {
 	(ca, cb) = configs(Local)
-	user = {
-		phys: {
-			ports: { a: 0, b: 0, open: 0 },
-			armed: False,
-			a: start_of(ca, Port.new(0)),
-			b: start_of(cb, Port.new(0)),
-			fx: cpu_fx,
-			mirror: Mirror.new(64),
-			filled: False,
-			serving: False,
-			debris: 0,
-			list: Encoder.new({}),
-		},
+	{
+		ports: { a: 0, b: 0, open: 0 },
+		armed: False,
+		a: start_of(ca, Port.new(0)),
+		b: start_of(cb, Port.new(0)),
+		fx: cpu_fx,
+		mirror: Mirror.new(64),
+		filled: False,
+		serving: False,
+		debris: 0,
+		readbacks: Frame.Arrivals.empty({}),
 		game: {
 			mode: Menu,
 			roles: { hunter: Phys.Body.make(4, 0), hider: Phys.Body.make(3, 0), first_prop: 5 },
@@ -848,10 +870,44 @@ init! = |_flags, ctx| {
 		things: spawn_things(Store.with_capacity(Hunt.specs.len()), 3),
 		bits: spawn_bits(Store.with_capacity(debris_count + decor_count), 0),
 	}
-	{
-		play: { loop: Loop.start(spec, user, Draw.new(65536 + Draw.instance_bytes(limits))), mapper: Mapper.new({}), contexts: bindings },
-		note: "",
-	}
+}
+
+app_spec : Kit.Spec(W, Act, Ev, Cue)
+app_spec = { canvas: "board", picture: { ..Stage.flat, clear: { r: 0.05, g: 0.06, b: 0.1, a: 1 } }, keys, game, start, show }
+
+Model : { kit : Kit(W, Act, Ev, Cue), note : Str }
+
+kit : Lens(Model, Kit(W, Act, Ev, Cue))
+kit = Lens.new(|m| m.kit, |m, f| { ..m, kit: f(m.kit) })
+
+loop : Frame.Loop(Model)
+loop = Frame.loop(RoccoFrame.spec("board", "kit", game), kit, turn, Kit.out)
+
+main = App.{ init!, view, game: loop, services: [RoccoWorker.phys] }
+
+# A turn of `Kit`, with two differences. The effects world needs the readbacks of the frame,
+# which `Kit` does not lend to the phases. And the game also runs with no GPU: it then draws
+# nothing.
+turn : Kit(W, Act, Ev, Cue), Frame.Input -> Kit(W, Act, Ev, Cue)
+turn = |k, i| {
+	given = with_readbacks(k, i.readbacks)
+	done =
+		match given.status {
+			Failed(_) => Kit.quiet(Kit.step(app_spec, given, i))
+			_ => Kit.turn(app_spec, given, i)
+		}
+	# The list goes back to the host, which else makes a new one.
+	with_readbacks(done, Frame.Arrivals.empty({}))
+}
+
+with_readbacks : Kit(W, Act, Ev, Cue), Frame.Arrivals -> Kit(W, Act, Ev, Cue)
+with_readbacks = |k, readbacks| { ..k, game: { ..k.game, user: { ..k.game.user, readbacks } } }
+
+init! : Str, Ctx(Model) => Model
+init! = |_flags, ctx| {
+	ctx.run!(open!)
+	ctx.run!(effects!)
+	{ kit: Kit.start!(ctx, app_spec, kit), note: "" }
 }
 
 # The load task of the gameplay worlds: open two services, one for world a and one for world b.
@@ -870,64 +926,38 @@ open! = |io| {
 
 with_user : Model, (W -> W) -> Model
 with_user = |m, f| {
-	{ play, note } = m
-	{ loop, mapper, contexts } = play
-	{ game, draw, contacts, effects, held } = loop
-	{ user, engine } = game
-	{ play: { loop: { game: { user: f(user), engine }, draw, contacts, effects, held }, mapper, contexts }, note }
+	{ kit: k, note } = m
+	{ kit: { ..k, game: { ..k.game, user: f(k.game.user) } }, note }
 }
 
-with_draw : Model, (Draw -> Draw) -> Model
-with_draw = |m, f| {
-	{ play, note } = m
-	{ loop, mapper, contexts } = play
-	{ game, draw, contacts, effects, held } = loop
-	{ play: { loop: { game, draw: f(draw), contacts, effects, held }, mapper, contexts }, note }
-}
-
-# One frame: input, fixed steps, sprites; the list is the GPU records and posts, then the draw.
-frame_step : Play, Frame.Input -> Play
-frame_step = |play, i| {
-	{ loop, mapper, contexts } = play
-	input = RoccoInput.eval(mapper, contexts, i)
-	s = Loop.advance(spec, physics, loop, { now_ns: i.now_ns, turn: i.turn, mail: { mail: i.mail, readbacks: i.readbacks }, first: input.first, later: input.later, size: { width: 800, height: 600 } })
-	{ game, draw, contacts, effects, held } = s
-	alpha = Game.alpha(game)
-	d = draw.batch(game.user.things, alpha, 16).batch(game.user.bits, alpha, 64).finish()
-	{ user, engine } = game
-	{ phys, game: g, stats, things: t, bits: bt } = user
-	{ ports, armed, a, b, fx, mirror, filled, serving, debris, list } = phys
-	list1 = RoccoFrame.commands(list, d)
-	user1 = { phys: { ports, armed, a, b, fx, mirror, filled, serving, debris, list: list1 }, game: g, stats, things: t, bits: bt }
-	{ loop: { game: { user: user1, engine }, draw: d, contacts, effects, held }, mapper: input.mapper, contexts }
-}
-
-out : Play -> Frame.Out
-out = |play| RoccoFrame.out(play.loop.game.user.phys.list.bytes(), Game.changed(play.loop.game), play.loop.held)
-
-# A square with a dark edge, for `atlas`.
-square : U32, F32, F32 -> U32
-square = |rgb, u, v| if (u < 0.1 or u > 0.9 or v < 0.1 or v > 0.9) rgb.shr_zf_wrap(1).bitwise_and(0x7F7F7F).bitwise_or(0xFF00_0000) else rgb.bitwise_or(0xFF00_0000)
-
-atlas_color : U32, F32, F32 -> U32
-atlas_color = |cell, u, v|
-	match cell {
-		0 => Sprites.disc(0x003838E8, u, v)
-		1 => square(0x00306A9E, u, v)
-		2 => square(0x002B5A8B, u, v)
-		3 => Sprites.disc(0x00A08860, u, v)
-		4 => square(0x0040D0F0, u, v)
-		_ => square(0x0050B050, u, v)
+# The effects world on the device, once `Kit` has made the picture (`Auto` falls back to the
+# CPU). With no GPU it stays on the CPU.
+effects! : Io(Model) => Try({}, [Canceled])
+effects! = |io| {
+	loaded = io.when!(
+		|m|
+			match m.kit.status {
+				Ready => Ok(Ready)
+				Failed(why) => Ok(Failed(why))
+				Loading(_) => Err(NotYet)
+			},
+	)?
+	match loaded {
+		Failed(why) => io.write!(|m| { ..m, note: "no GPU: ${why}" })
+		Ready => {
+			match on_device!(io) {
+				Ok({ chosen, note }) => io.write!(|m| { ..with_user(m, |w| install_fx(w, chosen)), note })
+				Err(note) => io.write!(|m| { ..m, note })
+			}
+		}
 	}
+	Ok({})
+}
 
-# The GPU objects, then the effects world on the device (`Auto` falls back to the CPU), then resizes.
-scene! : Io(Model) => Try({}, GpuDevice.Error)
-scene! = |io| {
-	screen = RoccoGpu.open!(io, "board")?
-	{ device, render: _, surface: _, size: _ } = screen
-	ready_scene = RoccoGpu.sprites!(screen, { limits, cells: 6, atlas: Sprites.atlas(6, 16, atlas_color), clear: { r: 0.05, g: 0.06, b: 0.1, a: 1 } })?
-	io.write!(|m| with_draw(m, |d| d.ready(ready_scene)))
-	back = GpuBack.new!(Gpu.on(device), fx_config, fx_options, |buf| buf.id)
+on_device! : Io(Model) => Try({ chosen : Fx, note : Str }, Str)
+on_device! = |io| {
+	screen = RoccoGpu.open!(io, "board") ? GpuDevice.message
+	back = GpuBack.new!(Gpu.on(screen.device), fx_config, fx_options, |buf| buf.id)
 	note =
 		match back {
 			Ok(_) => ""
@@ -935,14 +965,13 @@ scene! = |io| {
 			Err(Failed(e)) => "effects on the CPU: ${GpuDevice.message(e)}"
 		}
 	match Auto.choose(fx_need, Web, back, Err(Unavailable), Inline.new([])) {
-		Ok(chosen) => io.write!(|m| { ..with_user(m, |w| install_fx(w, chosen)), note })
-		Err(Refused(why)) => io.write!(|m| { ..m, note: Str.join_with(why, "; ") })
+		Ok(chosen) => Ok({ chosen, note })
+		Err(Refused(why)) => Err(Str.join_with(why, "; "))
 	}
-	RoccoGpu.follow!(io, screen, |m, t| with_draw(m, |d| d.retarget(t.target)))
 }
 
 number : Str, (Model -> Str) -> View(Model)
-number = |label, f| Html.scope("play.loop.game.user.${label}", text_of(f))
+number = |label, f| Html.scope("kit.game.user.${label}", text_of(f))
 
 pick : Str, Mode -> View(Model)
 pick = |id, mode| el("button", [attr("id", id), on_click_with(|m, _| with_user(m, |w| set_mode(w, mode)))], [text(id)])
@@ -959,32 +988,32 @@ view =
 				"p",
 				[attr("id", "hud")],
 				[
-					number("mode", |m| "mode ${mode_code(m.play.loop.game.user.game.mode).to_str()} "),
-					number("steps", |m| "steps ${m.play.loop.game.user.phys.a.now().to_str()} "),
-					number("found", |m| "found ${m.play.loop.game.user.game.score_a.found.to_str()} "),
-					number("wrong", |m| "wrong ${m.play.loop.game.user.game.score_a.wrong.to_str()} "),
-					number("shots", |m| "shots ${m.play.loop.game.user.game.score_a.shots.to_str()} "),
-					number("hp", |m| "hp ${m.play.loop.game.user.game.score_a.hunter_hp.to_str()} "),
-					number("serverfound", |m| "serverfound ${m.play.loop.game.user.game.score_b.found.to_str()} "),
-					number("servershots", |m| "servershots ${m.play.loop.game.user.game.score_b.shots.to_str()} "),
-					number("compared", |m| "compared ${m.play.loop.game.user.stats.compared.to_str()} "),
-					number("different", |m| "different ${m.play.loop.game.user.stats.different.to_str()} "),
-					number("netholds", |m| "netholds ${m.play.loop.game.user.stats.net_holds.to_str()} "),
-					number("lost", |m| "lost ${m.play.loop.game.user.stats.lost.to_str()} "),
-					number("holds", |m| "holds ${hold_total(m.play.loop.game.user.phys).to_str()} "),
-					number("contacts", |m| "contacts ${m.play.loop.game.user.stats.contacts.to_str()} "),
-					number("sparks", |m| "sparks ${m.play.loop.game.user.stats.sparks.to_str()} "),
-					number("bursts", |m| "bursts ${m.play.loop.game.user.stats.bursts.to_str()} "),
-					number("snapshots", |m| "snapshots ${m.play.loop.game.user.stats.snapshots.to_str()} "),
-					number("corrections", |m| "corrections ${m.play.loop.game.user.stats.corrections.to_str()} "),
-					number("errmm", |m| "errmm ${m.play.loop.game.user.stats.err_mm.to_str()} "),
-					number("hidererrmm", |m| "hidererrmm ${m.play.loop.game.user.stats.hider_err_mm.to_str()} "),
-					number("lateinputs", |m| "lateinputs ${m.play.loop.game.user.stats.late_inputs.to_str()} "),
-					number("mirrors", |m| "mirrors ${m.play.loop.game.user.stats.mirrors.to_str()} "),
-					number("fxgpu", |m| "fxgpu ${m.play.loop.game.user.stats.fx_gpu.to_str()} "),
-					number("fxsteps", |m| "fxsteps ${m.play.loop.game.user.stats.fx_steps.to_str()}"),
+					number("mode", |m| "mode ${mode_code(m.kit.game.user.game.mode).to_str()} "),
+					number("steps", |m| "steps ${m.kit.game.user.a.now().to_str()} "),
+					number("found", |m| "found ${m.kit.game.user.game.score_a.found.to_str()} "),
+					number("wrong", |m| "wrong ${m.kit.game.user.game.score_a.wrong.to_str()} "),
+					number("shots", |m| "shots ${m.kit.game.user.game.score_a.shots.to_str()} "),
+					number("hp", |m| "hp ${m.kit.game.user.game.score_a.hunter_hp.to_str()} "),
+					number("serverfound", |m| "serverfound ${m.kit.game.user.game.score_b.found.to_str()} "),
+					number("servershots", |m| "servershots ${m.kit.game.user.game.score_b.shots.to_str()} "),
+					number("compared", |m| "compared ${m.kit.game.user.stats.compared.to_str()} "),
+					number("different", |m| "different ${m.kit.game.user.stats.different.to_str()} "),
+					number("netholds", |m| "netholds ${m.kit.game.user.stats.net_holds.to_str()} "),
+					number("lost", |m| "lost ${m.kit.game.user.stats.lost.to_str()} "),
+					number("holds", |m| "holds ${hold_total(m.kit.game.user).to_str()} "),
+					number("contacts", |m| "contacts ${m.kit.game.user.stats.contacts.to_str()} "),
+					number("sparks", |m| "sparks ${m.kit.game.user.stats.sparks.to_str()} "),
+					number("bursts", |m| "bursts ${m.kit.game.user.stats.bursts.to_str()} "),
+					number("snapshots", |m| "snapshots ${m.kit.game.user.stats.snapshots.to_str()} "),
+					number("corrections", |m| "corrections ${m.kit.game.user.stats.corrections.to_str()} "),
+					number("errmm", |m| "errmm ${m.kit.game.user.stats.err_mm.to_str()} "),
+					number("hidererrmm", |m| "hidererrmm ${m.kit.game.user.stats.hider_err_mm.to_str()} "),
+					number("lateinputs", |m| "lateinputs ${m.kit.game.user.stats.late_inputs.to_str()} "),
+					number("mirrors", |m| "mirrors ${m.kit.game.user.stats.mirrors.to_str()} "),
+					number("fxgpu", |m| "fxgpu ${m.kit.game.user.stats.fx_gpu.to_str()} "),
+					number("fxsteps", |m| "fxsteps ${m.kit.game.user.stats.fx_steps.to_str()}"),
 				],
 			),
-			el("p", [attr("id", "note")], [Html.scope("note", text_of(|m| m.note))]),
+			el("p", [attr("id", "note")], [Html.scope("note", text_of(|m| m.note)), Html.scope("kit.fault", text_of(|m| m.kit.fault))]),
 		],
 	)

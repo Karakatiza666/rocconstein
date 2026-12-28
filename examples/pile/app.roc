@@ -4,35 +4,42 @@ app [Model, main] {
 	draw: "../../packages/draw/main.roc",
 	game: "../../packages/game/main.roc",
 	html: "../../.tmp/roc-boink/packages/html/main.roc",
+	input: "../../packages/input/main.roc",
 	pf: platform "../../.tmp/roc-boink/platforms/web/main.roc",
 	phys: "../../packages/phys/main.roc",
 	rb: "../../packages/core/main.roc",
 	rocco: "../../.tmp/rocco/main.roc",
+	stage: "../../packages/stage/main.roc",
+	text: "../../packages/text/main.roc",
 	worker: "../../packages/phys-worker/main.roc",
 }
 
 import core.App
 import core.Ctx
 import core.Frame
-import core.GpuDevice
 import core.Io
 import core.Lens
 import core.View
 import cpu.Inline
-import draw.Draw
 import draw.Pen
-import draw.Sprites
+import game.Bodies
+import game.Body
 import game.Link
 import game.Loop
 import game.Mirror
+import input.Actions
+import input.Bindings
 import phys.Phys
 import phys.Sim
 import rb.Game
 import rb.Store
 import html.Html exposing [attr, el, text_of]
+import stage.Stage
+import text.Book
 import worker.Port
+import rocco.Kit
 import rocco.RoccoFrame
-import rocco.RoccoGpu
+import rocco.Show
 import rocco.RoccoWorker
 
 # Balls that drop into a box and pile up (README.md of this folder). The gameplay world runs in
@@ -82,42 +89,55 @@ Ball := { at : Phys.Body, serial : U64, x : F32, y : F32, gone : Bool }.{
 	}
 
 	draw : Ball, Pen, Store.Pose -> Pen
-	draw = |_b, pen, at| pen.sprite(ball_sprite, at)
+	draw = |_b, pen, at| pen.disc({ image: Book.white, w: 32, h: 32, tint: 0xFFFF_B060 }, at)
 }
 
-Chip := { at : Phys.Body, x : F32, y : F32 }.{
+# A chip of the cosmetic world. `Bodies` puts its body into the world and keeps its pose.
+Chip := { body : Body }.{
 	pose : Chip -> Store.Pose
-	pose = |c| { x: c.x, y: c.y, angle: 0 }
+	pose = |c| to_screen(c.body.at)
 
 	alive : Chip -> Bool
 	alive = |_c| True
 
-	body : Chip -> Phys.Body
-	body = |c| c.at
+	body : Chip -> Body
+	body = |c| c.body
 
-	follow : Chip, Phys.Pose -> Chip
-	follow = |c, p| {
-		s = to_screen(p)
-		{ ..c, x: s.x, y: s.y }
-	}
+	with_body : Chip, Body -> Chip
+	with_body = |_, b| { body: b }
+
+	spec : Chip -> Phys.Spec
+	spec = |c| solid(Dynamic, Box({ hx: 0.17, hy: 0.17, hz: 0.17 }), c.body.at.x, c.body.at.y)
 
 	draw : Chip, Pen, Store.Pose -> Pen
-	draw = |_c, pen, at| pen.sprite(chip_sprite, at)
+	draw = |_c, pen, at| pen.disc({ image: Book.white, w: 14, h: 14, tint: 0xFF30_90F0 }, at)
 }
 
-# The worlds, the mirrors and the ball handles by serial number (modulo `ball_cap`).
-Worlds : {
-	opened : Bool,
+# No key does anything.
+Act := [Nothing].{
+	index : Act -> U64
+	index = |_| 0
+}
+
+keys : Bindings(Act)
+keys = Bindings.new([("nothing", Nothing)], [{ name: "play", modal: False, bindings: [] }])
+
+Ev : [NoEvent]
+
+Cue := [NoCue].{
+	index : Cue -> U64
+	index = |_| 0
+}
+
+# The worlds, the mirrors and the ball handles by serial number (modulo `ball_cap`), then the
+# entities and the numbers of the line under the picture.
+W : {
 	sim : Sim(Port),
 	reference : Sim(Inline),
 	fx : Sim(Inline),
 	mirror : Mirror,
 	handles : List(Phys.Body),
 	spawned : U64,
-}
-
-W : {
-	phys : Worlds,
 	balls : Store(Ball),
 	chips : Store(Chip),
 	contacts : U64,
@@ -127,17 +147,43 @@ W : {
 	compared : U64,
 }
 
-balls : Game.Lens(W, Store(Ball))
-balls = { get: |w| w.balls, over: |w, f| { ..w, balls: f(w.balls) } }
+G : Game.World(W, Ev, Cue)
 
-chips : Game.Lens(W, Store(Chip))
-chips = { get: |w| w.chips, over: |w, f| { ..w, chips: f(w.chips) } }
+balls : Game.Lens(W, Store(Ball), b, c)
+balls = |w, b, f| {
+	(a, c) = f(w.balls, b)
+	({ ..w, balls: a }, c)
+}
 
-ball_sprite : Pen.Sprite
-ball_sprite = Pen.sprite_of({ cell: 0, size: 32 })
+chips : Game.Lens(W, Store(Chip), b, c)
+chips = |w, b, f| {
+	(a, c) = f(w.chips, b)
+	({ ..w, chips: a }, c)
+}
 
-chip_sprite : Pen.Sprite
-chip_sprite = Pen.sprite_of({ cell: 1, size: 14 })
+sim_of : Game.Lens(W, Sim(Port), b, c)
+sim_of = |w, b, f| {
+	(a, c) = f(w.sim, b)
+	({ ..w, sim: a }, c)
+}
+
+reference_of : Game.Lens(W, Sim(Inline), b, c)
+reference_of = |w, b, f| {
+	(a, c) = f(w.reference, b)
+	({ ..w, reference: a }, c)
+}
+
+fx_of : Game.Lens(W, Sim(Inline), b, c)
+fx_of = |w, b, f| {
+	(a, c) = f(w.fx, b)
+	({ ..w, fx: a }, c)
+}
+
+mirror_of : Game.Lens(W, Mirror, b, c)
+mirror_of = |w, b, f| {
+	(a, c) = f(w.mirror, b)
+	({ ..w, mirror: a }, c)
+}
 
 config : Phys.Config
 config = { ..Phys.config(64), dims: D2, hash_every: 1, events_cap: 128 }
@@ -191,24 +237,6 @@ script = |s, tick, spawned, handles| {
 retire : Ball, U64 -> Ball
 retire = |b, before| { ..b, gone: b.serial < before }
 
-# Step 1 also fills the cosmetic world.
-chips_from : W, U64 -> W
-chips_from = |w, i|
-	if i < chip_count {
-		{ phys, balls: b, chips: c, contacts, sparks, lost, different, compared } = w
-		{ opened, sim, reference, fx, mirror, handles, spawned } = phys
-		x = i.to_f32() * 0.8 - 4.4
-		(fx1, got) = fx.add(solid(Dynamic, Box({ hx: 0.17, hy: 0.17, hz: 0.17 }), x, 0.2))
-		at = got ?? Phys.Body.make(0, 0)
-		s = to_screen({ ..Phys.identity, x, y: 0.2 })
-		chip : Chip
-		chip = { at, x: s.x, y: s.y }
-		(c1, _) = c.spawn(chip)
-		chips_from({ phys: { opened, sim, reference, fx: fx1, mirror, handles, spawned }, balls: b, chips: c1, contacts, sparks, lost, different, compared }, i + 1)
-	} else {
-		w
-	}
-
 # `list` with `v` at `i`; past the end it is left out. `list.set(i, v) ?? list` would keep a
 # second reference to the list, so that every write copied the whole list.
 poke : List(a), U64, a -> List(a)
@@ -219,16 +247,24 @@ poke = |list, i, v|
 		list
 	}
 
-# A new ball every `ball_every` steps, the oldest goes; then every entity takes the pose of
-# the view.
-react : W, Game.Ctx({}) -> W
-react = |w0, c| {
-	w = if (c.tick == 1) chips_from({ ..w0, phys: fx_room(w0.phys) }, 0) else w0
-	{ phys, balls: b, chips: ch, contacts, sparks, lost, different, compared } = w
-	{ opened, sim, reference, fx, mirror, handles, spawned } = phys
-	(sim1, body) = script(sim, c.tick, spawned, handles)
-	(reference1, _) = script(reference, c.tick, spawned, handles)
-	add = c.tick % ball_every == 1
+# The chips of step 1, at their places above the floor.
+chips_from : G, U64 -> G
+chips_from = |g, i|
+	if i < chip_count {
+		chips_from(g.spawn(chips, { body: Body.new({ ..Phys.identity, x: i.to_f32() * 0.8 - 4.4, y: 0.2 }) }), i + 1)
+	} else {
+		g
+	}
+
+# Step 1 also fills the cosmetic world. A new ball every `ball_every` steps, the oldest goes;
+# then every ball takes the pose of the view.
+script_step : W, U64 -> W
+script_step = |w, tick| {
+	{ sim, reference, fx, mirror, handles, spawned, balls: b, chips: c, contacts, sparks, lost, different, compared } = w
+	(sim1, body) = script(sim, tick, spawned, handles)
+	(reference1, _) = script(reference, tick, spawned, handles)
+	fx1 = if (tick == 1) room(fx) else fx
+	add = tick % ball_every == 1
 	newest = if (add) body else handles.get(spawned % ball_cap) ?? body
 	handles1 = poke(handles, spawned % ball_cap, newest)
 	spawned1 = if (add) spawned + 1 else spawned
@@ -238,14 +274,13 @@ react = |w0, c| {
 	ball = { at: body, serial: spawned, x: -100, y: -100, gone: !add }
 	(grown, _) = retired.spawn(ball)
 	b1 = Link.follow(grown, sim1)
-	ch1 = Link.follow(ch, fx)
-	{ phys: { opened, sim: sim1, reference: reference1, fx, mirror, handles: handles1, spawned: spawned1 }, balls: b1, chips: ch1, contacts, sparks, lost, different, compared }
+	{ sim: sim1, reference: reference1, fx: fx1, mirror, handles: handles1, spawned: spawned1, balls: b1, chips: c, contacts, sparks, lost, different, compared }
 }
 
-fx_room : Worlds -> Worlds
-fx_room = |p| {
-	{ opened, sim, reference, fx, mirror, handles, spawned } = p
-	{ opened, sim, reference, fx: room(fx), mirror, handles, spawned }
+play : G, Game.Ctx(Actions(Act)) -> G
+play = |g, c| {
+	next = g.edit(|w| script_step(w, c.tick))
+	if (c.tick == 1) chips_from(next, 0) else next
 }
 
 # A number of the events of a world, the same for two equal lists.
@@ -258,6 +293,8 @@ digest = |s|
 				Begin(p) => n.times_wrap(31).plus_wrap(1 + 7 * p.a.slot().to_u64() + 11 * p.b.slot().to_u64())
 				End(p) => n.times_wrap(31).plus_wrap(2 + 7 * p.a.slot().to_u64() + 11 * p.b.slot().to_u64())
 				Hit(p) => n.times_wrap(31).plus_wrap(3 + 7 * p.a.slot().to_u64() + 11 * p.b.slot().to_u64() + p.impulse.to_bits().to_u64())
+				# The pile has no joints.
+				Broke(_) => n
 			},
 	)
 
@@ -272,76 +309,73 @@ same_pose = |a, b, handles, i|
 		True
 	}
 
-equal : Worlds -> Bool
+equal : W -> Bool
 equal = |p|
 	p.sim.view_step() == p.reference.view_step()
 		and (p.sim.hash(p.sim.view_step()) ?? 0) == (p.reference.hash(p.reference.view_step()) ?? 0)
 		and digest(p.sim) == digest(p.reference)
 		and same_pose(p.sim, p.reference, p.handles, 0)
 
-physics : Loop.Physics(W, {}, Frame.Arrivals)
-physics = {
-	turn: |w, kind, mail| { ..w, phys: turned(w.phys, kind, mail) },
-	ready: |w| {
-		(phys, go) = ready(w.phys)
-		({ ..w, phys }, go)
-	},
-	gate,
-	seal: |w, pen, mail, events| {
-		(phys, pen2, found) = sealed(w.phys, pen, mail, events)
-		({ ..w, phys }, pen2, found)
-	},
-	react_contacts: |w, _, event|
-		match event {
-			Hit(_) => { ..w, contacts: w.contacts + 1 }
-			_ => w
-		},
-	react_fx: |w, _, event|
-		match event {
-			Hit(_) => { ..w, sparks: w.sparks + 1 }
-			_ => w
-		},
-	held: |w| w.phys.sim.held(),
-}
-
-turned : Worlds, [Vsync, Arrival(U32)], Frame.Arrivals -> Worlds
-turned = |p, kind, mail| {
-	{ opened, sim, reference, fx, mirror, handles, spawned } = p
-	{ opened, sim: Link.turn(sim, kind, mail), reference: Link.turn(reference, kind, {}), fx: Link.turn(fx, kind, {}), mirror, handles, spawned }
-}
-
-ready : Worlds -> (Worlds, Bool)
-ready = |p| {
-	if !p.opened {
-		(p, False)
-	} else {
-		{ opened, sim, reference, fx, mirror, handles, spawned } = p
-		(sim1, go) = Link.ready(sim)
-		({ opened, sim: sim1, reference, fx, mirror, handles, spawned }, go)
+count_hits : G, Game.Ctx(Actions(Act)), Phys.Event -> G
+count_hits = |g, _, event|
+	match event {
+		Hit(_) => g.edit(|w| { ..w, contacts: w.contacts + 1 })
+		_ => g
 	}
-}
 
-# Gate both gameplay worlds and compare what they read.
-gate : W, List(Phys.Event) -> (W, List(Phys.Event))
-gate = |w, events| {
-	{ phys, balls: b, chips: c, contacts, sparks, lost, different, compared } = w
-	{ opened, sim, reference, fx, mirror, handles, spawned } = phys
-	(sim1, found, dropped) = Link.gate(sim, events)
+count_sparks : G, Game.Ctx(Actions(Act)), Phys.Event -> G
+count_sparks = |g, _, event|
+	match event {
+		Hit(_) => g.edit(|w| { ..w, sparks: w.sparks + 1 })
+		_ => g
+	}
+
+# The reference world takes its results of the step, and what the two worlds read is compared.
+# It never holds the game.
+compare : Game.Phase(W, Actions(Act), Ev, Cue, RoccoFrame.Lent)
+compare = Game.custom(
+	{
+		name: "compare",
+		turn: |w, x| ({ ..w, reference: Link.turn(w.reference, x.kind, {}) }, x),
+		ready: |w, x, _| (w, x, True),
+		run: |g, x, _| (g.edit(|w| compared_with(w, x.lost)), x),
+	},
+)
+
+compared_with : W, Bool -> W
+compared_with = |w, dropped| {
+	{ sim, reference, fx, mirror, handles, spawned, balls: b, chips: c, contacts, sparks, lost, different, compared } = w
 	(reference1, _) = reference.gate()
-	next = { opened, sim: sim1, reference: reference1, fx, mirror, handles, spawned }
-	wrong = if (equal(next)) different else different + 1
-	({ phys: next, balls: b, chips: c, contacts, sparks, lost: if (dropped) lost + 1 else lost, different: wrong, compared: compared + 1 }, found)
+	next = { sim, reference: reference1, fx, mirror, handles, spawned, balls: b, chips: c, contacts, sparks, lost: if (dropped) lost + 1 else lost, different, compared: compared + 1 }
+	if (equal(next)) next else { ..next, different: different + 1 }
 }
 
-# The mirrors of the balls, the seals, then the cosmetic world.
-sealed : Worlds, Draw, Frame.Arrivals, List(Phys.Event) -> (Worlds, Draw, List(Phys.Event))
-sealed = |p, pen, mail, events| {
-	{ opened, sim, reference, fx, mirror, handles, spawned } = p
-	(mirror1, fx1) = mirror.update(sim, fx, { layer: 1, mask: 1, report: True, take: dynamic_ball })
-	(sim1, pen1) = Link.seal(sim, pen, mail)
-	(reference1, _) = Link.seal(reference, {}, {})
-	(fx2, pen2, found) = Link.fx(fx1, pen1, {}, events)
-	({ opened, sim: sim1, reference: reference1, fx: fx2, mirror: mirror1, handles, spawned }, pen2, found)
+game : Game.Spec(W, Actions(Act), Ev, Cue, RoccoFrame.Lent)
+game = {
+	step_ns: 16666667,
+	max_steps: 4,
+	events: 16,
+	cues: { room: 16, window: 0 },
+	stores: [Game.store("balls", balls), Game.store("chips", chips)],
+	phases: [
+		Loop.contacts("contacts", sim_of, count_hits),
+		compare,
+		Bodies.follow("follow chips", chips, fx_of),
+		Game.run("play", play),
+		Bodies.drive("drive chips", chips, fx_of),
+		Mirror.phase("mirrors", mirror_of, fx_of, |w| w.sim, { layer: 1, mask: 1, report: True, take: dynamic_ball }),
+		Loop.seal("seal", sim_of),
+		Game.run("seal reference", |g, _| g.over(reference_of, |s| Link.seal(s, {}, {}).0)),
+		Loop.effects("chips", fx_of, count_sparks),
+	],
+	huds: [
+		Game.hud("contacts", |w| w.contacts),
+		Game.hud("sparks", |w| w.sparks),
+		Game.hud("lost", |w| w.lost),
+		Game.hud("different", |w| w.different),
+		Game.hud("compared", |w| w.compared),
+	],
+	merge: Actions.merge,
 }
 
 dynamic_ball : Phys.Body, Phys.Shape -> Bool
@@ -351,115 +385,52 @@ dynamic_ball = |_, shape|
 		_ => False
 	}
 
-spec : Game.Spec(W, {})
-spec = {
-	step_ns: 16666667,
-	max_steps: 4,
-	stores: [Game.store("balls", balls), Game.store("chips", chips)],
-	systems: [],
-	huds: [
-		Game.hud("contacts", |w| w.contacts),
-		Game.hud("sparks", |w| w.sparks),
-		Game.hud("lost", |w| w.lost),
-		Game.hud("different", |w| w.different),
-		Game.hud("compared", |w| w.compared),
-	],
-	react,
-	merge: |a, _| a,
-}
-
-Model : { play : Loop.State(W, {}), note : Str }
-
-frame_spec : Frame.Spec
-frame_spec = RoccoFrame.spec("board", "play", RoccoFrame.game_labels(spec))
-
-main = App.{ init!, view, game: Frame.loop(frame_spec, Lens.new(|m| m.play, |m, f| { ..m, play: f(m.play) }), frame_step, Loop.out), services: [RoccoWorker.phys] }
-
 start_of : Phys.Config, b -> Sim(b) where [b.caps : b -> Phys.Caps]
 start_of = |c, backend| Sim.start(c, backend) ?? crash "the world does not take this config"
 
-limits : List(U32)
-limits = [64, 16]
+# The worlds at the start, with the port of the gameplay world.
+world : Port -> W
+world = |port| {
+	sim: start_of(config, port),
+	reference: start_of(config, Inline.new([])),
+	fx: start_of(fx_config, Inline.new([])),
+	mirror: Mirror.new(config.capacity),
+	handles: List.repeat(Phys.Body.make(0, 0), ball_cap),
+	spawned: 0,
+	balls: Store.with_capacity(ball_cap + 1),
+	chips: Store.with_capacity(chip_count),
+	contacts: 0,
+	sparks: 0,
+	lost: 0,
+	different: 0,
+	compared: 0,
+}
+
+# Open the service of the physics worker, then start the world on its port.
+open! : Io({}) => Try(W, Str)
+open! = |io| {
+	port = RoccoWorker.open_phys!(io)?
+	Ok(world(port))
+}
+
+show : W, Show -> Show
+show = |w, s| s.eye(Field({ width: field_w, height: field_h })).sprites(1, w.balls).sprites(0, w.chips)
+
+app_spec : Kit.Spec(W, Act, Ev, Cue)
+app_spec = { canvas: "board", picture: { ..Stage.flat, clear: { r: 0.02, g: 0.02, b: 0.08, a: 1 } }, keys, game, start: |_| world(Port.new(0)), open!, show }
+
+Model : { kit : Kit(W, Act, Ev, Cue) }
+
+kit : Lens(Model, Kit(W, Act, Ev, Cue))
+kit = Lens.new(|m| m.kit, |m, f| { ..m, kit: f(m.kit) })
+
+loop : Frame.Loop(Model)
+loop = Kit.loop(app_spec, "kit", kit)
+
+main = App.{ init!, view, game: loop, services: [RoccoWorker.phys] }
 
 init! : Str, Ctx(Model) => Model
-init! = |_flags, ctx| {
-	ctx.run!(|io| RoccoGpu.run!(io, scene!, |m, note| { ..m, note }))
-	ctx.run!(open!)
-	{
-		play: Loop.start(
-			spec,
-			{
-				phys: {
-					opened: False,
-					sim: start_of(config, Port.new(0)),
-					reference: start_of(config, Inline.new([])),
-					fx: start_of(fx_config, Inline.new([])),
-					mirror: Mirror.new(config.capacity),
-					handles: List.repeat(Phys.Body.make(0, 0), ball_cap),
-					spawned: 0,
-				},
-				balls: Store.with_capacity(ball_cap + 1),
-				chips: Store.with_capacity(chip_count),
-				contacts: 0,
-				sparks: 0,
-				lost: 0,
-				different: 0,
-				compared: 0,
-			},
-			Draw.new(65536 + Draw.instance_bytes(limits)),
-		),
-		note: "",
-	}
-}
-
-# The load task of the physics: open the service, then start the world on its port.
-open! : Io(Model) => Try({}, [Canceled])
-open! = |io| {
-	match RoccoWorker.open_phys!(io) {
-		Ok(port) => io.write!(|m| on_open(m, port))
-		Err(message) => io.write!(|m| { ..m, note: message })
-	}
-	Ok({})
-}
-
-on_open : Model, Port -> Model
-on_open = |m, port| {
-	{ play, note } = m
-	{ game, draw, contacts, effects, held } = play
-	{ user, engine } = game
-	{ phys, balls: b, chips: c, contacts: n, sparks, lost, different, compared } = user
-	{ opened: _, sim: _, reference, fx, mirror, handles, spawned } = phys
-	next = { opened: True, sim: start_of(config, port), reference, fx, mirror, handles, spawned }
-	{ play: { game: { user: { phys: next, balls: b, chips: c, contacts: n, sparks, lost, different, compared }, engine }, draw, contacts, effects, held }, note }
-}
-
-frame_step : Loop.State(W, {}), Frame.Input -> Loop.State(W, {})
-frame_step = |play, i| {
-	s = Loop.advance(spec, physics, play, { now_ns: i.now_ns, turn: i.turn, mail: i.mail, first: {}, later: {}, size: { width: 800, height: 600 } })
-	{ game, draw, contacts, effects, held } = s
-	alpha = Game.alpha(game)
-	d = draw.batch(game.user.balls, alpha, 64).batch(game.user.chips, alpha, 16).finish()
-	{ game, draw: d, contacts, effects, held }
-}
-
-# A blue ball and an orange chip.
-atlas_color : U32, F32, F32 -> U32
-atlas_color = |cell, u, v| if (cell == 0) Sprites.disc(0x00FFB060, u, v) else Sprites.disc(0x003090F0, u, v)
-
-# The GPU objects, then a new target at each resize.
-scene! : Io(Model) => Try({}, GpuDevice.Error)
-scene! = |io| {
-	screen = RoccoGpu.open!(io, "board")?
-	ready_scene = RoccoGpu.sprites!(screen, { limits, cells: 2, atlas: Sprites.atlas(2, 16, atlas_color), clear: { r: 0.02, g: 0.02, b: 0.08, a: 1 } })?
-	io.write!(|m| { ..m, play: with_draw(m.play, |d| d.ready(ready_scene)) })
-	RoccoGpu.follow!(io, screen, |m, t| { ..m, play: with_draw(m.play, |d| d.retarget(t.target)) })
-}
-
-with_draw : Loop.State(W, {}), (Draw -> Draw) -> Loop.State(W, {})
-with_draw = |play, f| {
-	{ game, draw, contacts, effects, held } = play
-	{ game, draw: f(draw), contacts, effects, held }
-}
+init! = |_flags, ctx| { kit: Kit.start!(ctx, app_spec, kit) }
 
 number : Str, (Model -> Str) -> View(Model)
 number = |label, f| Html.scope(label, text_of(f))
@@ -475,16 +446,23 @@ view =
 				"p",
 				[attr("id", "hud")],
 				[
-					number("play.game.user.compared", |m| "compared ${m.play.game.user.compared.to_str()} "),
-					number("play.game.user.different", |m| "different ${m.play.game.user.different.to_str()} "),
-					number("play.game.user.lost", |m| "lost ${m.play.game.user.lost.to_str()} "),
-					number("play.game.user.contacts", |m| "contacts ${m.play.game.user.contacts.to_str()} "),
-					number("play.game.user.sparks", |m| "sparks ${m.play.game.user.sparks.to_str()} "),
-					number("play.game.user.balls", |m| "balls ${m.play.game.user.balls.len().to_str()} "),
-					number("play.game.user.compared", |m| "holds ${m.play.game.user.phys.sim.hold_count().to_str()} late ${m.play.game.user.phys.sim.late_count().to_str()} "),
-					number("play.game.user.compared", |m| "mirrors ${m.play.game.user.phys.mirror.count().to_str()}"),
+					number("kit.game.user.compared", |m| "compared ${m.kit.game.user.compared.to_str()} "),
+					number("kit.game.user.different", |m| "different ${m.kit.game.user.different.to_str()} "),
+					number("kit.game.user.lost", |m| "lost ${m.kit.game.user.lost.to_str()} "),
+					number("kit.game.user.contacts", |m| "contacts ${m.kit.game.user.contacts.to_str()} "),
+					number("kit.game.user.sparks", |m| "sparks ${m.kit.game.user.sparks.to_str()} "),
+					number("kit.game.user.balls", |m| "balls ${m.kit.game.user.balls.len().to_str()} "),
+					number("kit.game.user.compared", |m| "holds ${m.kit.game.user.sim.hold_count().to_str()} late ${m.kit.game.user.sim.late_count().to_str()} "),
+					number("kit.game.user.compared", |m| "mirrors ${m.kit.game.user.mirror.count().to_str()}"),
 				],
 			),
-			el("p", [attr("id", "note")], [Html.scope("note", text_of(|m| m.note))]),
+			el("p", [attr("id", "note")], [Html.scope("kit.status", text_of(|m| note(m.kit)))]),
 		],
 	)
+
+note : Kit(W, Act, Ev, Cue) -> Str
+note = |k|
+	match k.status {
+		Failed(why) => why
+		_ => k.fault
+	}

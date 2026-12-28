@@ -4,13 +4,13 @@
 //
 // | Check | Bar |
 // | --- | --- |
-// | bytes | each turn with at most 2 allocations (the model box and the reports list of the check host) requests at most `bytes` bytes: one store copy inside the allowance of 2 allocations fails |
+// | bytes | each turn with at most `allocs` allocations (2: the model box and the reports list of the check host; 5 in a game on `Kit`, whose turn has 3 more) requests at most `bytes` bytes: one store copy inside that allowance fails |
 // | largest | the largest single request since the reset (frame counter `largest`, `stat_all(29)`) is at most `bytes`; skipped on a host with no such counter (roc-boink 0.0.9) |
 // | catch-up | (`catchUp`) a turn that owes 5 steps or more (the time of the turn moved on) allocates as a turn of one step: `max_steps` runs and nothing is copied |
 //
 // The bounds are for --opt=speed builds; with `log: true` (dev builds) the numbers are logged only.
 
-// The most bytes of one turn with at most 2 allocations, per check: the bytes measured on
+// The most bytes of one turn with at most `allocs` allocations (2 if not given), per check: the bytes measured on
 // 2026-12-26 (roc-boink 0.0.9 web check host, --opt=speed; the same in every turn: the model box
 // and the reports list) and 25 % more, up to a multiple of 256. A copy of a store of 1,000
 // entities is above each. Raise a bound only with the approval of the maintainer.
@@ -20,13 +20,13 @@ export const BOUNDS = {
   crowd: { bytes: 1280, measured: 980 },
   cull: { bytes: 1280, measured: 820 },
   fluid: { bytes: 1536, measured: 1060 },
-  pile: { bytes: 3584, measured: 2740 },
-  prophunt: { bytes: 5120, measured: 3892 },
+  pile: { bytes: 3584, measured: 2740, allocs: 5 },
+  prophunt: { bytes: 5120, measured: 3892, allocs: 5 },
   prophunt3d: { bytes: 7168, measured: 5572 },
   rays: { bytes: 1024, measured: 772 },
   smoke: { bytes: 1024, measured: 676 },
   solid: { bytes: 1280, measured: 884 },
-  sparks: { bytes: 1280, measured: 884 },
+  sparks: { bytes: 1280, measured: 884, allocs: 5 },
 };
 
 // An init script (runs in the page). It wraps the `frame` export that the check's own probe
@@ -75,13 +75,14 @@ export async function copyChecks(page, check, name, { log = false, from = null, 
   const bound = BOUNDS[name].bytes;
   const turns = from ?? (await page.evaluate(() => window.copyProbe.take()));
   const largest = await page.evaluate(() => window.probeStats(29));
-  const base = turns.filter((t) => !t.jumped && t.allocs >= 0 && t.allocs <= 2);
+  const few = BOUNDS[name].allocs ?? 2;
+  const base = turns.filter((t) => !t.jumped && t.allocs >= 0 && t.allocs <= few);
   const most = base.reduce((m, t) => Math.max(m, t.bytes), 0);
   const known = base.length > 0 && base.every((t) => t.bytes >= 0);
-  console.log(`copies ${name}: ${turns.length} turns, ${base.length} with at most 2 allocations; bytes of those ${JSON.stringify(histogram(base.map((t) => t.bytes)).slice(0, 6))}, most ${most} (bound ${bound}); largest request since the reset ${largest}`);
+  console.log(`copies ${name}: ${turns.length} turns, ${base.length} with at most ${few} allocations; bytes of those ${JSON.stringify(histogram(base.map((t) => t.bytes)).slice(0, 6))}, most ${most} (bound ${bound}); largest request since the reset ${largest}`);
   if (log) return { base, most };
   check(known, `copies: the host gives the bytes of each turn (stat_alloc_bytes) for ${base.length} turns`);
-  check(most <= bound, `copies: a turn with at most 2 allocations requests at most ${bound} bytes (most ${most})`);
+  check(most <= bound, `copies: a turn with at most ${few} allocations requests at most ${bound} bytes (most ${most})`);
   // An old host (roc-boink 0.0.9) has no counter 29: stat_all gives 0 while turns allocate.
   if (!withLargest) console.log(`copies ${name}: largest is logged only here (a snapshot turn requests the snapshot bytes)`);
   else if (largest === 0 && most > 0) console.log(`copies ${name}: SKIP largest: this host has no frame counter "largest" (roc-boink after 0.0.9)`);
@@ -101,10 +102,11 @@ export async function catchUp(page, check, name, ms, { log = false } = {}) {
   const jump = turns.find((t) => t.jumped);
   const before = turns.filter((t) => !t.jumped && t.allocs >= 0);
   const most = before.reduce((m, t) => Math.max(m, t.allocs), 0);
-  const bytes = before.filter((t) => t.allocs <= 2).reduce((m, t) => Math.max(m, t.bytes), 0);
-  console.log(`copies ${name}: catch-up turn of ${ms} ms: ${JSON.stringify(jump)}; other turns: allocations ${JSON.stringify(histogram(before.map((t) => t.allocs)).slice(0, 4))}, most bytes of a turn with at most 2 allocations ${bytes}`);
+  const few = BOUNDS[name].allocs ?? 2;
+  const bytes = before.filter((t) => t.allocs <= few).reduce((m, t) => Math.max(m, t.bytes), 0);
+  console.log(`copies ${name}: catch-up turn of ${ms} ms: ${JSON.stringify(jump)}; other turns: allocations ${JSON.stringify(histogram(before.map((t) => t.allocs)).slice(0, 4))}, most bytes of a turn with at most ${few} allocations ${bytes}`);
   if (log) return;
   if (!check(jump !== undefined, `copies: a turn after the time moved on by ${ms} ms`)) return;
-  check(jump.allocs >= 0 && jump.allocs <= Math.max(most, 2), `copies: the catch-up turn allocates as a turn of one step (${jump.allocs}, others at most ${most})`);
+  check(jump.allocs >= 0 && jump.allocs <= Math.max(most, few), `copies: the catch-up turn allocates as a turn of one step (${jump.allocs}, others at most ${most})`);
   check(jump.bytes <= Math.max(bytes, BOUNDS[name].bytes), `copies: the catch-up turn requests no more bytes than the bound (${jump.bytes}, bound ${Math.max(bytes, BOUNDS[name].bytes)})`);
 }

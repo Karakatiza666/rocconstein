@@ -127,8 +127,8 @@ splats_of = |s, b| {
 	var $out = []
 	var $i = 0.U64
 	while $i < s.splats.to_u64() {
-		at = 32 * $i
-		f = |k| Words.get_f32(b, at + 4 * k)
+		splat = 32 * $i
+		f = |k| Words.get_f32(b, splat + 4 * k)
 		$out = $out.append({ x: f(0), y: f(1), radius: f(2), vx: f(3), vy: f(4), r: f(5), g: f(6), b: f(7) })
 		$i = $i + 1
 	}

@@ -3,7 +3,7 @@
 // the same bits. Writes the box of the LBVH (min, max) and the 48-byte instance of the draw.
 struct Params { n : u32, step : u32, side : u32, pad : u32 }
 struct Box { lx : f32, ly : f32, lz : f32, hx : f32, hy : f32, hz : f32 }
-struct Instance { x : f32, y : f32, z : f32, colour : u32, qx : f32, qy : f32, qz : f32, qw : f32, sx : f32, sy : f32, sz : f32, kind : u32 }
+struct Instance { x : f32, y : f32, z : f32, colour : u32, qx : f32, qy : f32, qz : f32, qw : f32, sx : f32, sy : f32, sz : f32, material : u32 }
 
 @group(0) @binding(0) var<storage, read> params : Params;
 @group(0) @binding(1) var<storage, read_write> boxes : array<Box>;
@@ -39,5 +39,5 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
 	boxes[i] = Box(x - h, y - h, z - h, x + h, y + h, z + h);
 	let c = mix_bits(i, 7u);
 	let colour = 0xFF000000u | (60u + (c & 63u)) | ((90u + ((c >> 8u) & 63u)) << 8u) | (200u << 16u);
-	instances[i] = Instance(x, y, z, colour, 0.0, 0.0, 0.0, 1.0, h, h, h, 0u);
+	instances[i] = Instance(x, y, z, colour, 0.0, 0.0, 0.0, 1.0, h, h, h, 0xFFFFu);
 }

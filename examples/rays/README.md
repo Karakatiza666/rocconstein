@@ -5,10 +5,10 @@ built on the GPU, or refit (7 steps of 8), and 4,096 rays from a moving eye are 
 
 | Part | Where it runs | How it is drawn |
 | --- | --- | --- |
-| the boxes move | `field/boxes.wgsl` | instances that the kernel writes (`Solid.from_buffer`) |
+| the boxes move | `field/boxes.wgsl` | records that the kernel writes (`Streams.listed`) |
 | the tree | the kernels of `Lbvh` | not drawn |
-| the rays | `field/rays.wgsl`, then `Lbvh` ray queries | 64 of them as `Solid.line` segments: red to a hit, grey to the ground |
-| the hits | `field/markers.wgsl` | a yellow cube at each hit (`Solid.from_buffer`) |
+| the rays | `field/rays.wgsl`, then `Lbvh` ray queries | 64 of them as `Gizmo` lines: red to a hit, grey to the ground |
+| the hits | `field/markers.wgsl` | a yellow cube at each hit (`Streams.listed`) |
 | the hit count and the lines | `field/report.wgsl`, read back some steps late | the count is text on the page |
 
 The kernels of `field/` have CPU twins; `roc test examples/rays/field/main.roc` checks the hits

@@ -200,7 +200,7 @@ put_words = |bytes, at, values| {
 }
 
 instance_words : (F32, F32, F32), U32, F32 -> List(U32)
-instance_words = |(x, y, z), colour, size| [x.to_bits(), y.to_bits(), z.to_bits(), colour, 0, 0, 0, 0x3F80_0000, size.to_bits(), size.to_bits(), size.to_bits(), 0]
+instance_words = |(x, y, z), colour, size| [x.to_bits(), y.to_bits(), z.to_bits(), colour, 0, 0, 0, 0x3F80_0000, size.to_bits(), size.to_bits(), size.to_bits(), 0xFFFF]
 
 boxes_twin : Rg.Twin
 boxes_twin = |_, windows| {

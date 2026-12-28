@@ -2,7 +2,7 @@
 // instance. A ray with no hit gets size 0.
 struct Params { n : u32, step : u32, side : u32, pad : u32 }
 struct Hit { slot : u32, t : f32 }
-struct Instance { x : f32, y : f32, z : f32, colour : u32, qx : f32, qy : f32, qz : f32, qw : f32, sx : f32, sy : f32, sz : f32, kind : u32 }
+struct Instance { x : f32, y : f32, z : f32, colour : u32, qx : f32, qy : f32, qz : f32, qw : f32, sx : f32, sy : f32, sz : f32, material : u32 }
 
 @group(0) @binding(0) var<storage, read> params : Params;
 @group(0) @binding(1) var<storage, read> hits : array<Hit>;
@@ -30,5 +30,5 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
 		at = vec3<f32>(ex + (tx - ex) * h.t, 28.0 - 28.0 * h.t, ez + (tz - ez) * h.t);
 		size = 0.125;
 	}
-	instances[i] = Instance(at.x, at.y, at.z, 0xFF20E0FFu, 0.0, 0.0, 0.0, 1.0, size, size, size, 0u);
+	instances[i] = Instance(at.x, at.y, at.z, 0xFF20E0FFu, 0.0, 0.0, 0.0, 1.0, size, size, size, 0xFFFFu);
 }

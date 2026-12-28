@@ -35,7 +35,8 @@ import stage.Stage
 # A dam break in a tank: a block of water particles of `fluid` (`Sph`) falls and flows on the
 # GPU, and a red ball, a gameplay object on the CPU, sweeps through it as a sphere collider. The
 # particles draw as balls from the simulation's buffer with `Streams.stream` of `draw`. Nothing
-# is read back. The tank and the ball are models.
+# is read back. The tank and the ball are models. The particles cast no shadow, because a
+# shadow pass of all of them doubles the GPU time of a frame.
 
 # The size of the tank, the ball and the view, as a factor of a tank of 1.2 by 1.0 by 0.6. The
 # particles keep their size, so a larger tank holds more of them.
@@ -202,7 +203,7 @@ draw_water = |stage, streams, handles, library, group, filled|
 		streams,
 		handles,
 		library,
-		{ group, offset: 0, count: filled, layout: Sph.layout, look: particle_look, casts: True, origin: { x: 0, y: 0, z: 0 } },
+		{ group, offset: 0, count: filled, layout: Sph.layout, look: particle_look, casts: False, origin: { x: 0, y: 0, z: 0 } },
 	)
 
 out : Play -> Frame.Out

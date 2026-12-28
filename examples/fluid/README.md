@@ -4,7 +4,8 @@ A dam break in a tank, the demo of the particle fluid `Sph` of `fluid`. 4,446 wa
 particles start as a block at the left wall, fall and flow on the GPU. A red ball, an object of
 the game on the CPU, moves from side to side and pushes the water (a sphere collider). The
 particles draw from the simulation buffer with `Streams.stream` of `draw`. Nothing is read
-back. The tank and the ball are `Models`, and all of them cast a shadow on a `Stage`.
+back. The tank and the ball are `Models` and cast a shadow on a `Stage`. The particles
+cast none, because their shadow pass doubles the GPU time of a frame.
 
 It needs a roc-boink checkout with its web host built at `.tmp/roc-boink` of this repository:
 

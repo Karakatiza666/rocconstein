@@ -34,7 +34,10 @@ The CPU world of `phys` (`CpuWorld`) and the backend that runs it on the main th
 | Walls | they push a character back level, never up or down |
 | Low edges | a capsule of radius r climbs an edge lower than r (1 - cos `slope`) also when `step_up` is less, because its round end meets the edge as walkable ground. This is 0.12 m for r 0.4 and the default slope |
 | Bodies that move | a character does not climb dynamic bodies and other characters, but it can stand on them |
-| Platforms | a moving platform lifts a character and does not carry it sideways |
+| Platforms | a body that moves carries a character that stands on it: sideways, up, down and around its axis. The character does not turn itself, and other bodies stop it |
+| Leaving a platform | after a jump or a step over the edge the character keeps the velocity of the platform. `Move` adds to it. A wall or a landing ends it |
+| Poses | a character meets a kinematic body at its pose at the end of the step, and a dynamic body at its pose before the step |
+| Snapshots | the velocity that a character keeps in the air is in the private block, next to its fall speed |
 
 ## Joints
 

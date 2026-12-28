@@ -25,7 +25,8 @@ Bodies :: [].{
 	}
 
 	## `kind`: 0 static, 1 kinematic, 2 dynamic, 3 character (as on the wire). `air`,
-	## `fall` and `walk`: the state and the rules of a character.
+	## `fall` and `walk`: the state and the rules of a character. `fall` is its velocity in the air
+	## without its walk: up, and sideways from the moving body that it left. Zero on the ground.
 	Cold : {
 		gen : List(U32),
 		kind : List(U32),
@@ -35,7 +36,7 @@ Bodies :: [].{
 		inv_i : List(Vec3.Vec3),
 		still : List(U32),
 		air : List(U32),
-		fall : List(F32),
+		fall : List(Vec3.Vec3),
 		walk : List(Phys.Walk),
 	}
 
@@ -115,7 +116,7 @@ Bodies :: [].{
 		inv_i: List.repeat(Vec3.zero, cap),
 		still: List.repeat(0, cap),
 		air: List.repeat(Bodies.no_ground, cap),
-		fall: List.repeat(0.0, cap),
+		fall: List.repeat(Vec3.zero, cap),
 		walk: List.repeat(Phys.walk, cap),
 	}
 
@@ -166,7 +167,7 @@ Bodies :: [].{
 				inv_i: inv_i.set(i, ii) ?? [],
 				still: still.set(i, 0) ?? [],
 				air: air.set(i, Bodies.no_ground) ?? [],
-				fall: fall.set(i, if (k == Bodies.kind_character) speed.vy else 0.0) ?? [],
+				fall: fall.set(i, { x: 0.0, y: if (k == Bodies.kind_character) speed.vy else 0.0, z: 0.0 }) ?? [],
 				walk: walk.set(i, Phys.walk_of(spec)) ?? [],
 			},
 		)

@@ -1,3 +1,4 @@
+import math.Math
 import math.Vec3
 import phys.Phys
 import Compare
@@ -42,7 +43,7 @@ expect same_in_worker(Walker)
 expect same_in_worker(Bullet)
 expect same_in_worker(Ground)
 expect same_in_worker(Rewind)
-expect Scenes.walks.concat([Land, Links]).all(|s| same_in_worker(s))
+expect Scenes.walks.concat(Scenes.rides).concat([Land, Links]).all(|s| same_in_worker(s))
 expect Scenes.gaps.all(|s| same_in_worker(s))
 
 # The Worker with each step in parts (the fork path of a host with a pool,
@@ -55,7 +56,7 @@ same_in_parts = |scene| {
 }
 
 expect [Fall, Drives, Rest, Shove, Touch, Asks, Slots, Pile, Coast, Steer, Weight, Teleport, Solid, Walker, Bullet, Ground, Rewind].all(|s| same_in_parts(s))
-expect Scenes.walks.concat([Land, Links]).all(|s| same_in_parts(s))
+expect Scenes.walks.concat(Scenes.rides).concat([Land, Links]).all(|s| same_in_parts(s))
 expect Scenes.gaps.all(|s| same_in_parts(s))
 
 # The GPU world on the same scenes, with no hold, no fault and no lost step.
@@ -332,6 +333,36 @@ expect {
 	r = inline(Notch)
 	before = Compare.pose(r.log, 115, 1).map_ok(|p| p.y) ?? 99.0
 	stood(r, 60) >= 60 and last(r, 1).y > before + 0.5
+}
+
+# The platform moves in 88 steps of the log, and the walk of 1 m/s along z in the last 29.
+expect {
+	r = inline(Tram)
+	stood(r, 2) == 88 and near(last(r, 1).x, 2.0 + 88.0 * 0.05, 0.005) and near(last(r, 1).z, 29.0 / 60.0, 0.005)
+}
+
+# In each step the character is on the ground, 1.3 m above the centre of the elevator.
+expect {
+	r = inline(Lift)
+	level = r.log.map_with_index(|_, i| (Compare.pose(r.log, i, 0) ?? Phys.identity, Compare.pose(r.log, i, 1) ?? Phys.identity))
+	stood(r, 2) == 88 and level.drop_first(2).all(|(lift, c)| near(c.y, lift.y + 1.3, 0.005)) and level.any(|(lift, _)| lift.y > 2.9) and level.any(|(lift, _)| lift.y < -2.8)
+}
+
+# 2 rad/s for 88 steps on a circle of 2 m.
+expect {
+	r = inline(Turntable)
+	c = last(r, 1)
+	angle = 2.0 * 88.0 / 60.0
+	stood(r, 2) == 88 and near(c.x, 2.0 * Math.cos(angle), 0.01) and near(c.z, -2.0 * Math.sin(angle), 0.01) and c.qy == 0.0
+}
+
+# In the air after step 10 and back at its place. From step 60 on it leaves the edge at 9 m/s
+# and falls.
+expect {
+	r = inline(Hop)
+	pose = |i| Compare.pose(r.log, i, 1) ?? Phys.identity
+	landed = pose(59)
+	stood(r, 2) < 70 and pose(25).y > 1.8 and near(landed.y, 1.3, 0.005) and near(landed.x, 2.0 + 58.0 * 0.05, 0.005) and near(last(r, 1).x - pose(88).x, 0.15, 0.005) and last(r, 1).y < 1.0
 }
 
 expect {

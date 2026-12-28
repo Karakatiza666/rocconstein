@@ -3,9 +3,13 @@
 ##
 ## | Part of a step | What it does |
 ## | --- | --- |
+## | ride | on a body that moves: moves with the point of that body under it, and stops at walls |
 ## | walk | moves level, in parts of at most half the radius. A wall pushes back level only |
 ## | settle | on the ground: changes only the height, to rest on ground up to `snap` below or `step_up` above |
 ## | fall | in the air: moves up or down to the first contact. It slides along ground that is too steep |
+##
+## The step sees each kinematic body at its pose at the end of the step. A character that leaves
+## a moving body, by a jump or over an edge, keeps the velocity of that body in the air.
 ##
 ## Ground is a contact whose normal is within `slope` of up, or the edge of a step. A character
 ## that steep contacts hold up on all sides also stands on the ground.
@@ -25,53 +29,69 @@ Walker :: [].{
 	## Where to look for bodies: a grid of the bounds, the static tree, and the characters.
 	Space : { grid : Broad.Grid, tree : Broad.Tree, chars : List(U32) }
 
-	Seen : { p : List(Vec3.Vec3), q : List(Quat.Quat), lo : List(Vec3.Vec3), hi : List(Vec3.Vec3), flags : List(U8), layer : List(U32), mask : List(U32), shape : List(Phys.Shape), kind : List(U32) }
+	## The bodies. The bounds of a kinematic body hold its poses at both ends of the step.
+	Seen : { p : List(Vec3.Vec3), q : List(Quat.Quat), v : List(Vec3.Vec3), w : List(Vec3.Vec3), lo : List(Vec3.Vec3), hi : List(Vec3.Vec3), flags : List(U8), layer : List(U32), mask : List(U32), shape : List(Phys.Shape), kind : List(U32) }
 
 	## `thin`: the radius that a wall cannot pass in one part of a move.
 	Who : { i : U64, shape : Phys.Shape, q : Quat.Quat, layer : U32, mask : U32, walk : Phys.Walk, thin : F32 }
 
-	## `fall`: the vertical speed in the air. `air`: `Bodies.Cold`.
-	State : { p : Vec3.Vec3, fall : F32, air : U32 }
+	## A body near the character, `p` and `q` as the step sees it.
+	Other : { slot : U32, kind : U32, shape : Phys.Shape, p : Vec3.Vec3, q : Quat.Quat, v : Vec3.Vec3, w : Vec3.Vec3, lo : Vec3.Vec3, hi : Vec3.Vec3 }
+
+	## `fall` and `air`: `Bodies.Cold`.
+	State : { p : Vec3.Vec3, fall : Vec3.Vec3, air : U32 }
 
 	## `rests`: it stands on a dynamic body. Then its way down is not a push on that body, or the
 	## two would drive each other into the floor.
-	Next : { p : Vec3.Vec3, fall : F32, air : U32, rests : Bool }
+	Next : { p : Vec3.Vec3, fall : Vec3.Vec3, air : U32, rests : Bool }
 
 	## Lists that a step uses again.
-	Work : { got : List(Collide.Contact), near : Broad.Near }
+	Work : { got : List(Collide.Contact), near : Broad.Near, others : List(Walker.Other) }
 
 	step : Walker.Seen, Walker.Space, List(U32), Mesh.Table, Walker.Who, Walker.State, { dx : F32, dy : F32, dz : F32, jump : Bool }, F32, F32, Walker.Work -> (Walker.Next, Walker.Work)
 	step = |seen, space, alive, meshes, who, was, move, gravity, dt, work| {
 		jumps = move.jump and was.air <= who.walk.grace
-		vy = if (jumps) move.dy else was.fall + gravity * dt
-		level = { x: move.dx * dt, y: 0.0, z: move.dz * dt }
+		grounded = was.air == 0
+		level = { x: (move.dx + was.fall.x) * dt, y: 0.0, z: (move.dz + was.fall.z) * dt }
 		len = Vec3.length(level)
 		r = who.thin.max(0.01)
 		(lo, hi) = Collide.bounds(meshes, who.shape, Vec3.zero, who.q)
 		snap = who.walk.snap.max(len)
+		speed = if (jumps) move.dy else was.fall.y + gravity * dt
 
 		# All bodies that any part of this step can touch.
 		room = len + r + Collide.margin
-		high = (vy * dt).abs() + who.walk.step_up.max(0.0) + snap + room
-		(near, ok) = Broad.gather(
-			work.near,
-			space.grid,
-			space.tree,
-			True,
-			space.chars,
-			Vec3.add(was.p, { x: lo.x - room, y: lo.y - high, z: lo.z - room }),
-			Vec3.add(was.p, { x: hi.x + room, y: hi.y + high, z: hi.z + room }),
-		)
-		world = { seen, who, meshes, found: near.found, all: !ok, alive, lo, hi, flat: Math.cos(who.walk.slope) }
+		high = (speed * dt).abs() + who.walk.step_up.max(0.0) + snap + room
+		from_lo = Vec3.add(was.p, { x: lo.x - room, y: lo.y - high, z: lo.z - room })
+		from_hi = Vec3.add(was.p, { x: hi.x + room, y: hi.y + high, z: hi.z + room })
+		(near0, found) = Broad.gather(work.near, space.grid, space.tree, True, space.chars, from_lo, from_hi)
+		others0 = others_in(seen, who, near0.found, !found, alive, from_lo, from_hi, None, work.others)
+		flat = Math.cos(who.walk.slope)
+		moving = others0.any(moves)
+		begin = { who, meshes, others: others0, lo, hi, flat }
+		(ride, got0) = if (grounded and moving) ride_of(begin, was.p, dt, work.got) else ({ along: Vec3.zero, rise: 0.0 }, work.got)
+		(near, others) =
+			if !moving {
+				(near0, begin.others)
+			} else {
+				a_lo = Vec3.add(from_lo, { x: ride.along.x.min(0.0), y: ride.along.y.min(0.0) - ride.rise.abs() * dt, z: ride.along.z.min(0.0) })
+				a_hi = Vec3.add(from_hi, { x: ride.along.x.max(0.0), y: ride.along.y.max(0.0) + ride.rise.abs() * dt, z: ride.along.z.max(0.0) })
+				(near1, found1) = Broad.gather(near0, space.grid, space.tree, True, space.chars, a_lo, a_hi)
+				(near1, others_in(seen, who, near1.found, !found1, alive, a_lo, a_hi, Ahead(dt), begin.others))
+			}
+		world = { who, meshes, others, lo, hi, flat }
+		(start, got_start) = if (ride.along == Vec3.zero) (was.p, got0) else carry(world, was.p, ride.along, got0)
+		carried = Vec3.sub(start, was.p)
+		vy = speed + ride.rise
 
 		var $parts = 1.U64
 		while $parts < 16 and $parts.to_f32() * r * 0.5 < len {
 			$parts = $parts + 1
 		}
 		part = Vec3.scale(level, 1.0 / $parts.to_f32())
-		var $p = was.p
-		var $on = was.air == 0 and !jumps
-		var $got = work.got
+		var $p = start
+		var $on = grounded and !jumps
+		var $got = got_start
 		var $k = 0.U64
 		while $k < $parts {
 			from = $p
@@ -95,9 +115,16 @@ Walker :: [].{
 			}
 		}
 		if $on {
-			return ({ p: $p, fall: 0.0, air: 0, rests: on_dynamic(world, $got) }, { got: $got, near })
+			return ({ p: $p, fall: Vec3.zero, air: 0, rests: on_dynamic(world, $got) }, { got: $got, near, others: world.others })
 		}
-		fell = fall(world, $p, vy * dt, $got)
+		# The velocity from the ground that it left, less the part that a wall stopped.
+		drift =
+			if grounded {
+				{ x: carried.x / dt, y: 0.0, z: carried.z / dt }
+			} else {
+				held({ x: was.fall.x, y: 0.0, z: was.fall.z }, Vec3.scale(Vec3.sub(level, Vec3.sub($p, start)), 1.0 / dt))
+			}
+		fell = fall(world, $p, vy * dt - carried.y, $got)
 		(p, got) =
 			if fell.ground {
 				(p1, _, got1) = settle(world, fell.p, 0.01, fell.got)
@@ -106,7 +133,17 @@ Walker :: [].{
 				(fell.p, fell.got)
 			}
 		air = if (fell.ground) 0 else if (jumps or was.air == Bodies.no_ground) Bodies.no_ground else was.air + 1
-		({ p, fall: if (fell.ground or fell.roof) 0.0 else vy, air, rests: fell.ground and on_dynamic(world, got) }, { got, near })
+		falls = if (fell.ground) Vec3.zero else { ..drift, y: if (fell.roof) 0.0 else vy }
+		({ p, fall: falls, air, rests: fell.ground and on_dynamic(world, got) }, { got, near, others: world.others })
+	}
+
+	## The rotation of a body in a step of dt, from its angular velocity `w` (`CpuWorld` makes w
+	## with the inverse of this).
+	turn_of : Vec3.Vec3, F32 -> Quat.Quat
+	turn_of = |w, dt| {
+		h = 0.5 * dt
+		d = { x: w.x * h, y: w.y * h, z: w.z * h }
+		Quat.normalize({ x: d.x, y: d.y, z: d.z, w: (1.0 - Vec3.dot(d, d)).max(0.0).sqrt() })
 	}
 }
 
@@ -114,7 +151,138 @@ V : Vec3.Vec3
 
 ## `lo` and `hi`: the bounds of the character at the origin. `flat`: the least height of a unit
 ## normal of walkable ground.
-World : { seen : Walker.Seen, who : Walker.Who, meshes : Mesh.Table, found : List(U64), all : Bool, alive : List(U32), lo : V, hi : V, flat : F32 }
+World : { who : Walker.Who, meshes : Mesh.Table, others : List(Walker.Other), lo : V, hi : V, flat : F32 }
+
+## The bodies of `found` (sorted slots with repeats), or of `alive` when `all`, that the
+## character can touch in the box. With `Ahead`, kinematic bodies are at the end of the step.
+others_in : Walker.Seen, Walker.Who, List(U64), Bool, List(U32), V, V, [None, Ahead(F32)], List(Walker.Other) -> List(Walker.Other)
+others_in = |seen, who, found, all, alive, lo, hi, when, list| {
+	var $list = list.clear()
+	if all {
+		for s in alive {
+			$list = with_other(seen, who, s.to_u64(), lo, hi, when, $list)
+		}
+	} else {
+		var $prev = Broad.none_found
+		for j in found {
+			if j != $prev {
+				$prev = j
+				$list = with_other(seen, who, j, lo, hi, when, $list)
+			}
+		}
+	}
+	$list
+}
+
+with_other : Walker.Seen, Walker.Who, U64, V, V, [None, Ahead(F32)], List(Walker.Other) -> List(Walker.Other)
+with_other = |seen, who, j, lo, hi, when, list| {
+	meets = who.mask.bitwise_and(seen.layer.get(j) ?? 0) != 0 and (seen.mask.get(j) ?? 0).bitwise_and(who.layer) != 0
+	b_lo = seen.lo.get(j) ?? Vec3.zero
+	b_hi = seen.hi.get(j) ?? Vec3.zero
+	if j == who.i or !meets or !is_live(seen.flags, j) or !Broad.touch(lo, hi, b_lo, b_hi) {
+		return list
+	}
+	kind = seen.kind.get(j) ?? Bodies.kind_dynamic
+	p = seen.p.get(j) ?? Vec3.zero
+	q = seen.q.get(j) ?? Quat.identity
+	v = seen.v.get(j) ?? Vec3.zero
+	w = seen.w.get(j) ?? Vec3.zero
+	b = { slot: j.to_u32_wrap(), kind, shape: seen.shape.get(j) ?? Bodies.no_shape, p, q, v, w, lo: b_lo, hi: b_hi }
+	match when {
+		Ahead(dt) =>
+			if kind == Bodies.kind_kinematic and moves(b) {
+				list.append({ ..b, p: Vec3.add(p, Vec3.scale(v, dt)), q: Quat.mul(Walker.turn_of(w, dt), q) })
+			} else {
+				list.append(b)
+			}
+		None => list.append(b)
+	}
+}
+
+## A character does not carry another one.
+moves : Walker.Other -> Bool
+moves = |b| (b.kind == Bodies.kind_kinematic or b.kind == Bodies.kind_dynamic) and (b.v != Vec3.zero or b.w != Vec3.zero)
+
+other_of : World, U32 -> Try(Walker.Other, [NotFound])
+other_of = |world, slot| world.others.find_first(|b| b.slot == slot)
+
+## The motion in this step of the ground under the character at p, at the point below its centre,
+## and the vertical speed of that ground. The ground is the deepest contact, the first of equal
+## ones. The step sees a dynamic body where it is, so the character does not rise with it here:
+## it settles on it in the next step.
+ride_of : World, V, F32, List(Collide.Contact) -> ({ along : V, rise : F32 }, List(Collide.Contact))
+ride_of = |world, p, dt, got0| {
+	got = contacts(world, p, Vec3.zero, Collide.margin, got0)
+	var $deep = -Collide.margin
+	var $under = NoGround
+	for x in got {
+		if x.depth > $deep and is_ground(world, p, x) {
+			$deep = x.depth
+			$under = Under(x)
+		}
+	}
+	ride =
+		match $under {
+			Under(x) =>
+				match other_of(world, x.id) {
+					Ok(b) =>
+						if moves(b) {
+							arm = Vec3.sub({ x: p.x, y: x.point.y, z: p.z }, b.p)
+							if b.kind == Bodies.kind_kinematic {
+								along = Vec3.add(Vec3.scale(b.v, dt), Vec3.sub(Quat.rotate(arm, Walker.turn_of(b.w, dt)), arm))
+								{ along, rise: along.y / dt }
+							} else {
+								v = Vec3.add(b.v, Vec3.cross(b.w, arm))
+								{ along: { x: v.x * dt, y: 0.0, z: v.z * dt }, rise: v.y }
+							}
+						} else {
+							{ along: Vec3.zero, rise: 0.0 }
+						}
+					Err(_) => { along: Vec3.zero, rise: 0.0 }
+				}
+			NoGround => { along: Vec3.zero, rise: 0.0 }
+		}
+	(ride, got)
+}
+
+## The character at p moved by `along` with its ground. It stops at other bodies and slides along
+## them.
+carry : World, V, V, List(Collide.Contact) -> (V, List(Collide.Contact))
+carry = |world, p, along, got| {
+	var $p = p
+	var $got = got
+	var $left = along
+	var $planes = []
+	var $pass = 0.U64
+	while $pass < 3 {
+		from = $p
+		moved = cast(world, from, $left, $got)
+		$p = moved.p
+		$got = moved.got
+		$pass = $pass + 1
+		match moved.hit {
+			NoHit => {
+				$pass = 3
+			}
+			HitAt(x) => {
+				$left = slide(Vec3.sub($left, Vec3.sub($p, from)), x.normal, $planes)
+				$planes = $planes.append(x.normal)
+			}
+		}
+	}
+	($p, $got)
+}
+
+## The velocity `drift` without its part along `lost`, the velocity that walls took from a move.
+held : V, V -> V
+held = |drift, lost| {
+	size = Vec3.length(lost)
+	if size < 0.05 {
+		return drift
+	}
+	n = Vec3.scale(lost, 1.0 / size)
+	Vec3.sub(drift, Vec3.scale(n, Vec3.dot(drift, n).max(0.0)))
+}
 
 ## Two positions this close along a move are the same.
 near_enough : F32
@@ -135,41 +303,23 @@ contacts = |world, p, along, gap, got| {
 	m = Collide.margin
 	lo = Vec3.add(p, { x: world.lo.x + along.x.min(0.0) - m, y: world.lo.y + along.y.min(0.0) - m, z: world.lo.z + along.z.min(0.0) - m })
 	hi = Vec3.add(p, { x: world.hi.x + along.x.max(0.0) + m, y: world.hi.y + along.y.max(0.0) + m, z: world.hi.z + along.z.max(0.0) + m })
+	who = world.who
 	var $got = got.clear()
-	if world.all {
-		for s in world.alive {
-			$got = contacts_with(world, s.to_u64(), p, lo, hi, gap, $got)
-		}
-	} else {
-		var $prev = Broad.none_found
-		for j in world.found {
-			if j != $prev {
-				$prev = j
-				$got = contacts_with(world, j, p, lo, hi, gap, $got)
+	for b in world.others {
+		if Broad.touch(lo, hi, b.lo, b.hi) {
+			start = $got.len()
+			$got = Collide.pair($got, world.meshes, gap, who.shape, p, who.q, b.shape, b.p, b.q)
+			var $k = start
+			while $k < $got.len() {
+				match $got.get($k) {
+					Ok(x) => {
+						$got = $got.set($k, { ..x, id: b.slot }) ?? []
+					}
+					Err(_) => {}
+				}
+				$k = $k + 1
 			}
 		}
-	}
-	$got
-}
-
-contacts_with : World, U64, V, V, V, F32, List(Collide.Contact) -> List(Collide.Contact)
-contacts_with = |world, j, p, lo, hi, gap, got| {
-	{ seen, who, meshes, .. } = world
-	meets = who.mask.bitwise_and(seen.layer.get(j) ?? 0) != 0 and (seen.mask.get(j) ?? 0).bitwise_and(who.layer) != 0
-	if j == who.i or !meets or !is_live(seen.flags, j) or !Broad.touch(lo, hi, seen.lo.get(j) ?? Vec3.zero, seen.hi.get(j) ?? Vec3.zero) {
-		return got
-	}
-	start = got.len()
-	var $got = Collide.pair(got, meshes, gap, who.shape, p, who.q, seen.shape.get(j) ?? Bodies.no_shape, seen.p.get(j) ?? Vec3.zero, seen.q.get(j) ?? Quat.identity)
-	var $k = start
-	while $k < $got.len() {
-		match $got.get($k) {
-			Ok(x) => {
-				$got = $got.set($k, { ..x, id: j.to_u32_wrap() }) ?? []
-			}
-			Err(_) => {}
-		}
-		$k = $k + 1
 	}
 	$got
 }
@@ -178,20 +328,26 @@ contacts_with = |world, j, p, lo, hi, gap, got| {
 ## contact x. The top is walkable, at most `step_up` high, and part of a body that stays in place.
 step_top : World, V, Collide.Contact -> [Top(F32), NoStep]
 step_top = |world, p, x| {
-	{ seen, who, meshes, flat, .. } = world
-	j = x.id.to_u64()
-	kind = seen.kind.get(j) ?? Bodies.kind_dynamic
 	side = (x.normal.x * x.normal.x + x.normal.z * x.normal.z).sqrt()
-	if side < 0.01 or kind == Bodies.kind_dynamic or kind == Bodies.kind_character {
+	if side < 0.01 {
 		return NoStep
 	}
-	feet = p.y + world.lo.y
-	reach = who.walk.step_up + 0.01
-	inside = 0.02 / side
-	from = { x: x.point.x + x.normal.x * inside, y: feet + reach, z: x.point.z + x.normal.z * inside }
-	match Query.ray(meshes, seen.shape.get(j) ?? Bodies.no_shape, seen.p.get(j) ?? Vec3.zero, seen.q.get(j) ?? Quat.identity, from, down, reach + who.thin) {
-		Hit(h) => if (h.t > 0.0 and h.normal.y >= flat and h.point.y >= x.point.y - 0.01) Top(h.point.y - feet) else NoStep
-		Miss => NoStep
+	match other_of(world, x.id) {
+		Err(_) => NoStep
+		Ok(b) => {
+			if b.kind == Bodies.kind_dynamic or b.kind == Bodies.kind_character {
+				return NoStep
+			}
+			who = world.who
+			feet = p.y + world.lo.y
+			reach = who.walk.step_up + 0.01
+			inside = 0.02 / side
+			from = { x: x.point.x + x.normal.x * inside, y: feet + reach, z: x.point.z + x.normal.z * inside }
+			match Query.ray(world.meshes, b.shape, b.p, b.q, from, down, reach + who.thin) {
+				Hit(h) => if (h.t > 0.0 and h.normal.y >= world.flat and h.point.y >= x.point.y - 0.01) Top(h.point.y - feet) else NoStep
+				Miss => NoStep
+			}
+		}
 	}
 }
 
@@ -281,7 +437,15 @@ stands : World, V, List(Collide.Contact) -> Bool
 stands = |world, p, got| got.any(|x| x.depth > -Collide.margin and is_ground(world, p, x))
 
 on_dynamic : World, List(Collide.Contact) -> Bool
-on_dynamic = |world, got| got.any(|x| -x.normal.y >= world.flat and world.seen.kind.get(x.id.to_u64()) == Ok(Bodies.kind_dynamic))
+on_dynamic = |world, got|
+	got.any(
+		|x| -x.normal.y >= world.flat and (
+			match other_of(world, x.id) {
+				Ok(b) => b.kind == Bodies.kind_dynamic
+				Err(_) => False
+			}
+		),
+	)
 
 ## Move by `along` to the first contact. A contact plane at a gap cannot be passed before the
 ## move closes that gap, so each pass goes as far as the nearest plane allows and looks again.
@@ -431,6 +595,8 @@ run_with = |tuning, bodies, p, speed, steps, script| {
 	seen = {
 		p: all.map(|b| b.p),
 		q: all.map(|b| b.q),
+		v: all.map(|_| Vec3.zero),
+		w: all.map(|_| Vec3.zero),
 		lo: bounds.map(|b| b.0),
 		hi: bounds.map(|b| b.1),
 		flags: all.map(|_| Bodies.live),
@@ -442,8 +608,8 @@ run_with = |tuning, bodies, p, speed, steps, script| {
 	alive = all.map_with_index(|_, i| i.to_u32_wrap())
 	space = { grid: Broad.empty_grid, tree: Broad.empty_tree, chars: [0] }
 	who = { i: 0, shape: tall, q: Quat.identity, layer: 1, mask: 1, walk: tuning, thin: 0.4 }
-	var $t = { at: { p, fall: speed, air: Bodies.no_ground }, stood: 0, highest: p.y, fastest: 0.0 }
-	var $work = { got: [], near: { found: [], radix: [], counts: [], stack: [] } }
+	var $t = { at: { p, fall: { x: 0.0, y: speed, z: 0.0 }, air: Bodies.no_ground }, stood: 0, highest: p.y, fastest: 0.0 }
+	var $work = { got: [], near: { found: [], radix: [], counts: [], stack: [] }, others: [] }
 	var $n = 0.U64
 	while $n < steps {
 		m = script($n)
@@ -453,7 +619,7 @@ run_with = |tuning, bodies, p, speed, steps, script| {
 			at: { p: next.p, fall: next.fall, air: next.air },
 			stood: $t.stood + (if (next.air == 0) 1 else 0),
 			highest: $t.highest.max(next.p.y),
-			fastest: $t.fastest.max(next.fall.abs()),
+			fastest: $t.fastest.max(next.fall.y.abs()),
 		}
 		$n = $n + 1
 	}
@@ -524,7 +690,7 @@ expect {
 # A fall at 200 m/s ends on a platform 2 cm thick.
 expect {
 	t = run_with(Phys.walk, [box(3.0, 0.01, 3.0, Vec3.zero)], { x: 0.0, y: 30.0, z: 0.0 }, -200.0, 30, |_| still)
-	t.at.air == 0 and close(t.at.p.y, 0.91, 0.01) and t.at.fall == 0.0
+	t.at.air == 0 and close(t.at.p.y, 0.91, 0.01) and t.at.fall == Vec3.zero
 }
 
 # A roof ends the rise of a jump.

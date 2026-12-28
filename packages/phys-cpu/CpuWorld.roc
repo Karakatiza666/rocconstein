@@ -66,7 +66,7 @@ CpuWorld :: {
 	## step, `temp` for the queries of characters and asks, `tree` of the static bodies with
 	## the bounds `slo`, `shi` (by position in `statics`), and the work lists of a query.
 	## `alo`, `ahi`: the bounds of the poses at the end of a step, for asks.
-	Space : { grid : Broad.Grid, temp : Broad.Grid, tree : Broad.Tree, near : CpuWorld.Near, slo : List(Vec3.Vec3), shi : List(Vec3.Vec3), alo : List(Vec3.Vec3), ahi : List(Vec3.Vec3), cache : List(CpuWorld.Cached), spare : List(CpuWorld.Cached), isl : Islands.Work, pools : CpuWorld.Pools, joints : Joints.Table }
+	Space : { grid : Broad.Grid, temp : Broad.Grid, tree : Broad.Tree, near : CpuWorld.Near, slo : List(Vec3.Vec3), shi : List(Vec3.Vec3), alo : List(Vec3.Vec3), ahi : List(Vec3.Vec3), cache : List(CpuWorld.Cached), spare : List(CpuWorld.Cached), isl : Islands.Work, pools : CpuWorld.Pools, joints : Joints.Table, others : List(Walker.Other) }
 
 	## The lists of the parts of a step with forks, kept from step to step: the answers of the
 	## last narrow fork and of the last solve fork (the next parts are written into them), the
@@ -112,7 +112,7 @@ CpuWorld :: {
 
 	## Counts changes of results; part of a lockstep handshake and of the private block.
 	version : U32
-	version = 3
+	version = 4
 
 	caps : Phys.Caps
 	caps = {
@@ -179,6 +179,7 @@ CpuWorld :: {
 				isl: Islands.empty,
 				pools: no_pools,
 				joints: Joints.none,
+				others: List.with_capacity(32),
 			},
 		],
 	}
@@ -452,7 +453,9 @@ CpuWorld :: {
 					asleep: Bodies.is_on(f, Bodies.asleep),
 					walk: cold.walk.get($i) ?? Phys.walk,
 				})
-				$private = Wire.put_f32(Wire.put(Wire.put(Wire.put($private, $i.to_u32_wrap()), cold.still.get($i) ?? 0), cold.air.get($i) ?? Bodies.no_ground), cold.fall.get($i) ?? 0.0)
+				fall = cold.fall.get($i) ?? zero
+				state = Wire.put(Wire.put(Wire.put($private, $i.to_u32_wrap()), cold.still.get($i) ?? 0), cold.air.get($i) ?? Bodies.no_ground)
+				$private = Wire.put_f32(Wire.put_f32(Wire.put_f32(state, fall.x), fall.y), fall.z)
 				$count = $count + 1
 			}
 			$i = $i + 1
@@ -553,17 +556,17 @@ CpuWorld :: {
 				var $fall = fall0
 				var $i = 0.U64
 				while $i < count {
-					at = 4 + $i * 16
+					at = 4 + $i * 24
 					slot = Wire.word_at(p, at).to_u64()
 					if slot < $still.len() and Bodies.is_on($hot.flags.get(slot) ?? 0, Bodies.live) {
 						$still = $still.set(slot, Wire.word_at(p, at + 4)) ?? []
 						$air = $air.set(slot, Wire.word_at(p, at + 8)) ?? []
-						$fall = $fall.set(slot, Wire.f32_at(p, at + 12)) ?? []
+						$fall = $fall.set(slot, { x: Wire.f32_at(p, at + 12), y: Wire.f32_at(p, at + 16), z: Wire.f32_at(p, at + 20) }) ?? []
 					}
 					$i = $i + 1
 				}
 				$cold = { gen, kind, shape, material, inv_m, inv_i, still: $still, air: $air, fall: $fall, walk }
-				t_at = 4 + count * 16
+				t_at = 4 + count * 24
 				touch_count = Wire.word_at(p, t_at).to_u64()
 				$i = 0
 				while $i < touch_count {
@@ -606,8 +609,8 @@ CpuWorld :: {
 		# the live slots now. The grid holds bounds of another state.
 		index = { ..reindex({ ..index0, dirty: True }, $hot.flags, $cold.kind), dirty: True }
 		(space0, spaces1) = take_space(spaces0)
-		{ grid, temp, tree, near, slo, shi, alo, ahi, cache: _, spare, isl, pools, joints: _ } = space0
-		space = spaces1.set(0, { grid: { ..grid, ok: False }, temp, tree, near, slo, shi, alo, ahi, cache: $cache, spare, isl, pools, joints: $joints }) ?? []
+		{ grid, temp, tree, near, slo, shi, alo, ahi, cache: _, spare, isl, pools, joints: _, others } = space0
+		space = spaces1.set(0, { grid: { ..grid, ok: False }, temp, tree, near, slo, shi, alo, ahi, cache: $cache, spare, isl, pools, joints: $joints, others }) ?? []
 		Ok({ setup, meshes, step: s.step, hot: $hot, cold: $cold, index, drives, pairs, solv, contacts, scratch, touch: $touch, fresh, asks, kept, past, space })
 	}
 }
@@ -672,7 +675,7 @@ split_world = |world, batch, n, replay, forks| {
 	{ setup: setup0, meshes: meshes0, step: _, hot: hot0, cold: cold0, index: index0, drives: drives0, pairs: pairs0, solv: solv0, contacts: contacts0, scratch: scratch0, touch, fresh: fresh0, asks: asks0, kept: kept0, past: past0, space: spaces0 } = world
 	(space0, spaces1) = take_space(spaces0)
 	{ rows: rows0, keys: keys0, radix: radix0, counts: counts0, cuts, kicks: kicks0 } = drives0
-	{ grid: grid0, temp: temp0, tree: tree0, near: near0, slo: slo0, shi: shi0, alo, ahi, cache, spare, isl, pools: pools0, joints: joints0 } = space0
+	{ grid: grid0, temp: temp0, tree: tree0, near: near0, slo: slo0, shi: shi0, alo, ahi, cache, spare, isl, pools: pools0, joints: joints0, others: others0 } = space0
 	# The work lists get room from the capacity of the world (from step 2 on, after the Setup
 	# record), so that a later step with more bodies, pairs or drives grows none.
 	cap0 = hot0.flags.len()
@@ -694,14 +697,15 @@ split_world = |world, batch, n, replay, forks| {
 			(tree0, slo0, shi0)
 		}
 	(keys, radix, counts) = sort_drives(rows, keys0, radix0, counts0)
-	temp1 =
+	(hot1p, temp1) =
 		if index.chars.is_empty() {
-			temp0
+			(hot1, temp0)
 		} else {
-			Broad.build(temp0, index.moving, hot1.lo, hot1.hi, Collide.margin)
+			placed = platforms(hot1, cold1, index.moving, rows, keys, meshes, dt)
+			(placed, Broad.build(temp0, index.moving, placed.lo, placed.hi, Collide.margin))
 		}
-	ch = characters({ hot: hot1, cold: cold1, scratch: scratch0, near: near1 }, { grid: temp1, tree, chars: index.chars }, alive, rows, keys, meshes, setup.gravity, dt, lock)
-	{ hot: hot2, cold: cold2, scratch, near: near2 } = ch
+	ch = characters({ hot: hot1p, cold: cold1, scratch: scratch0, near: near1, others: others0 }, { grid: temp1, tree, chars: index.chars }, alive, rows, keys, meshes, setup.gravity, dt, lock)
+	{ hot: hot2, cold: cold2, scratch, near: near2, others } = ch
 	(hot2w, cold2w) = wake_joined(hot2, cold2, joints, rows)
 	hot3 = prepare(hot2w, cold2w, alive, rows, keys, meshes, setup.gravity, dt, lock)
 	grid2 = Broad.build(grid0, index.moving, hot3.lo, hot3.hi, Collide.margin)
@@ -721,7 +725,7 @@ split_world = |world, batch, n, replay, forks| {
 	contacts = with_room(contacts0.clear(), room)
 	fresh = with_room(fresh0.clear(), room)
 	drives = { rows, keys, radix, counts, cuts, kicks }
-	space = { grid: grid2, temp: temp1, tree, near: near3, slo, shi, alo, ahi, cache, spare, isl, pools, joints }
+	space = { grid: grid2, temp: temp1, tree, near: near3, slo, shi, alo, ahi, cache, spare, isl, pools, joints, others }
 	({ setup, meshes, step: n, hot: hot3, cold: cold2w, index, drives, pairs: pairs1, solv, contacts, scratch, touch, fresh, asks, kept, past, space: spaces1.set(0, space) ?? [] }, parts, ticket)
 }
 
@@ -731,7 +735,7 @@ narrow_world : CpuWorld, List(List(U8)), CpuWorld.Forks -> (CpuWorld, List(List(
 narrow_world = |world, answers, forks| {
 	{ setup, meshes, step, hot: hot3, cold: cold2, index, drives, pairs: pairs1, solv: solv1, contacts: contacts0, scratch: scratch0, touch, fresh: fresh0, asks, kept, past, space: spaces0 } = world
 	(space0, spaces1) = take_space(spaces0)
-	{ grid, temp, tree, near, slo, shi, alo, ahi, cache, spare, isl: isl0, pools: pools0, joints } = space0
+	{ grid, temp, tree, near, slo, shi, alo, ahi, cache, spare, isl: isl0, pools: pools0, joints, others } = space0
 	{ narrow: npool0, solve: spool0, spare: spare0, work: work0 } = pools0
 	dt = setup.step_ns.to_f32() / 1000000000.0
 	lock = setup.dims == D2
@@ -752,7 +756,7 @@ narrow_world = |world, answers, forks| {
 		}
 	(parts, spool) = if (parts0.len() < 2) ([], if (parts0.is_empty()) spool1 else parts0) else (parts0, spool1)
 	(solv3, contacts2) = if (parts.is_empty()) Solve.solve(solv2, warmed, isl.order, lock) else (solv2, warmed)
-	space = { grid, temp, tree, near, slo, shi, alo, ahi, cache, spare, isl, pools: { narrow: npool, solve: spool, spare: extra, work }, joints }
+	space = { grid, temp, tree, near, slo, shi, alo, ahi, cache, spare, isl, pools: { narrow: npool, solve: spool, spare: extra, work }, joints, others }
 	({ setup, meshes, step, hot: hot4, cold: cold3, index, drives, pairs, solv: solv3, contacts: contacts2, scratch, touch, fresh, asks, kept, past, space: spaces1.set(0, space) ?? [] }, parts)
 }
 
@@ -769,8 +773,8 @@ solve_world = |world, answers| {
 	}
 	# The answers of the solve parts hold the next solve parts.
 	(space0, spaces1) = take_space(spaces0)
-	{ grid, temp, tree, near, slo, shi, alo, ahi, cache, spare, isl, pools: { narrow, solve: _, spare: lists, work }, joints } = space0
-	space = { grid, temp, tree, near, slo, shi, alo, ahi, cache, spare, isl, pools: { narrow, solve: answers, spare: lists, work }, joints }
+	{ grid, temp, tree, near, slo, shi, alo, ahi, cache, spare, isl, pools: { narrow, solve: _, spare: lists, work }, joints, others } = space0
+	space = { grid, temp, tree, near, slo, shi, alo, ahi, cache, spare, isl, pools: { narrow, solve: answers, spare: lists, work }, joints, others }
 	{ setup, meshes, step, hot, cold, index, drives, pairs, solv: $solv, contacts: $contacts, scratch, touch, fresh, asks, kept, past, space: spaces1.set(0, space) ?? [] }
 }
 
@@ -797,7 +801,7 @@ finish = |world, out, n, epoch, replay, ticket| {
 	{ setup, meshes, step: _, hot: hot4, cold: cold3, index, drives: drives0, pairs, solv, contacts, scratch, touch, fresh: fresh2, asks, kept, past: past1, space: spaces0 } = world
 	(space0, spaces1) = take_space(spaces0)
 	{ rows, keys, radix, counts, cuts: cuts0, kicks } = drives0
-	{ grid, temp: temp1, tree, near: near2, slo, shi, alo: alo0, ahi: ahi0, cache: cache0, spare: spare0, isl: isl1, pools, joints: joints0 } = space0
+	{ grid, temp: temp1, tree, near: near2, slo, shi, alo: alo0, ahi: ahi0, cache: cache0, spare: spare0, isl: isl1, pools, joints: joints0, others } = space0
 	dt = setup.step_ns.to_f32() / 1000000000.0
 	alive = index.alive
 	first = Joints.contacts_in(contacts)
@@ -817,7 +821,7 @@ finish = |world, out, n, epoch, replay, ticket| {
 	{ out: o3, temp: temp2, near: near4, alo, ahi } = answered
 	past2 = keep_poses(past1, n, hot6, cold4, alive)
 	drives = { rows, keys, radix, counts, cuts, kicks }
-	space = { grid, temp: temp2, tree, near: near4, slo, shi, alo, ahi, cache: cache1, spare: spare1, isl: isl2, pools, joints }
+	space = { grid, temp: temp2, tree, near: near4, slo, shi, alo, ahi, cache: cache1, spare: spare1, isl: isl2, pools, joints, others }
 	world2 = { setup, meshes, step: n, hot: hot6, cold: cold4, index, drives, pairs, solv, contacts, scratch, touch: fresh3, fresh: touch, asks, kept, past: past2, space: spaces1.set(0, space) ?? [] }
 	if ticket != 0 and !replay {
 		snap = CpuWorld.snapshot(world2)
@@ -882,7 +886,7 @@ no_pools = { narrow: [], solve: [], spare: [], work: Solve.work }
 
 take_space : List(CpuWorld.Space) -> (CpuWorld.Space, List(CpuWorld.Space))
 take_space = |spaces| {
-	none = { grid: Broad.empty_grid, temp: Broad.empty_grid, tree: Broad.empty_tree, near: { found: [], radix: [], counts: [], stack: [] }, slo: [], shi: [], alo: [], ahi: [], cache: [], spare: [], isl: Islands.empty, pools: no_pools, joints: Joints.none }
+	none = { grid: Broad.empty_grid, temp: Broad.empty_grid, tree: Broad.empty_tree, near: { found: [], radix: [], counts: [], stack: [] }, slo: [], shi: [], alo: [], ahi: [], cache: [], spare: [], isl: Islands.empty, pools: no_pools, joints: Joints.none, others: [] }
 	match spaces.replace(0, none) {
 		Ok({ list, prev }) => (prev, list)
 		Err(_) => (none, [none])
@@ -1236,7 +1240,8 @@ read_batch = |r, grid, near0, joints0, batch, n, replay| {
 						$dirty = True
 					}
 					Join(j) => {
-						there = |b| is_live($hot.flags, b.slot().to_u64()) and ($cold.gen.get(b.slot().to_u64()) ?? 0) == b.gen()
+						(flags, gens) = ($hot.flags, $cold.gen)
+						there = |b| is_live(flags, b.slot().to_u64()) and (gens.get(b.slot().to_u64()) ?? 0) == b.gen()
 						both =
 							there(j.spec.a) and (
 								match j.spec.b {
@@ -1466,7 +1471,7 @@ drive = |hot, cold, rows, near, alive, grid, i, what, meshes| {
 					# A mesh moves only as a static body: at once.
 					({ p: p.set(i, at_p) ?? [], q: q.set(i, at_q) ?? [], v, w, lo: lo2, hi: hi2, flags: flags2, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still: still2, air, fall, walk }, rows, near2, True)
 				} else {
-					fall2 = if (k == kind_character) fall.set(i, 0.0) ?? [] else fall
+					fall2 = if (k == kind_character) fall.set(i, zero) ?? [] else fall
 					({ p: p.set(i, at_p) ?? [], q: q.set(i, at_q) ?? [], v: v.set(i, zero) ?? [], w: w.set(i, zero) ?? [], lo: lo2, hi: hi2, flags: flags2, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still: still2, air, fall: fall2, walk }, rows, near2, k == kind_static)
 				}
 			}
@@ -1488,10 +1493,10 @@ thin = |s|
 ## and the characters, which move in this loop.
 characters : Moving, Walker.Space, List(U32), List(Bodies.Drive), List(U64), Mesh.Table, V, F32, Bool -> Moving
 characters = |state, space, alive, rows, keys, meshes, gravity, dt, lock| {
-	{ hot, cold, scratch, near } = state
+	{ hot, cold, scratch, near, others } = state
 	chars = space.chars
 	if chars.is_empty() {
-		return { hot, cold, scratch, near }
+		return { hot, cold, scratch, near, others }
 	}
 	{ p: p0, q, v: v0, w: w0, lo: lo0, hi: hi0, flags, layer, mask } = hot
 	{ gen, kind, shape, material, inv_m, inv_i, still, air: air0, fall: fall0, walk } = cold
@@ -1502,7 +1507,7 @@ characters = |state, space, alive, rows, keys, meshes, gravity, dt, lock| {
 	var $hi_of = hi0
 	var $air_of = air0
 	var $fall_of = fall0
-	var $work = { got: scratch, near }
+	var $work = { got: scratch, near, others }
 	var $at = 0.U64
 	for s in chars {
 		i = s.to_u64()
@@ -1514,8 +1519,8 @@ characters = |state, space, alive, rows, keys, meshes, gravity, dt, lock| {
 			}
 		start = $p_of.get(i) ?? zero
 		who = { i, shape: shape.get(i) ?? Bodies.no_shape, q: q.get(i) ?? Quat.identity, layer: layer.get(i) ?? 0, mask: mask.get(i) ?? 0, walk: walk.get(i) ?? Phys.walk, thin: thin(shape.get(i) ?? Bodies.no_shape) }
-		seen = { p: $p_of, q, lo: $lo_of, hi: $hi_of, flags, layer, mask, shape, kind }
-		was = { p: start, fall: $fall_of.get(i) ?? 0.0, air: $air_of.get(i) ?? Bodies.no_ground }
+		seen = { p: $p_of, q, v: $v_of, w: $w_of, lo: $lo_of, hi: $hi_of, flags, layer, mask, shape, kind }
+		was = { p: start, fall: $fall_of.get(i) ?? zero, air: $air_of.get(i) ?? Bodies.no_ground }
 		(now, work) = Walker.step(seen, space, alive, meshes, who, was, if (lock) { ..move, dz: 0.0 } else move, gravity.y, dt, $work)
 		$work = work
 		p = if (lock) { ..now.p, z: start.z } else now.p
@@ -1534,10 +1539,53 @@ characters = |state, space, alive, rows, keys, meshes, gravity, dt, lock| {
 		cold: { gen, kind, shape, material, inv_m, inv_i, still, air: $air_of, fall: $fall_of, walk },
 		scratch: $work.got,
 		near: $work.near,
+		others: $work.others,
 	}
 }
 
-Moving : { hot : Bodies.Hot, cold : Bodies.Cold, scratch : List(Collide.Contact), near : CpuWorld.Near }
+Moving : { hot : Bodies.Hot, cold : Bodies.Cold, scratch : List(Collide.Contact), near : CpuWorld.Near, others : List(Walker.Other) }
+
+## The velocities that move a body from one pose to another in a step.
+speeds : V, Quat.Quat, V, Quat.Quat, F32 -> (V, V)
+speeds = |from_p, from_q, to_p, to_q, dt| {
+	d0 = Quat.mul(to_q, Quat.conjugate(from_q))
+	d = if (d0.w < 0.0) { x: -d0.x, y: -d0.y, z: -d0.z, w: -d0.w } else d0
+	(Vec3.scale(Vec3.sub(to_p, from_p), 1.0 / dt), Vec3.scale({ x: d.x, y: d.y, z: d.z }, 2.0 / dt))
+}
+
+## The kinematic bodies for the step of the characters: the velocity of this step, and bounds
+## around the poses at both ends of it.
+platforms : Bodies.Hot, Bodies.Cold, List(U32), List(Bodies.Drive), List(U64), Mesh.Table, F32 -> Bodies.Hot
+platforms = |hot, cold, moving, rows, keys, meshes, dt| {
+	{ p, q, v: v0, w: w0, lo: lo0, hi: hi0, flags, layer, mask } = hot
+	var $v_of = v0
+	var $w_of = w0
+	var $lo_of = lo0
+	var $hi_of = hi0
+	var $at = 0.U64
+	for s in moving {
+		i = s.to_u64()
+		if (cold.kind.get(i) ?? 0) == kind_kinematic {
+			$at = seek(keys, $at, i)
+			bp = p.get(i) ?? zero
+			bq = q.get(i) ?? Quat.identity
+			(goal_p, goal_q) =
+				match goal_of(rows, keys, $at, i) {
+					Some(goal) => goal
+					None => (bp, bq)
+				}
+			(vk, wk) = if (goal_p == bp and goal_q == bq) (zero, zero) else speeds(bp, bq, goal_p, goal_q, dt)
+			shape = cold.shape.get(i) ?? Bodies.no_shape
+			(a_lo, a_hi) = Collide.bounds(meshes, shape, bp, bq)
+			(b_lo, b_hi) = Collide.bounds(meshes, shape, goal_p, goal_q)
+			$v_of = $v_of.set(i, vk) ?? []
+			$w_of = $w_of.set(i, wk) ?? []
+			$lo_of = $lo_of.set(i, { x: a_lo.x.min(b_lo.x), y: a_lo.y.min(b_lo.y), z: a_lo.z.min(b_lo.z) }) ?? []
+			$hi_of = $hi_of.set(i, { x: a_hi.x.max(b_hi.x), y: a_hi.y.max(b_hi.y), z: a_hi.z.max(b_hi.z) }) ?? []
+		}
+	}
+	{ p, q, v: $v_of, w: $w_of, lo: $lo_of, hi: $hi_of, flags, layer, mask }
+}
 
 ## Velocities from gravity and drives, the velocity of a placed kinematic body, the bounds
 ## (with the margin and the motion of this step), and `act`.
@@ -1562,11 +1610,9 @@ prepare = |hot, cold, alive, rows, keys, meshes, gravity, dt, lock| {
 			if k == kind_kinematic {
 				match goal_of(rows, keys, $at, i) {
 					Some((goal_p, goal_q)) => {
-						vk = Vec3.scale(Vec3.sub(goal_p, bp), 1.0 / dt)
-						d0 = Quat.mul(goal_q, Quat.conjugate(bq))
-						d = if (d0.w < 0.0) { x: -d0.x, y: -d0.y, z: -d0.z, w: -d0.w } else d0
+						(vk, wk) = speeds(bp, bq, goal_p, goal_q, dt)
 						$v_of = $v_of.set(i, vk) ?? []
-						$w_of = $w_of.set(i, Vec3.scale({ x: d.x, y: d.y, z: d.z }, 2.0 / dt)) ?? []
+						$w_of = $w_of.set(i, wk) ?? []
 						True
 					}
 					None => {
@@ -2607,6 +2653,129 @@ expect {
 expect {
 	w = walking(world_of(conf, [slab, hunter(0.0, 0.9, 0.0), cube(0.4, 1.5, 0.4, 0.0)], 30), 60, stride(2.0, 0.0, 0.0, False))
 	body_of(w, 2).p.x > 2.0 and body_of(w, 1).p.x > 1.5
+}
+
+# Moving platforms. The platform is slot 0 and its top is at y = 0. The character is slot 1.
+deck : Phys.Spec
+deck = thing(Kinematic, Box({ hx: 3.0, hy: 0.5, hz: 3.0 }), 0.0, -0.5, 0.0)
+
+rider : F32, F32 -> Phys.Spec
+rider = |x, z| hunter(x, 0.9001, z)
+
+level_at : F32, F32, F32 -> Phys.Pose
+level_at = |x, y, z| { ..Phys.identity, x, y: y - 0.5, z }
+
+## `steps` steps after 5 steps at rest. `goal` gives the pose of the platform at the end of step
+## k, k = 1 first, and `walk` the move of the character.
+aboard : List(Phys.Spec), U64, (U64 -> Phys.Pose), (U64 -> { dx : F32, dy : F32, dz : F32, jump : Bool }) -> CpuWorld
+aboard = |specs, steps, goal, walk| {
+	var $w = world_of(conf, specs, 5)
+	for k in 1.U64..=steps {
+		$w = stepped($w, |b| Wire.put_drive(Wire.put_drive(b, 0, 0, Place(goal(k))), 1, 0, Move(walk(k))))
+	}
+	$w
+}
+
+stay : U64 -> { dx : F32, dy : F32, dz : F32, jump : Bool }
+stay = |_| { dx: 0.0, dy: 0.0, dz: 0.0, jump: False }
+
+## 3 m/s along x.
+sideways : U64 -> Phys.Pose
+sideways = |k| level_at(0.05 * k.to_f32(), 0.0, 0.0)
+
+# Sideways: the character stays at its place on the platform, and its walk adds to the motion.
+expect {
+	rests = body_of(aboard([deck, rider(0.5, 0.0)], 60, sideways, stay), 1)
+	walks = body_of(aboard([deck, rider(0.5, 0.0)], 60, sideways, |_| { ..stay(0), dx: -1.0, dz: 2.0 }), 1)
+	rests.ground and about(rests.p.x, 3.5, 0.001) and about(rests.v.x, 3.0, 0.01) and walks.ground and about(walks.p.x, 2.5, 0.001) and about(walks.p.z, 2.0, 0.001)
+}
+
+# An elevator: on the ground and at the same height above it in each step, at 12 m/s up and down.
+expect {
+	lift = |k| if (k <= 30) 0.2 * k.to_f32() else 6.0 - 0.2 * (k - 30).to_f32()
+	indices(60).all(
+		|n| {
+			c = body_of(aboard([deck, rider(0.0, 0.0)], n + 1, |k| level_at(0.0, lift(k), 0.0), stay), 1)
+			c.ground and about(c.p.y, 0.9 + lift(n + 1), 0.005)
+		},
+	)
+}
+
+# A turntable at 2 rad/s: the character goes around the axis on its circle and does not turn
+# itself.
+expect {
+	spin = |k| { ..level_at(0.0, 0.0, 0.0), qx: 0.0, qy: Math.sin(k.to_f32() / 60.0), qz: 0.0, qw: Math.cos(k.to_f32() / 60.0) }
+	c = body_of(aboard([deck, rider(2.0, 0.0)], 90, spin, stay), 1)
+	c.ground and about(c.p.x, 2.0 * Math.cos(3.0), 0.005) and about(c.p.z, -2.0 * Math.sin(3.0), 0.005) and c.q == Quat.identity
+}
+
+# A jump keeps the velocity of the platform: the character lands where it stood on it. On an
+# elevator the jump adds to the speed of the platform.
+expect {
+	jump_at = |n| |k| { ..stay(0), dy: 5.0, jump: k == n }
+	air = body_of(aboard([deck, rider(0.5, 0.0)], 30, sideways, jump_at(10)), 1)
+	landed = body_of(aboard([deck, rider(0.5, 0.0)], 100, sideways, jump_at(10)), 1)
+	rising = body_of(aboard([deck, rider(0.0, 0.0)], 10, |k| level_at(0.0, 0.05 * k.to_f32(), 0.0), jump_at(10)), 1)
+	!air.ground and about(air.p.x, 2.0, 0.001) and landed.ground and about(landed.p.x, 5.5, 0.001) and about(rising.v.y, 8.0, 0.01)
+}
+
+# Off the edge of the platform it keeps the velocity too, and steers with its walk in the air.
+# On the ground below the velocity ends.
+expect {
+	off = |n| body_of(aboard([deck, rider(2.5, 0.0)], n, |k| level_at(0.05 * k.to_f32(), 5.0, 0.0), |k| { ..stay(0), dx: if (k <= 30) 3.0 else 0.0 }), 1)
+	w = aboard([deck, rider(2.5, 0.0), thing(Static, Box({ hx: 50.0, hy: 1.0, hz: 50.0 }), 0.0, -9.0, 0.0)], 150, sideways, |k| { ..stay(0), dx: if (k <= 30) 3.0 else 0.0 })
+	falling = off(50)
+	below = body_of(w, 1)
+	!falling.ground and about(falling.v.x, 3.0, 0.01) and below.ground and about(below.p.y, -7.1, 0.03) and about(below.v.x, 0.0, 0.001)
+}
+
+# A wall at rest stops a character on a platform, and ends the velocity that it kept in the air.
+expect {
+	wall = thing(Static, Box({ hx: 0.02, hy: 4.0, hz: 9.0 }), 2.5, 4.2, 0.0)
+	fast = |k| level_at(0.5 * k.to_f32(), 0.0, 0.0)
+	stops = body_of(aboard([{ ..deck, shape: Box({ hx: 60.0, hy: 0.5, hz: 3.0 }) }, rider(0.0, 0.0), wall], 40, fast, stay), 1)
+	hop = body_of(aboard([deck, rider(0.5, 0.0), wall], 60, sideways, |k| { ..stay(0), dy: 9.0, jump: k == 5 }), 1)
+	back = body_of(aboard([deck, rider(0.5, 0.0), wall], 60, sideways, |k| { dx: if (k > 50) -1.0 else 0.0, dy: 9.0, dz: 0.0, jump: k == 5 }), 1)
+	stops.p.x < 2.1 and stops.p.x > 2.0 and hop.p.x < 2.1 and !back.ground and about(back.v.x, -1.0, 0.05)
+}
+
+# A wall of the platform takes the character along and pushes it at the same speed.
+expect {
+	cart = |b, k| Wire.put_drive(Wire.put_drive(b, 0, 0, Place(sideways(k))), 2, 0, Place({ ..Phys.identity, x: 0.05 * k.to_f32() - 1.0, y: 1.0 }))
+	back_wall = thing(Kinematic, Box({ hx: 0.1, hy: 1.0, hz: 3.0 }), -1.0, 1.0, 0.0)
+	w = indices(60).fold(world_of(conf, [deck, rider(-0.49, 0.0), back_wall], 5), |acc, i| stepped(acc, |b| cart(b, i + 1)))
+	c = body_of(w, 1)
+	c.ground and about(c.p.x, 2.51, 0.01)
+}
+
+# On a dynamic body: a character rides a sliding box, and does not push the box on by its walk.
+expect {
+	ice = { ..conf, gravity: { x: 0.0, y: -9.81, z: 0.0 } }
+	raft = { ..cube(1.0, 0.0, 1.0, 0.0), shape: Box({ hx: 3.0, hy: 1.0, hz: 3.0 }) }
+	w0 = world_of(ice, [slab, raft, hunter(0.0, 2.9001, 0.0)], 10)
+	m = 1.0 / body_of(w0, 1).inv_m
+	w = idle(stepped(w0, kick(1, 4.0 * m, 0.0, 0.0)), 20)
+	(box_at, c) = (body_of(w, 1).p.x, body_of(w, 2))
+	on_foot = indices(60).fold(w0, |acc, _| stepped(acc, |b| Wire.put_drive(b, 2, 0, Move({ dx: 1.0, dy: 0.0, dz: 0.0, jump: False }))))
+	box_at > 0.5 and about(c.p.x, box_at, 0.12) and about(body_of(on_foot, 1).p.x, 0.0, 0.02) and about(body_of(on_foot, 2).p.x, 1.0, 0.05)
+}
+
+# Snapshots of a character on a platform, in the jump from it and after that go on with the same
+# bits in a world that had another past.
+expect {
+	jump = |k| { ..stay(0), dy: 5.0, jump: k == 10 }
+	all = [deck, rider(0.5, 0.0)]
+	ride_step = |w, k| stepped(w, |b| Wire.put_drive(Wire.put_drive(b, 0, 0, Place(sideways(k))), 1, 0, Move(jump(k))))
+	on_from = |w, n| indices(90 - n).fold(w, |acc, i| ride_step(acc, n + i + 1))
+	[5, 9, 10, 25, 59].all(
+		|n| {
+			w = aboard(all, n, sideways, jump)
+			again = CpuWorld.restore(world_of(conf, all, 5), CpuWorld.snapshot(w)) ?? CpuWorld.new([])
+			a = body_of(on_from(w, n), 1)
+			b = body_of(on_from(again, n), 1)
+			a.ground and about(a.p.x, 5.0, 0.001) and a.p == b.p and a.v == b.v
+		},
+	)
 }
 
 # Bullets: a fast small sphere stops at a thin wall; without `bullet` it passes through.

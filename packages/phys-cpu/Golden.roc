@@ -131,8 +131,9 @@ scene = |size, seed, backend| {
 		}
 
 		# Pushes and aims on a few bodies, and some go away.
-		n = $grid.len()
-		pick = |k| $grid.get(($step * 7 + k) % n) ?? Phys.Body.make(0, 0)
+		(grid, at_step) = ($grid, $step)
+		n = grid.len()
+		pick = |k| grid.get((at_step * 7 + k) % n) ?? Phys.Body.make(0, 0)
 		if $step % 5 == 0 {
 			$t = $t.drive(pick(1), Push({ fx: 20.0 * swing, fy: 60.0, fz: -15.0 }))
 			$t = $t.drive(pick(3), Aim({ vx: 1.0, vy: 2.0, vz: swing, max_force: 40.0 }))
@@ -213,12 +214,12 @@ expect {
 }
 
 # The golden hashes of the small scene, the same words as in tests/determinism/golden.txt (steps
-# 30, 60 and 90). A change of the results of the world changes them. Last change: phys-cpu 2
-# (perf-010 W12 stage 1): contacts in pair key order, warm start, at most 4 points a pair,
-# islands, sleep by island, `passes` 6.
+# 30, 60 and 90). A change of the results of the world changes them. Last change: phys-cpu 4,
+# from step 78 on: a character meets the moved platform at its pose at the end of the step, and
+# the platform carries it.
 expect {
 	got = Golden.hashes(Golden.small, 0)
-	[got.get(29), got.get(59), got.get(89)] == [Ok(0x2DE0994133FA94FB), Ok(0x60CB7531FED958E1), Ok(0x7B8221C8D1882547)]
+	[got.get(29), got.get(59), got.get(89)] == [Ok(0x2DE0994133FA94FB), Ok(0x60CB7531FED958E1), Ok(0x9A7D81F728B94D54)]
 }
 
 # The scene in parts (small parts, parts in a shuffled order) gives the hashes of the scene in

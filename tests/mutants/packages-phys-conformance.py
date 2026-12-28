@@ -68,4 +68,8 @@ MUTANTS = [
     ("the notch is a slope", "Scenes.roc", "hiker(-0.4, 3.0), ramp(-60.0)]", "hiker(-0.4, 3.0)]"),
     ("the land stays loaded", "Scenes.roc", "s.unload(Phys.Geometry.make(0, 0))", "s"),
     ("the weak rope is strong", "Scenes.roc", "Impulse(0.01)", "Impulse(100.0)"),
+    ("the tram stands", "Scenes.roc", "Tram => rides_on(s, |t| at(3.0 * t,", "Tram => rides_on(s, |_| at(0.0,"),
+    ("the lift stands", "Scenes.roc", "3.0 * Math.sin(3.0 * t), 0.0)", "0.0 * t, 0.0)"),
+    ("the turntable stands", "Scenes.roc", "qy: Math.sin(t), qw: Math.cos(t) }", "qy: 0.0 * t, qw: 1.0 }"),
+    ("no jump from the platform", "Scenes.roc", "jump: step == 10 }", "jump: step == 100 }"),
 ]

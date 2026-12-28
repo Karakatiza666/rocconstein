@@ -836,7 +836,8 @@ expect {
 	var $found = 0.U64
 	var $k = 0.U64
 	while $k < 240 {
-		f = |m, d| ((($k * m + d) % 1000).to_f32()) / 1000.0
+		n = $k
+		f = |m, d| (((n * m + d) % 1000).to_f32()) / 1000.0
 		ps = at(14.0 * f(7919, 13) - 7.0, 2.0 * f(104729, 7) - 1.0, 14.0 * f(15485863, 3) - 7.0)
 		qs = Quat.from_axis_angle(Vec3.normalize(at(f(31, 1) + 0.1, f(37, 2), f(41, 3))), 6.0 * f(43, 4))
 		shape = shapes.get($k % 3) ?? Sphere({ r: 0.5 })

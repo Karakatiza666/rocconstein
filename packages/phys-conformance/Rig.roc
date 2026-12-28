@@ -299,8 +299,9 @@ drive = |p, sim, world, take, seal, lose| {
 	var $turn = 0.U64
 	while $log.len() < p.steps and $turn < 8 * p.steps {
 		$turn = $turn + 1
-		due = $flight.keep_if(|x| x.due <= $turn)
-		$flight = $flight.keep_if(|x| x.due > $turn)
+		turn = $turn
+		due = $flight.keep_if(|x| x.due <= turn)
+		$flight = $flight.keep_if(|x| x.due > turn)
 		$s = $s.turn(Vsync)
 		for x in due {
 			$s = take($s, x.mail)

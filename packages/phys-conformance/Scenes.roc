@@ -1,4 +1,5 @@
 import cpu.Mesh
+import math.Math
 import math.Quat
 import phys.Phys
 import phys.Sim
@@ -12,7 +13,7 @@ Scenes :: [].{
 	## The 2D scenes of `flat` run on every backend; those of `solid` only on the CPU world
 	## (`Inline`, `Port`). `deep` are the 3D scenes with contacts that the GPU world runs too.
 	## `gaps` shows where the GPU world differs from the CPU world today.
-	Scene : [Fall, Drives, Rest, Shove, Touch, Asks, Slots, Pile, Coast, Steer, Solid, Walker, Bullet, Ground, Rewind, Weight, Teleport, Crowd, Heap3, Stack3, Slope3, Move3, Crate3, Queries3, Carry3, Descent, TooSteep, Stairs, ThinFloor, Roof, Notch, Land, Links]
+	Scene : [Fall, Drives, Rest, Shove, Touch, Asks, Slots, Pile, Coast, Steer, Solid, Walker, Bullet, Ground, Rewind, Weight, Teleport, Crowd, Heap3, Stack3, Slope3, Move3, Crate3, Queries3, Carry3, Descent, TooSteep, Stairs, ThinFloor, Roof, Notch, Tram, Lift, Turntable, Hop, Land, Links]
 
 	## The 2D scenes of circles and boxes.
 	flat : List(Scenes.Scene)
@@ -20,11 +21,15 @@ Scenes :: [].{
 
 	## The scenes that need the CPU world: 3D, characters, bullets, meshes, snapshots.
 	solid : List(Scenes.Scene)
-	solid = [Solid, Walker, Bullet, Ground, Rewind, Land, Links].concat(Scenes.walks)
+	solid = [Solid, Walker, Bullet, Ground, Rewind, Land, Links].concat(Scenes.walks).concat(Scenes.rides)
 
 	## The walking rules of a character (`Phys.Walk`).
 	walks : List(Scenes.Scene)
 	walks = [Descent, TooSteep, Stairs, ThinFloor, Roof, Notch]
+
+	## A character on a kinematic body that moves.
+	rides : List(Scenes.Scene)
+	rides = [Tram, Lift, Turntable, Hop]
 
 	## The 3D scenes of spheres and boxes with contacts: every backend with `D3` runs them.
 	deep : List(Scenes.Scene)
@@ -68,6 +73,10 @@ Scenes :: [].{
 			ThinFloor => "thin-floor"
 			Roof => "roof"
 			Notch => "notch"
+			Tram => "tram"
+			Lift => "lift"
+			Turntable => "turntable"
+			Hop => "hop"
 			Land => "land"
 			Links => "links"
 		}
@@ -107,6 +116,10 @@ Scenes :: [].{
 			ThinFloor => "a character that falls at 200 m/s lands on a thin floor"
 			Roof => "a roof ends a jump"
 			Notch => "a character in a notch between two steep slopes stands and can jump out"
+			Tram => "a platform that goes sideways carries a character, and its walk adds to that"
+			Lift => "a character stays on an elevator that goes up and down"
+			Turntable => "a character on a turntable goes around the axis and does not turn itself"
+			Hop => "a character that jumps on a moving platform lands at the same place of it, and off the edge it keeps the velocity"
 			Land => "bodies rest on a loaded height grid, and fall when it is unloaded"
 			Links => "a ball joint, a hinge with a motor and a rope hold; a weak rope breaks"
 		}
@@ -138,6 +151,7 @@ Scenes :: [].{
 			TooSteep | Roof => 40
 			ThinFloor => 20
 			Notch => 130
+			Tram | Lift | Turntable | Hop => 90
 			Land | Links => 90
 		}
 
@@ -150,7 +164,7 @@ Scenes :: [].{
 			Fall | Rest | Pile | Slots => level
 			Drives | Shove | Touch | Asks | Weight | Coast | Steer | Teleport | Crowd => { ..level, gravity: { x: 0.0, y: 0.0, z: 0.0 } }
 			Solid => { ..base, hash_every: 1, history: 16, keep: 4 }
-			Walker | Bullet | Ground | Descent | TooSteep | Stairs | ThinFloor | Roof | Notch => base
+			Walker | Bullet | Ground | Descent | TooSteep | Stairs | ThinFloor | Roof | Notch | Tram | Lift | Turntable | Hop => base
 			Heap3 | Stack3 | Slope3 | Move3 | Crate3 | Queries3 | Carry3 => { ..base, gravity: { x: 0.0, y: -10.0, z: 0.0 } }
 			Rewind => { ..base, hash_every: 1, history: 16, keep: 4 }
 			Land => { ..base, geometry_cap: 2 }
@@ -206,6 +220,10 @@ Scenes :: [].{
 			ThinFloor => walks_on(s, [solid_box(3.0, 0.01, 3.0, at(0.0, 0.0, 0.0)), { ..hiker(0.0, 30.0), velocity: { ..still, vy: -200.0 } }], { dx: 0.0, dy: 0.0, jump_at: 0 })
 			Roof => walks_on(s, [solid_box(9.0, 1.0, 9.0, at(0.0, -1.0, 0.0)), hiker(0.0, 0.81), solid_box(9.0, 0.1, 9.0, at(0.0, 2.4, 0.0))], { dx: 0.0, dy: 8.0, jump_at: 5 })
 			Notch => walks_on(s, [ramp(60.0), hiker(-0.4, 3.0), ramp(-60.0)], { dx: 0.0, dy: 5.0, jump_at: 120 })
+			Tram => rides_on(s, |t| at(3.0 * t, 0.0, 0.0), |step| Move({ dx: 0.0, dy: 0.0, dz: if (step > 60) 1.0 else 0.0, jump: Bool.False }))
+			Lift => rides_on(s, |t| at(0.0, 3.0 * Math.sin(3.0 * t), 0.0), |_| Move({ dx: 0.0, dy: 0.0, dz: 0.0, jump: Bool.False }))
+			Turntable => rides_on(s, |t| { ..Phys.identity, qy: Math.sin(t), qw: Math.cos(t) }, |_| Move({ dx: 0.0, dy: 0.0, dz: 0.0, jump: Bool.False }))
+			Hop => rides_on(s, |t| at(3.0 * t, 0.0, 0.0), |step| Move({ dx: if (step > 60) 6.0 else 0.0, dy: 4.0, dz: 0.0, jump: step == 10 }))
 			Land => land(s)
 			Links => links(s)
 		}
@@ -448,6 +466,18 @@ walks_on = |s, specs, walk| {
 		spawn(s, specs)
 	} else {
 		s.drive(nth(1), Move({ dx: walk.dx, dy: walk.dy, dz: 0.0, jump: step == walk.jump_at }))
+	}
+}
+
+## A slab of 6 m, its top at y = 0.5, and a character 2 m from its centre. From step 2 on the
+## slab takes the pose `path` of the time since step 1.
+rides_on : Sim(b), (F32 -> Phys.Pose), (U64 -> Phys.Drive) -> Sim(b)
+rides_on = |s, path, walk| {
+	step = s.now()
+	if step == 1 {
+		spawn(s, [{ ..solid_box(3.0, 0.5, 3.0, at(0.0, 0.0, 0.0)), kind: Kinematic }, hiker(2.0, 1.3001)])
+	} else {
+		s.drive(nth(0), Place(path((step - 1).to_f32() / 60.0))).drive(nth(1), walk(step))
 	}
 }
 

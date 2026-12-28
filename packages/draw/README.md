@@ -2,6 +2,97 @@
 
 The draw encoder (`Pen`), sprite batches (`Draw`), the sprite pipeline (`Sprites`), lit meshes in 3D (`Solid`) and cells drawn as an image (`Field`).
 
+## Models
+
+`Models` draws the entities of any number of stores by their `Look`. It needs the pictures `Direct` or `Hdr` of `stage`. In `Flat` it draws nothing.
+
+```roc
+# In a load task, after `Stage.parts`
+handles = Models.handles(parts, RoccoGpu.make!(gpu, Models.kit(config, Library.defaults))?)
+library = Library.new(Library.defaults).builtin(Models.built_in({}))
+
+# In one turn after that, between `turn` and `finish`
+s1 = Models.fill(stage, handles)
+
+# Each turn that draws
+(models, s2) = m.models.begin(library, s1.eye_of()).batch(w.props, alpha).draw(s1, handles)
+```
+
+The loader makes the array textures of a job, then the groups of `Models.sheet_kit`, and stores them with `Models.with_sheets`. The sheets of a pack are in this order: a base colour sheet with an sRGB format, its normal map, its map of occlusion, roughness and metal. Both maps have a linear format, and both can be missing.
+
+A model whose pack is not loaded is a box with the sizes of the look. A model of the kind `Blend` has one draw for each instance, sorted by distance.
+
+### Formats
+
+All numbers are little endian. Colours are bytes r, g, b, a, so r is the low byte of a `U32`.
+
+A vertex has 20 bytes. A vertex of a model with a skeleton has 28: the 8 bytes for its joints and weights come last.
+
+| Byte | Format | Content |
+| --- | --- | --- |
+| 0 | 3 x snorm16 | position / `extent` of the model |
+| 6 | snorm16 | material: a number from 0 to 32,767 that counts from the first material of the model |
+| 8 | 2 x snorm16 | normal, octahedral |
+| 12 | 2 x unorm16 | texture coordinates in the rectangle of the material |
+| 16 | 4 x unorm8 | colour, sRGB |
+
+A material has 48 bytes.
+
+| Byte | Format | Content |
+| --- | --- | --- |
+| 0 | 3 x f32 | emitted light, linear |
+| 12 | 4 x unorm8 | base colour, sRGB |
+| 16 | f32 | roughness |
+| 20 | f32 | metal |
+| 24 | f32 | a cutout pixel with less alpha is not drawn |
+| 28 | u32 | layer of the sheet, plus 0x10000 with a base map, 0x20000 with a normal map, 0x40000 with a map of occlusion, roughness and metal |
+| 32 | 4 x f32 | rectangle in the layer: corner u, v and size u, v |
+
+An instance record has 48 bytes. `Models.record` writes it.
+
+| Byte | Format | Content |
+| --- | --- | --- |
+| 0 | 3 x f32 | position |
+| 12 | 4 x unorm8 | colour, sRGB |
+| 16 | 4 x f32 | rotation: quaternion x, y, z, w |
+| 32 | 3 x f32 | scale x `extent`. For the built-in capsule: radius, half length, radius |
+| 44 | u32 | low half: first material, 0xFFFF for none. High half: 1 for the built-in capsule, else 0 |
+
+A slot is the `U32` that a draw reads for each instance: 1 + the place of a record in its buffer / 16. In a buffer that has only records, record `i` has slot `1 + 3 * i`. Slot 0 stands for no record. A list for a draw must not have it.
+
+### Models with a skeleton
+
+They have their own vertex buffer (`Handles.skinned`) and pipelines (`Handles.skinned_kinds`), and stand in their rest pose. The high half of the last word of their records is free for the place of their joints, where 0 is the rest pose. The pipelines do not read the 8 bytes for joints and weights.
+
+## Streams
+
+`Streams` draws from buffers that a compute kernel writes. A package with kernels imports `gpu` and not `draw`. The app connects the two:
+
+1. The package makes its buffers with the usage `Storage`, and states in its README the stride and the byte of each field of a record.
+2. A load task of the app makes `Streams.kit(config)` once and passes the result to `Streams.handles`. Then it makes one group for each buffer to draw, with the handles of the buffers: `Streams.stream_group`, `Streams.mesh_groups` or `Streams.listed_group`.
+3. In a turn the app puts the commands of the kernels before those of the stage. The draws then read what the kernels wrote in this turn.
+4. Between `begin` and `finish` the app calls `Streams.stream`, `Streams.mesh` or `Streams.listed`.
+
+```roc
+# Bodies of 76 bytes. The word at byte 28 is less than 5 for a body that exists
+s3 = Streams.stream(s2, streams, handles, library, {
+	group: m.bodies_group,
+	offset: 0,
+	count: 4096,
+	layout: { stride: 76, position: Xyz(0), rotation: Quat(12), only: Below({ offset: 28, limit: 5 }) },
+	look: Look.ball(0.5, 0xFF40_80FF),
+	casts: Bool.True,
+})
+```
+
+For `listed` the kernel also writes a list of slots (usage `Vertex`) and the arguments of the draw (usage `Indirect`). The 5 words of the arguments are: number of indices, number of instances, first index, base vertex, 0. `Streams.mesh_of` gives the numbers of the mesh for each level of detail. With `casts` the shadows get the same list, so a list that was culled for the picture lacks the shadows of things outside of it.
+
+The vertex stage reads the buffers as storage buffers: one for `stream` and `listed`, two for `mesh`. A device whose limit for that stage is 0 cannot draw them, and cannot draw `Models` either.
+
+## Gizmo
+
+`Gizmo` draws debug lines over the picture in the phase `Debug`: lines, arrows, axes, boxes, balls and capsules. Models hide the lines behind them. It works in all pictures.
+
 ## Limits
 
 | Limit | Value |
@@ -10,6 +101,9 @@ The draw encoder (`Pen`), sprite batches (`Draw`), the sprite pipeline (`Sprites
 | Sprite atlas | cells 0 to 255; a sprite size is below 16,777,216 pixels |
 | `Solid` instances | the `limit` of each batch; `stream`, `mesh_stream` and `line` each take one instance record more |
 | `Solid.indirect` | reads two storage buffers in the vertex stage, so it does not run where that device limit is 0 |
+| `Models` | 32,767 materials in a model, and `Library.Config.materials` below 65,535 |
+| Fields of `Streams.Layout` | multiples of 4, less than 1,020 bytes |
+| Blended models | one draw each, no order between their own triangles |
 | Meshes | the built-in cube, sphere, capsule, plane and cylinder |
 | Lights | one directional light and an ambient term |
 | Objects on the GPU | made by a task; until `ready`, the command list is empty |

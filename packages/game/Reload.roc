@@ -18,12 +18,29 @@ import Slow
 ##     Reload.game(state, {
 ##         fresh: |{}| new_world(seed, port),
 ##         read: |base| Save.read_game(sections({}), base, file),
-##         rejoin: |g| make_ropes(Bodies.embody(g, crates, sim)),
+##         rejoin: [Reload.joints(sim, |g| make_ropes(Bodies.embody(g, crates, sim)))],
 ##     })
 ##
 ## The entities of the file wait for a body, and the first step makes it. `Game.load`, which
 ## `read_game` calls, stops the cues of the running game and keeps `Rewind` from going back to it.
+##
+## A `Sim` that resumed from the file (`Save.physics`) has its joints. So a function that makes
+## joints comes with the world of its joints, and runs only when that world did not resume.
 Reload :: [].{
+
+	## What `rejoin` makes in one physics world. Make it with `joints`.
+	Rejoin(w, ev, c) :: { run : Game.World(w, ev, c) -> Game.World(w, ev, c) }
+
+	## `make` makes the joints between loaded entities in the world `sim`. It does not run when
+	## `sim` resumed from the file, because the joints of the save are there. Call `Bodies.embody`
+	## for a store before you use the handles of its bodies.
+	joints : Game.Lens(w, Sim(b), {}, Bool), (Game.World(w, ev, c) -> Game.World(w, ev, c)) -> Reload.Rejoin(w, ev, c)
+	joints = |sim, make| {
+		run: |g| {
+			(g2, resumed) = g.through(sim, {}, |s, _| (s, s.resumed()))
+			if (resumed) g2 else make(g2)
+		},
+	}
 
 	## The loaded game, or the error of `read`, and then the caller keeps `running`.
 	##
@@ -32,13 +49,12 @@ Reload :: [].{
 	## a body that they had would stay. With a physics world in a worker, `fresh` takes the port of
 	## a new service.
 	##
-	## `rejoin`: makes what needs the loaded entities, such as joints between them. It runs before
-	## the first step, so call `Bodies.embody` for a store before you use the handles of its bodies.
-	## `|g| g` when there is nothing to make.
-	game : Game.State(w, i, ev, c), { fresh : ({} -> w), read : (Game.State(w, i, ev, c) -> Try(Game.State(w, i, ev, c), err)), rejoin : (Game.World(w, ev, c) -> Game.World(w, ev, c)) } -> Try(Game.State(w, i, ev, c), err)
+	## `rejoin`: the joints between the loaded entities, made before the first step. `[]` when the
+	## game makes none.
+	game : Game.State(w, i, ev, c), { fresh : ({} -> w), read : (Game.State(w, i, ev, c) -> Try(Game.State(w, i, ev, c), err)), rejoin : List(Reload.Rejoin(w, ev, c)) } -> Try(Game.State(w, i, ev, c), err)
 	game = |running, { fresh, read, rejoin }| {
 		loaded = read({ ..running, user: fresh({}) })?
-		Ok(Game.between(loaded, rejoin))
+		Ok(Game.between(loaded, |g| rejoin.fold(g, |acc, r| (r.run)(acc))))
 	}
 }
 
@@ -163,7 +179,7 @@ load = |running, saved| {
 			read = Ok(Game.load(base, { user, events: saved.events }, Game.tick(saved)))
 			read
 		},
-		rejoin: ropes,
+		rejoin: [Reload.joints(sim_of, ropes)],
 	})
 	got ?? crash "refused"
 }
@@ -239,11 +255,11 @@ held_world = |{}| {
 	{ sim: sim.add({ ..Phys.solid(Box({ hx: 20, hy: 1, hz: 20 }), { ..Phys.identity, y: -1 }), kind: Static }).0, orbs: empty }
 }
 
-# Ropes for the hung orbs, unless the world resumed with them.
+# Ropes for the hung orbs.
 held_ropes : Game.World(H, {}, [Nothing]) -> Game.World(H, {}, [Nothing])
 held_ropes = |g0| {
 	g = Bodies.embody(g0, held_orbs, held_sim)
-	hung = if (g.read(|w| w.sim.resumed())) [] else g.read(|w| w.orbs.fold([], |l, _, o| if (o.hung) l.append(o.body) else l))
+	hung = g.read(|w| w.orbs.fold([], |l, _, o| if (o.hung) l.append(o.body) else l))
 	g.over(held_sim, |sim| hung.fold(sim, |s, body| match body.id() {
 		Ok(id) => s.join({ a: id, b: World, on_a: Phys.identity, on_b: { ..Phys.identity, y: 6 }, kind: Rope({ min: 0, max: 1, spring: Hard }), collide: False, break_at: Never }).0
 		Err(_) => s
@@ -279,7 +295,7 @@ held_load = |saved, bytes| {
 			read = Ok(Game.load(base, { user, events: saved.events }, Game.tick(saved)))
 			read
 		},
-		rejoin: held_ropes,
+		rejoin: [Reload.joints(held_sim, held_ropes)],
 	})
 	got ?? crash "refused"
 }
@@ -306,3 +322,47 @@ expect {
 	joined = loaded.user.sim.join(spec).1
 	loaded.user.sim.resumed() and joined == Ok(Phys.Joint.make(1, 0))
 }
+
+# A world whose answers come late, as from a Worker, with `WhenReady`: the save holds the game
+# until the snapshot is there, and the loaded game goes on with the bits of the saved one.
+
+late_turn : St, Slow.Mail -> St
+late_turn = |state, mail| Game.one(test_spec, state, input(Game.tick(state) + 1), Loop.lend({}, mail, Vsync, {}, [])).0
+
+late_turns : St, Slow.Mail, U64 -> St
+late_turns = |state, mail, n| if (n == 0) state else late_turns(late_turn(state, mail), mail, n - 1)
+
+late_load : St, St, List(U8) -> St
+late_load = |running, saved, bytes| {
+	kept = saved.user.orbs.fold([], |l, _, o| l.append(saved_and_loaded(o)))
+	got = Reload.game(running, {
+		fresh: new_world,
+		read: |base| {
+			sim = base.user.sim.resume(bytes) ?? base.user.sim
+			user = { ..base.user, sim, orbs: kept.fold(base.user.orbs, |s, o| s.spawn3(o).0) }
+			read : Try(St, [Refused])
+			read = Ok(Game.load(base, { user, events: saved.events }, Game.tick(saved)))
+			read
+		},
+		rejoin: [Reload.joints(sim_of, ropes)],
+	})
+	got ?? crash "refused"
+}
+
+expect {
+	before = step_to(new_game({}), 30)
+	marked = { ..before, user: { ..before.user, sim: before.user.sim.checkpoint() } }
+	# No answer comes for six turns, so the snapshot of the step is not there, and the game holds.
+	waiting = late_turns(marked, Shut, 6)
+	held = late_turn(waiting, Open)
+	arrived = late_turn(held, Open)
+	bytes = arrived.user.sim.freeze() ?? []
+	saved = { ..arrived, user: { ..arrived.user, sim: arrived.user.sim.release() } }
+	loaded = late_load(new_game({}), saved, bytes)
+	want = held_seen_late(late_turns(saved, Open, 40))
+	waiting.user.sim.awaiting() and waiting.user.sim.freeze() == Err(NotReady) and !bytes.is_empty()
+		and loaded.user.sim.resumed() and Game.tick(loaded) == Game.tick(saved) and held_seen_late(late_turns(loaded, Open, 40)) == want
+}
+
+held_seen_late : St -> List((Phys.Pose, Body.Vec, Try(Phys.Body, [Waits])))
+held_seen_late = |s| s.user.orbs.fold([], |l, _, o| l.append((o.body.at, o.body.v, o.body.id())))

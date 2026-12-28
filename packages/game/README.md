@@ -7,6 +7,7 @@ Physics worlds for a game of `core`. The parts are phases for `Game.Spec`.
 | `Loop` | the phases of a world: `contacts`, `seal`, and `effects` for a cosmetic world. `Loop.lend` makes what a frame gives to its steps |
 | `Bodies`, `Body` | an entity holds a `Body`. The phases of `Bodies` add it to the world, copy its pose and velocity, and remove it when the entity dies |
 | `Owners` | the entity of a body, for the events of `Loop.contacts` |
+| `Joint` | a joint that an entity keeps and a save holds |
 | `Mirror` | proxies of the bodies of one world in another |
 | `Stride` | acceleration, turning and speed of a walking character |
 | `Chase` | a camera behind a character that walls do not hide |
@@ -84,15 +85,13 @@ When both phases are missing and no entity calls `Body.do` or `Body.walk`, no me
 Reload.game(state, {
 	fresh: |{}| new_world(seed),                          # new Sims with walls, floors and geometry
 	read: |base| Save.read_game(sections({}), base, file),
-	rejoin: |g| {
-		g2 = Bodies.embody(g, crates, sim)
-		if (g2.read(|w| w.sim.resumed())) g2 else make_ropes(g2)   # |g| g when there is nothing to make
-	},
+	rejoin: [Reload.joints(sim, |g| make_ropes(Bodies.embody(g, crates, sim)))],   # [] with no joints
 })
 ```
 
 - The store of a save replaces the store of `fresh`. So `fresh` must not give an entity a body (`Bodies.spawn`), because the body would stay without its entity.
-- Make joints between entities in `rejoin`, from what the entities hold, and only for a `Sim` that did not resume. A joint that broke before the save comes back unless the entity records that it broke.
+- An entity that keeps the handle of a joint keeps a `Joint`, not a `Phys.Joint`, so that the save holds it. After a load that resumed the world the handle is that of the saved joint. Else the function of `Reload.joints` gives the entity the new one, or takes the joint out of the entity when the world has no room.
+- Make joints between entities in `rejoin`, from what the entities hold. `Reload.joints` takes the world of the joints and runs its function only when that world did not resume from the file, so no joint is made twice. With joints in several worlds, give one entry for each. A joint that broke before the save comes back in the fallback unless the entity records that it broke.
 - Load the geometry in `fresh` in the same order as in a new game, so that a saved `Phys.Geometry` names the same shape.
 - With a physics world in a worker, `fresh` takes the port of a new service.
 - The config needs `out.velocities`. Without it, a body starts with the velocity of its `spec`.
@@ -121,6 +120,8 @@ The world runs the step of the checkpoint and then holds the game until `release
 | `Past(n)` asks and corrections of steps before the save | have no history |
 | The answer of an ask that was given more than `keep` steps before the save | is `Gone` |
 | Cosmetic worlds without a section of their own | start as new worlds |
+
+In a turn loop of your own, `Save.Writer` spreads the write over frames. Start the writer when `awaiting` is False and call `release` at once: the writer keeps the world of that step.
 
 The load resumes the `Sim` only into a world of the same backend, backend version, config and loaded geometry: `phys-cpu`, on `Inline` or in a worker. `Sim.resumed` is then True until the first step. A file without the state, a GPU world, another version or config, and a damaged section all load as below.
 

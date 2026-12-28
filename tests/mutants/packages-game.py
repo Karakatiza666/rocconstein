@@ -86,7 +86,9 @@ MUTANTS = [
     ("a note after a load goes by the tick", "Loop.roc", "n.push_new(step, view, lost)", "n.push_new(ctx.tick, view, lost)"),
     ("play_from takes the inputs from the first step", "Replay.roc", "plus_wrap(1).minus_wrap(first)", "plus_wrap(1).minus_wrap(1)"),
     ("a load keeps the running world", "Reload.roc", "read({ ..running, user: fresh({}) })?", "read(running)?"),
-    ("a load does not rejoin", "Reload.roc", "Ok(Game.between(loaded, rejoin))", "Ok(loaded)"),
+    ("a load does not rejoin", "Reload.roc", "Ok(Game.between(loaded, |g| rejoin.fold(g, |acc, r| (r.run)(acc))))", "Ok(loaded)"),
+    ("joints are made again in a resumed world", "Reload.roc", "if (resumed) g2 else make(g2)", "make(g2)"),
+    ("joints are never made", "Reload.roc", "if (resumed) g2 else make(g2)", "g2"),
     # Bodies.phases and Bodies.spawn_joined
     ("the rules come before the bodies are read", "Bodies.roc", "			.concat(pairs.map(|p| p.follow))\n			.concat(rules)", "			.concat(rules)\n			.concat(pairs.map(|p| p.follow))"),
     ("the bodies are driven after the seal", "Bodies.roc", "			.concat(pairs.map(|p| p.drive))\n			.append(Loop.seal(\"seal\", sim))", "			.append(Loop.seal(\"seal\", sim))\n			.concat(pairs.map(|p| p.drive))"),

@@ -87,7 +87,7 @@ const open = async (url, width) => {
   const errors = [];
   const page = await browser.newPage({ viewport: { width, height: 500 } });
   page.on('pageerror', (e) => errors.push(e.message));
-  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  page.on('console', (m) => m.type() === 'error' && errors.push(`${m.text()} ${m.location().url}`));
   await page.addInitScript(present);
   await page.addInitScript(probe);
   await page.goto(url);

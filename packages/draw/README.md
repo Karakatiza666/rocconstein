@@ -150,8 +150,8 @@ The vertex stage reads the buffers as storage buffers: one for `stream` and `lis
 | `Models` | 32,767 materials in a model, and `Library.Config.materials` below 65,535 |
 | Fields of `Streams.Layout` | multiples of 4, less than 1,020 bytes |
 | Blended models | one draw each, no order between their own triangles |
-| Meshes | the built-in cube, sphere, capsule, plane and cylinder |
-| Objects on the GPU | made by a task. `Draw.no_handles` draws nothing until then |
+| Built-in models | box, ball, capsule, plane and cylinder. Others come from packs |
+| Objects on the GPU | made by a task. `Draw.no_handles` draws nothing until then, and so do `Models` with an empty `Handles.kinds` |
 
 ## Determinism
 

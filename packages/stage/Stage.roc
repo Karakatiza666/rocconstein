@@ -1,0 +1,1442 @@
+import Lit
+import PhaseDraws
+import Put
+import Record
+import RoomBytes
+import gpu.Gfx
+import math.Camera
+import math.Math
+import math.Vec3
+import "display.wgsl" as display_source : Str
+import "layout.wgsl" as layout_source : Str
+import "light.wgsl" as light_source : Str
+import "show_direct.wgsl" as show_direct : Str
+import "show_flat.wgsl" as show_flat : Str
+import "show_hdr.wgsl" as show_hdr : Str
+import "view.wgsl" as view_source : Str
+
+## The frame of a game: one command list with all passes, and one buffer with all data that the
+## CPU makes for the picture.
+##
+## ```roc
+## s1 = stage.turn().begin(Deep(camera), size).light(Sun(sun))
+## (s2, room) = s1.room(16, |b| b.f32(1).f32(2).f32(3).f32(4))
+## s3 = s2.draw(Opaque, |d| d.pipeline(p).group(2, records).draw({ vertices: 3, instances: 1, first_vertex: 0, first_instance: (room.offset // 16).to_u32_wrap() }))
+## s4 = s3.records(encoder.bytes()).finish()
+## s4.commands()
+## ```
+##
+## Each turn starts with `turn` and ends with `finish`. A turn with no `begin`, or before
+## `install`, gives a list with the side writes and the records only.
+Stage :: {
+	now : Stage.Now,
+	# The command list. Its first record is the one write of the frame buffer, so the rooms are
+	# written straight into the list.
+	out : List(U8),
+	# The writes and records that come after the frame buffer and before the passes.
+	side : List(U8),
+	# The bytes of all draws, an item for each key, and the place of each item in the bytes.
+	draws : List(U8),
+	keys : List(U64),
+	spans : List(U64),
+}.{
+
+	## Make one from `flat`, `solid` or `light_solid`, and pass it through `fit`.
+	##
+	## | Picture | Use | Passes |
+	## | --- | --- | --- |
+	## | `Flat` | 2D, no depth test | main |
+	## | `Direct` | 3D on phones | shadows, main |
+	## | `Hdr` | 3D with a main picture in linear light. `scale` is its size relative to the target | shadows, main, bloom, display |
+	Config : {
+		picture : [Flat, Direct, Hdr({ bloom : Bool, scale : F32 })],
+
+		## `Image` is an `Rgba8` texture of the app of this size, with the usage `Target`.
+		target : [Surface, Image({ width : U32, height : U32 })],
+
+		## Samples of each pixel of the main pass: 1 or 4.
+		samples : U8,
+
+		## 1 to 4 cascades of `size` x `size` texels, up to `far` from the eye.
+		shadows : [NoShadows, Cascades({ count : U32, size : U32, far : F32 })],
+
+		## The size of the frame buffer. A room that does not fit is dropped.
+		frame_bytes : U64,
+
+		## The colour behind everything, encoded as sRGB. `Hdr` maps its tone like that of all light.
+		clear : { r : F32, g : F32, b : F32, a : F32 },
+		caps : Gfx.Caps,
+	}
+
+	## When and how a draw is drawn, in the order of the frame. `Casters` draws into each shadow
+	## cascade. `Blend` has the distance from the eye: far draws come first, and equal distances
+	## keep the order of the calls. `Over` is in the world but not depth tested. `Screen` has CSS
+	## pixels from the top left corner.
+	Phase : [Casters, Opaque, Sky, Blend(F32), Debug, Over, Screen]
+
+	## The camera of a frame. `Field` shows a field from (0, 0) to its size, whole and in the
+	## middle of the target. `Plane` has its point in the middle, with `zoom` CSS pixels a unit.
+	## In both, y goes down and z has no effect. `Deep` is a perspective view with no far plane.
+	Eye : [Field({ width : F32, height : F32 }), Plane({ x : F32, y : F32, zoom : F32 }), Deep(Camera.Camera)]
+
+	## The target in device pixels, and the device pixels of a CSS pixel.
+	Size : { width : U32, height : U32, scale : F32 }
+
+	## `toward` points to the sun. `colour` is linear, and 1 on a white matte face gives 1.
+	Sun : { toward : Vec3.Vec3, colour : Vec3.Vec3, casts : Bool }
+
+	## `Ambient` is the light from the sky and from the ground, in linear colour. `Point` and
+	## `Spot` are not drawn yet: they have a place in the lit block and in this type.
+	Light : [
+		Sun(Stage.Sun),
+		Ambient({ up : Vec3.Vec3, down : Vec3.Vec3 }),
+		Point({ at : Vec3.Vec3, range : F32, colour : Vec3.Vec3 }),
+		Spot({ at : Vec3.Vec3, range : F32, colour : Vec3.Vec3, toward : Vec3.Vec3, inner : F32, outer : F32 }),
+	]
+
+	## The facts of the camera for culling and LOD.
+	##
+	## | Field | `deep` | not `deep` |
+	## | --- | --- | --- |
+	## | `right`, `up`, `forward` | the unit axes of the picture | x, -y, z |
+	## | `tan_x`, `tan_y` | half the picture at distance 1 | half the picture in units |
+	## | `sec_x`, `sec_y` | the secants of the half angles | 1 |
+	## | `pixels` | device pixels of a unit at distance 1 | device pixels of a unit |
+	## | `shadow_far` | the reach of the shadows, 0 without | 0 |
+	View : { eye : Vec3.Vec3, right : Vec3.Vec3, up : Vec3.Vec3, forward : Vec3.Vec3, tan_x : F32, tan_y : F32, sec_x : F32, sec_y : F32, near : F32, far : F32, pixels : F32, shadow_far : F32, deep : Bool }
+
+	## A place in the frame buffer, whose handle is `buffer`. `bytes` is 0 when the room was
+	## dropped, and then nothing may be drawn from it.
+	Room : { buffer : U64, offset : U64, bytes : U64 }
+
+	## What a pipeline of a phase needs: the fields of its `Gfx.Shape`, the slots of the groups
+	## 0 and 2, and the WGSL to put before its source.
+	Fit : {
+		depth : Gfx.Depth,
+		color_targets : List({ format : Gfx.Colour, blend : Gfx.Blend }),
+		samples : U8,
+		bias : { constant : I32, slope : F32 },
+		group0 : List(Gfx.Slot),
+		records : List(Gfx.Slot),
+		prelude : Str,
+	}
+
+	## A pass with one triangle over its whole target. Its pipeline has the view as group 0.
+	Step : { target : U64, pipeline : U64, group : U64 }
+
+	## The handles of the objects of the stage. 0 is an object that the picture does not have.
+	Parts : {
+		target : U64,
+		colour : U64,
+		depth : U64,
+		resolved : U64,
+		atlas : U64,
+		frame : U64,
+		view_group : U64,
+		lit_group : U64,
+
+		## The group 2 of CPU records: the whole frame buffer.
+		records : U64,
+		display : { pipeline : U64, group : U64 },
+		bloom : List(Stage.Step),
+	}
+
+	## The values of one frame. For the package only.
+	Now : { cfg : Stage.Config, parts : Stage.Parts, ready : Bool, live : Bool, sun : Lit.Sun, sky : Lit.Sky, view : Stage.View, dropped : U32 }
+
+	## 2D.
+	flat : Stage.Config
+	flat = {
+		picture: Flat,
+		target: Surface,
+		samples: 1,
+		shadows: NoShadows,
+		frame_bytes: 4194304,
+		clear: { r: 0, g: 0, b: 0, a: 1 },
+		caps: { bc: Bool.False, astc: Bool.False, rg11b10: Bool.False, timestamps: Bool.False, texture_2d: 8192, layers: 256 },
+	}
+
+	## 3D for desktop GPUs.
+	solid : Stage.Config
+	solid = { ..flat, picture: Hdr({ bloom: Bool.True, scale: 1 }), samples: 4, shadows: Cascades({ count: 3, size: 2048, far: 120 }) }
+
+	## 3D for phones: no pass stores a picture that a later pass reads, except the shadows.
+	light_solid : Stage.Config
+	light_solid = { ..flat, picture: Direct, samples: 4, shadows: Cascades({ count: 2, size: 1024, far: 60 }) }
+
+	## The config for a device: it keeps the caps and lowers what the device or the picture
+	## cannot do. Use the result for `kit`, `parts`, `new`, `fit_of` and the pipelines.
+	fit : Stage.Config, Gfx.Caps -> Stage.Config
+	fit = |c, caps| {
+		is_flat = c.picture == Flat
+		picture = match c.picture {
+			Hdr(h) => Hdr({ ..h, scale: h.scale.max(0.1).min(2) })
+			other => other
+		}
+		shadows = match c.shadows {
+			Cascades(s) if !is_flat and s.count > 0 and s.size > 0 => {
+				count = s.count.min(4)
+				Cascades({ ..s, count, size: s.size.min(caps.texture_2d // count) })
+			}
+			_ => NoShadows
+		}
+		{
+			..c,
+			picture,
+			shadows,
+			samples: if (is_flat or c.samples < 2) 1 else 4,
+			# Whole words, room for the parts of the stage, and the storage binding limit of WebGPU.
+			frame_bytes: (c.frame_bytes // 4 * 4).max(8192).min(134217728),
+			caps,
+		}
+	}
+
+	## What a pipeline of `phase` needs. The distance of `Blend` has no effect. Use the blend
+	## `Replace` for opaque draws and `Premultiplied` for the others.
+	fit_of : Stage.Config, Stage.Phase, Gfx.Blend -> Stage.Fit
+	fit_of = |raw, phase, blend| {
+		c = Stage.fit(raw, raw.caps)
+		is_flat = c.picture == Flat
+		is_hdr = !is_flat and c.picture != Direct
+		main = {
+			depth: NoDepth,
+			color_targets: [{ format: main_format(c), blend }],
+			samples: c.samples,
+			bias: { constant: 0, slope: 0 },
+			group0: if (is_flat) view_slots else lit_slots,
+			records: record_slots,
+			prelude: prelude_of(if (is_flat) show_flat else if (is_hdr) show_hdr else show_direct),
+		}
+		# The depth of the main pass is 1 at the near plane and 0 at infinity.
+		tested = |writes| if (is_flat) NoDepth else Depth({ compare: GreaterEqual, write: writes })
+		match phase {
+			Casters => { ..main, depth: Depth({ compare: LessEqual, write: Bool.True }), color_targets: [], samples: 1, bias: { constant: 2, slope: 2 }, group0: view_slots }
+			Opaque => { ..main, depth: tested(Bool.True) }
+			Sky | Blend(_) | Debug => { ..main, depth: tested(Bool.False) }
+			Over | Screen => {
+				late = { ..main, prelude: prelude_of(show_flat) }
+				if is_hdr {
+					{ ..late, color_targets: [{ format: target_format(c), blend }], samples: 1, group0: view_slots }
+				} else if is_flat {
+					late
+				} else {
+					{ ..late, depth: Depth({ compare: Always, write: Bool.False }) }
+				}
+			}
+		}
+	}
+
+	## The GPU objects of the stage. Give what the adapter makes of them to `parts`.
+	kit : Stage.Config -> Gfx.Kit
+	kit = |raw| {
+		c = Stage.fit(raw, raw.caps)
+		casters = Stage.fit_of(c, Casters, Replace)
+		main = Stage.fit_of(c, Opaque, Replace)
+		view_shape = {
+			contract: 1,
+			source: layout_source,
+			vertex: "vertex",
+			fragment: "",
+			buffers: [],
+			groups: [view_slots, [], record_slots],
+			topology: Triangles,
+			cull: None,
+			depth: casters.depth,
+			color_targets: [],
+		}
+		frame = { size: c.frame_bytes, usage: [Uniform, Storage, Vertex, Index, CopyDst], data: [] }
+		view_entry = BufPart(0, 0, view_size)
+		base = {
+			..Gfx.no_kit,
+			shapes: [view_shape],
+			buffers: [frame],
+			groups: [{ shape: 0, group: 0, entries: [view_entry] }, { shape: 0, group: 2, entries: [Buf(0)] }],
+		}
+		if c.picture == Flat {
+			base
+		} else {
+			picture = |scale, format, samples, usage| {
+				size = match c.target {
+					Surface => Follow(scale)
+					Image(i) => Fixed({ width: scaled(i.width, scale), height: scaled(i.height, scale) })
+				}
+				{ size, layers: 0, mips: 1, samples, format, usage, data: [] }
+			}
+			scale = main_scale(c)
+			# With no shadows, group 0 still needs a depth texture.
+			(wide, high) = match c.shadows {
+				Cascades(s) => (s.count * s.size, s.size)
+				NoShadows => (1, 1)
+			}
+			atlas = { size: Fixed({ width: wide, height: high }), layers: 0, mips: 1, samples: 1, format: Depth32, usage: [Target, Sampled], data: [] }
+			depth = picture(scale, Depth32, c.samples, [Target])
+			format = texture_format(c)
+			many = if (c.samples > 1) [picture(scale, format, c.samples, [Target])] else []
+			lit = {
+				..base,
+				shapes: base.shapes.append({ ..view_shape, depth: main.depth, samples: 1, groups: [lit_slots, [], record_slots] }),
+				samplers: [
+					{ filter: Linear, wrap: Clamp, compare: LessEqual, anisotropy: 1 },
+					{ filter: Linear, wrap: Clamp, compare: NoCompare, anisotropy: 1 },
+				],
+				groups: base.groups.append({ shape: 1, group: 0, entries: [view_entry, BufPart(0, 0, Lit.size), Tex(0), Samp(0)] }),
+			}
+			match c.picture {
+				Hdr(_) => {
+					late = Stage.fit_of(c, Over, Replace)
+					display = {
+						..view_shape,
+						source: Str.concat(late.prelude, display_source),
+						fragment: "fragment",
+						groups: [view_slots, [{ binding: 0, stages: FragmentStage, kind: Texture2d }, { binding: 1, stages: FragmentStage, kind: Sampler }]],
+						depth: NoDepth,
+						color_targets: late.color_targets,
+					}
+					{
+						..lit,
+						shapes: lit.shapes.append(display),
+						textures: [atlas, depth, picture(scale, format, 1, [Target, Sampled])].concat(many),
+						groups: lit.groups.append({ shape: 2, group: 1, entries: [Tex(2), Samp(1)] }),
+					}
+				}
+				_ => { ..lit, textures: [atlas, depth].concat(many) }
+			}
+		}
+	}
+
+	## The parts for `install`, from the handle of the target (a surface, or the texture of
+	## `Image`) and the objects that the adapter made of `kit`.
+	parts : Stage.Config, U64, Gfx.Made -> Stage.Parts
+	parts = |raw, target, made| {
+		c = Stage.fit(raw, raw.caps)
+		at = |list, i| list.get(i) ?? 0
+		is_hdr = c.picture != Flat and c.picture != Direct
+		{
+			target,
+			atlas: at(made.textures, 0),
+			depth: at(made.textures, 1),
+			resolved: if (is_hdr) at(made.textures, 2) else 0,
+			colour: if (c.samples == 1) 0 else at(made.textures, if (is_hdr) 3 else 2),
+			frame: at(made.buffers, 0),
+			view_group: at(made.groups, 0),
+			records: at(made.groups, 1),
+			lit_group: at(made.groups, 2),
+			display: { pipeline: if (is_hdr) at(made.pipelines, 2) else 0, group: at(made.groups, 3) },
+			bloom: [],
+		}
+	}
+
+	## Parts with no objects. `install` with them gives a stage that writes its whole list, for
+	## tests with no GPU.
+	no_parts : Stage.Parts
+	no_parts = { target: 0, colour: 0, depth: 0, resolved: 0, atlas: 0, frame: 0, view_group: 0, lit_group: 0, records: 0, display: { pipeline: 0, group: 0 }, bloom: [] }
+
+	## A stage with no GPU objects yet. Call it at run time, because it reserves its memory.
+	new : Stage.Config -> Stage
+	new = |raw| {
+		cfg = Stage.fit(raw, raw.caps)
+		{
+			now: {
+				cfg,
+				parts: Stage.no_parts,
+				ready: Bool.False,
+				live: Bool.False,
+				sun: no_sun,
+				sky: no_sky,
+				view: flat_view(Vec3.zero, { width: 1, height: 1, scale: 1 }, 1),
+				dropped: 0,
+			},
+			out: List.with_capacity(cfg.frame_bytes + 262144),
+			side: List.with_capacity(65536),
+			draws: List.with_capacity(65536),
+			keys: List.with_capacity(1024),
+			spans: List.with_capacity(1024),
+		}
+	}
+
+	## The GPU objects are made: the next frame draws. Call it again after they are made anew.
+	install : Stage, Stage.Parts -> Stage
+	install = |s, made| {
+		{ now, out, side, draws, keys, spans } = s
+		{ now: { ..now, parts: made, ready: Bool.True }, out, side, draws, keys, spans }
+	}
+
+	## Start a turn, also one that draws nothing. The lights of the last frame are gone.
+	turn : Stage -> Stage
+	turn = |s| {
+		{ now, out, side, draws, keys, spans } = s
+		{
+			now: { ..now, live: Bool.False, sun: no_sun, sky: no_sky, dropped: 0 },
+			# The contract word of the command list.
+			out: out.clear() |> Put.u32(1),
+			side: side.clear(),
+			draws: draws.clear(),
+			keys: keys.clear(),
+			spans: spans.clear(),
+		}
+	}
+
+	## Start the picture of a turn. A second `begin` in one turn does nothing.
+	begin : Stage, Stage.Eye, Stage.Size -> Stage
+	begin = |s, eye, size| {
+		{ now, out, side, draws, keys, spans } = s
+		if now.live {
+			{ now, out, side, draws, keys, spans }
+		} else {
+			view = view_of(eye, size, now.cfg.shadows)
+			next = { ..now, view, live: now.ready }
+			head = if now.ready {
+				write_head(out, now.parts.frame, 0)
+					|> put_view(view, size, 0, 0)
+					|> put_view(flat_view(Vec3.zero, size, size.scale), size, -1, 1)
+			} else {
+				out
+			}
+			{ now: next, out: head, side, draws, keys, spans }
+		}
+	}
+
+	## Set the sun or the ambient light of the frame.
+	light : Stage, Stage.Light -> Stage
+	light = |s, l| {
+		{ now, out, side, draws, keys, spans } = s
+		next = match l {
+			Sun(sun) => { ..now, sun }
+			Ambient(sky) => { ..now, sky }
+			Point(_) | Spot(_) => now
+		}
+		{ now: next, out, side, draws, keys, spans }
+	}
+
+	## The camera of the frame.
+	eye_of : Stage -> Stage.View
+	eye_of = |s| s.now.view
+
+	## Whether a sphere can be in the picture.
+	sees : Stage.View, Vec3.Vec3, F32 -> Bool
+	sees = |v, at, radius| {
+		d = Vec3.sub(at, v.eye)
+		x = Vec3.dot(d, v.right).abs()
+		y = Vec3.dot(d, v.up).abs()
+		if v.deep {
+			z = Vec3.dot(d, v.forward)
+			z + radius > v.near and z - radius < v.far and x <= z * v.tan_x + radius * v.sec_x and y <= z * v.tan_y + radius * v.sec_y
+		} else {
+			x <= v.tan_x + radius and y <= v.tan_y + radius
+		}
+	}
+
+	## The bytes that the rooms of this frame can still take, 0 outside of a picture.
+	left : Stage -> U64
+	left = |s| if (s.now.live) room_end(s.now.cfg).minus_saturated(s.out.len() - head_bytes) else 0
+
+	## Append the bytes that `f` writes to the frame buffer, at a multiple of `align`. If they do
+	## not fit, the whole room is dropped and counted in `stats`.
+	room : Stage, U64, (Stage.Bytes -> Stage.Bytes) -> (Stage, Stage.Room)
+	room = |s, align, f| {
+		{ now, out, side, draws, keys, spans } = s
+		if now.live {
+			before = out.len()
+			start = pad(out, align)
+			offset = start.len() - head_bytes
+			done = f(RoomBytes.on(start)).done()
+			bytes = done.len() - head_bytes - offset
+			if offset + bytes <= room_end(now.cfg) {
+				({ now, out: done, side, draws, keys, spans }, { buffer: now.parts.frame, offset, bytes })
+			} else {
+				kept = done.drop_last(done.len() - before)
+				({ now: { ..now, dropped: now.dropped + 1 }, out: kept, side, draws, keys, spans }, no_room)
+			}
+		} else {
+			({ now, out, side, draws, keys, spans }, no_room)
+		}
+	}
+
+	## Write another buffer of the app before all passes, also on a turn that draws nothing. The
+	## offset is a multiple of 4. The bytes are filled up to a whole word with zeros.
+	write : Stage, { buffer : U64, offset : U64 }, (Stage.Bytes -> Stage.Bytes) -> Stage
+	write = |s, to, f| {
+		{ now, out, side, draws, keys, spans } = s
+		at = side.len()
+		done = f(RoomBytes.on(write_head(side, to.buffer, to.offset))).done()
+		{ now, out, side: end_write(done, at), draws, keys, spans }
+	}
+
+	## The records of an `Encoder` of roc-boink, as the bytes of its whole list. They run before
+	## all passes, in the order of the calls of `write` and `records`.
+	records : Stage, List(U8) -> Stage
+	records = |s, list| {
+		{ now, out, side, draws, keys, spans } = s
+		{ now, out, side: side.concat(list.drop_first(4)), draws, keys, spans }
+	}
+
+	## Add draws to a phase. `f` sets the pipeline, the groups 1 to 3 and the buffers that its
+	## draws use, because the state of the draws before it is not known.
+	draw : Stage, Stage.Phase, (Stage.Draws -> Stage.Draws) -> Stage
+	draw = |s, phase, f| {
+		{ now, out, side, draws, keys, spans } = s
+		i = keys.len()
+		if !now.live {
+			{ now, out, side, draws, keys, spans }
+		} else if i >= max_items {
+			{ now: { ..now, dropped: now.dropped + 1 }, out, side, draws, keys, spans }
+		} else {
+			at = draws.len()
+			done = f(PhaseDraws.on(draws)).done()
+			span = at.shl_wrap(32).bitwise_or(done.len() - at)
+			{ now, out, side, draws: done, keys: keys.append(key_of(phase, i)), spans: spans.append(span) }
+		}
+	}
+
+	## End the turn: `commands` has the whole list.
+	finish : Stage -> Stage
+	finish = |s| {
+		{ now, out, side, draws, keys, spans } = s
+		if now.live {
+			sorted = in_order(keys)
+			{ now, out: assemble(now, out, side, draws, sorted, spans), side, draws, keys: sorted, spans }
+		} else {
+			{ now, out: out.concat(side), side, draws, keys, spans }
+		}
+	}
+
+	## The command list of the turn, for the frame loop of roc-boink.
+	commands : Stage -> List(U8)
+	commands = |s| s.out
+
+	## The items of `draw`, the bytes of the command list, and the rooms and items that were
+	## dropped in this turn.
+	stats : Stage -> { items : U32, bytes : U32, dropped : U32 }
+	stats = |s| { items: s.keys.len().to_u32_wrap(), bytes: s.out.len().to_u32_wrap(), dropped: s.now.dropped }
+
+	## The writer of a room or of a buffer write.
+	Bytes : RoomBytes
+
+	## The draws of one item.
+	Draws : PhaseDraws
+}
+
+# ---- Layouts
+
+view_size : U64
+view_size = 256
+
+view_slots : List(Gfx.Slot)
+view_slots = [{ binding: 0, stages: BothStages, kind: Uniform({ size: 256, dynamic: Bool.True }) }]
+
+lit_slots : List(Gfx.Slot)
+lit_slots = view_slots.concat([
+	{ binding: 1, stages: FragmentStage, kind: Uniform({ size: Lit.size.to_u32_wrap(), dynamic: Bool.True }) },
+	{ binding: 2, stages: FragmentStage, kind: TextureDepth },
+	{ binding: 3, stages: FragmentStage, kind: CompareSampler },
+])
+
+record_slots : List(Gfx.Slot)
+record_slots = [{ binding: 0, stages: VertexStage, kind: Storage({ stride: 16 }) }]
+
+prelude_of : Str -> Str
+prelude_of = |show| view_source |> Str.concat(light_source) |> Str.concat(show)
+
+# The format of a pipeline target that is the target of the stage, and that of the main pass.
+target_format : Stage.Config -> Gfx.Colour
+target_format = |c|
+	match c.target {
+		Surface => Screen
+		Image(_) => Rgba8
+	}
+
+main_format : Stage.Config -> Gfx.Colour
+main_format = |c|
+	match c.picture {
+		Hdr(_) => if (c.caps.rg11b10) Rg11b10Float else Rgba16Float
+		_ => target_format(c)
+	}
+
+# The same format for the textures of the main pass.
+texture_format : Stage.Config -> Gfx.Format
+texture_format = |c|
+	match main_format(c) {
+		Screen => Screen
+		Rgba8 => Rgba8
+		Rgba8Srgb => Rgba8Srgb
+		Rgba16Float => Rgba16Float
+		Rg11b10Float => Rg11b10Float
+	}
+
+main_scale : Stage.Config -> F32
+main_scale = |c|
+	match c.picture {
+		Hdr(h) => h.scale
+		_ => 1
+	}
+
+scaled : U32, F32 -> U32
+scaled = |side, scale| (side.to_f32() * scale).to_u32_wrap().max(1)
+
+# ---- The frame buffer
+
+# The contract word and the header of the one write. Frame offset 0 comes after them.
+head_bytes : U64
+head_bytes = 28
+
+# Where the rooms must end. After them come the lit block and the view of each cascade.
+room_end : Stage.Config -> U64
+room_end = |c|
+	match c.picture {
+		Flat => c.frame_bytes
+		_ => c.frame_bytes - 256 - 2560 - 4 * view_size
+	}
+
+no_room : Stage.Room
+no_room = { buffer: 0, offset: 0, bytes: 0 }
+
+no_sun : Lit.Sun
+no_sun = { toward: { x: 0, y: 1, z: 0 }, colour: Vec3.zero, casts: Bool.False }
+
+no_sky : Lit.Sky
+no_sky = { up: Vec3.zero, down: Vec3.zero }
+
+# Zeros until the frame offset is a multiple of `align`.
+pad : List(U8), U64 -> List(U8)
+pad = |b, align| {
+	past = (b.len() - head_bytes) % align.max(1)
+	if (past == 0) b else Put.zeros(b, align - past)
+}
+
+# `WriteBuffer` (0x0201) with the long header, whose length `end_write` sets.
+write_head : List(U8), U64, U64 -> List(U8)
+write_head = |b, buffer, offset| b |> Put.u32(0x0201) |> Put.u32(0) |> Put.id(buffer) |> Put.u64(offset) |> Put.u32(0)
+
+# Close the write whose header is at byte `at`. A write of no bytes goes away.
+end_write : List(U8), U64 -> List(U8)
+end_write = |b, at| {
+	bytes = b.len() - at - 24
+	if bytes == 0 {
+		b.drop_last(24)
+	} else {
+		count = (bytes + 3) // 4 * 4
+		Put.zeros(b, count - bytes) |> Put.patch(at + 4, (6 + count // 4).to_u32_wrap()) |> Put.patch(at + 20, count.to_u32_wrap())
+	}
+}
+
+view_of : Stage.Eye, Stage.Size, [NoShadows, Cascades(Lit.Cascades)] -> Stage.View
+view_of = |eye, size, shadows| {
+	wide = size.width.max(1).to_f32()
+	high = size.height.max(1).to_f32()
+	match eye {
+		Deep(c) => {
+			{ c0, c1, c2, .. } = Camera.view(c)
+			tan_y = Math.sin(c.fovy * 0.5) / Math.cos(c.fovy * 0.5)
+			tan_x = tan_y * wide / high
+			{
+				eye: c.eye,
+				right: { x: c0.x, y: c1.x, z: c2.x },
+				up: { x: c0.y, y: c1.y, z: c2.y },
+				forward: { x: -c0.z, y: -c1.z, z: -c2.z },
+				tan_x,
+				tan_y,
+				sec_x: Math.sqrt(1 + tan_x * tan_x),
+				sec_y: Math.sqrt(1 + tan_y * tan_y),
+				near: c.near,
+				far: c.far,
+				pixels: high * 0.5 / tan_y,
+				shadow_far: match shadows {
+					Cascades(s) => s.far
+					NoShadows => 0
+				},
+				deep: Bool.True,
+			}
+		}
+		Plane(p) => flat_view({ x: p.x, y: p.y, z: 0 }, size, p.zoom * size.scale)
+		Field(f) => flat_view({ x: f.width * 0.5, y: f.height * 0.5, z: 0 }, size, (wide / f.width).min(high / f.height))
+	}
+}
+
+flat_view : Vec3.Vec3, Stage.Size, F32 -> Stage.View
+flat_view = |eye, size, pixels| {
+	eye,
+	right: { x: 1, y: 0, z: 0 },
+	up: { x: 0, y: -1, z: 0 },
+	forward: { x: 0, y: 0, z: 1 },
+	tan_x: size.width.max(1).to_f32() * 0.5 / pixels,
+	tan_y: size.height.max(1).to_f32() * 0.5 / pixels,
+	sec_x: 1,
+	sec_y: 1,
+	near: 0,
+	far: 0,
+	pixels,
+	shadow_far: 0,
+	deep: Bool.False,
+}
+
+# The structure `View` of view.wgsl. The eye of a flat view lands on the clip position (`x`, `y`).
+put_view : List(U8), Stage.View, Stage.Size, F32, F32 -> List(U8)
+put_view = |b, v, size, x, y| {
+	sx = 1 / v.tan_x
+	sy = 1 / v.tan_y
+	matrix = if v.deep {
+		b
+			|> Put.vec4(v.right.x * sx, v.up.x * sy, 0, v.forward.x)
+			|> Put.vec4(v.right.y * sx, v.up.y * sy, 0, v.forward.y)
+			|> Put.vec4(v.right.z * sx, v.up.z * sy, 0, v.forward.z)
+			|> Put.vec4(0, 0, v.near, 0)
+	} else {
+		b
+			|> Put.vec4(sx, 0, 0, 0)
+			|> Put.vec4(0, -sy, 0, 0)
+			|> Put.vec4(0, 0, 0, 0)
+			|> Put.vec4(x, y, 0.5, 1)
+	}
+	put_facts(matrix, v, size)
+}
+
+# The part of `View` after the matrix.
+put_facts : List(U8), Stage.View, Stage.Size -> List(U8)
+put_facts = |b, v, size|
+	b
+		|> Put.vec3(v.eye, 0)
+		|> Put.vec4(size.width.max(1).to_f32(), size.height.max(1).to_f32(), size.scale, v.pixels)
+		|> Put.vec3(v.right, v.near)
+		|> Put.vec3(v.up, v.far)
+		|> Put.vec3(v.forward, if (v.deep) 1 else 0)
+		|> Put.zeros(112)
+
+# ---- The order of the draws
+
+# A key has the number of its item in 16 bits.
+max_items : U64
+max_items = 65536
+
+# The phase, then the inverted distance, then the number of the item. A key is unique.
+key_of : Stage.Phase, U64 -> U64
+key_of = |phase, i| {
+	(rank, nearness) = match phase {
+		Casters => (0.U64, 0.U64)
+		Opaque => (1, 0)
+		Sky => (2, 0)
+		# The bits of positive floats have the order of the floats. `max` gives 0 for NaN.
+		Blend(distance) => (3, 0x7F80_0000 - (if (distance > 0) distance.to_bits() else 0).to_u64())
+		Debug => (4, 0)
+		Over => (5, 0)
+		Screen => (6, 0)
+	}
+	rank.shl_wrap(56).bitwise_or(nearness.shl_wrap(16)).bitwise_or(i)
+}
+
+# The keys in rising order, in place: a heap sort, unless they are in order.
+in_order : List(U64) -> List(U64)
+in_order = |keys| {
+	n = keys.len()
+	if (is_rising(keys, 1)) keys else unheap(heap(keys, n // 2, n), n)
+}
+
+is_rising : List(U64), U64 -> Bool
+is_rising = |keys, i| if (i >= keys.len()) Bool.True else if (key_at(keys, i - 1) > key_at(keys, i)) Bool.False else is_rising(keys, i + 1)
+
+key_at : List(U64), U64 -> U64
+key_at = |keys, i| keys.get(i) ?? 0
+
+set_key : List(U64), U64, U64 -> List(U64)
+set_key = |keys, i, key| keys.set(i, key) ?? crash "stage: a key is outside the list"
+
+heap : List(U64), U64, U64 -> List(U64)
+heap = |keys, i, n| if (i == 0) keys else heap(sink(keys, i - 1, n), i - 1, n)
+
+unheap : List(U64), U64 -> List(U64)
+unheap = |keys, n|
+	if n < 2 {
+		keys
+	} else {
+		first = key_at(keys, 0)
+		last = key_at(keys, n - 1)
+		unheap(sink(keys |> set_key(0, last) |> set_key(n - 1, first), 0, n - 1), n - 1)
+	}
+
+# Move the key at `i` down until no child in the first `n` keys is larger.
+sink : List(U64), U64, U64 -> List(U64)
+sink = |keys, i, n| {
+	left = 2 * i + 1
+	if left >= n {
+		keys
+	} else {
+		child = if (left + 1 < n and key_at(keys, left + 1) > key_at(keys, left)) left + 1 else left
+		mine = key_at(keys, i)
+		theirs = key_at(keys, child)
+		if (mine >= theirs) keys else sink(keys |> set_key(i, theirs) |> set_key(child, mine), child, n)
+	}
+}
+
+# ---- The command list
+
+# Flags of `BeginPass`: do not store the colour, do not store the depth.
+drop_colour : U32
+drop_colour = 4
+
+drop_depth : U32
+drop_depth = 8
+
+end_pass : U32
+end_pass = 0x0001_0102
+
+# The list of a turn that draws: the frame buffer, the side records, the shadows, the main
+# pass, bloom, the display pass.
+assemble : Stage.Now, List(U8), List(U8), List(U8), List(U64), List(U64) -> List(U8)
+assemble = |now, out, side, draws, keys, spans| {
+	{ cfg, parts, sun, view, .. } = now
+	is_flat = cfg.picture == Flat
+	cascades = match cfg.shadows {
+		Cascades(c) => { ..c, count: if (sun.casts and view.deep) c.count else 0 }
+		NoShadows => { count: 0, size: 1, far: 0 }
+	}
+	cone = { forward: view.forward, tan_x: view.tan_x, tan_y: view.tan_y }
+	lit_start = if (is_flat) out else pad(out, 256)
+	lit_at = (lit_start.len() - head_bytes).to_u32_wrap()
+	views_start = if (is_flat) lit_start else pad(Lit.block(lit_start, sun, now.sky, cascades, cone), 256)
+	views_at = (views_start.len() - head_bytes).to_u32_wrap()
+	frame = put_cascades(views_start, 0, sun, cascades, cone, view)
+	written = end_write(frame, 4).concat(side)
+
+	shaded = if cascades.count > 0 {
+		Record.pass(written, { colour: 0, resolve: 0, flags: 0, clear: cfg.clear, depth: parts.atlas, clear_depth: 1 })
+			|> cast(0, cascades, views_at, parts.view_group, draws, keys, spans)
+			|> Put.u32(end_pass)
+	} else {
+		written
+	}
+
+	phases = |b, first, last| put_phases(b, draws, keys, spans, 0, first, last)
+	# The main pass draws into `into`, through the texture with many samples if there is one.
+	main = |b, into, clear|
+		if parts.colour == 0 {
+			Record.pass(b, { colour: into, resolve: 0, flags: drop_depth, clear, depth: parts.depth, clear_depth: 0 })
+		} else {
+			Record.pass(b, { colour: parts.colour, resolve: into, flags: drop_colour + drop_depth, clear, depth: parts.depth, clear_depth: 0 })
+		}
+
+	match cfg.picture {
+		Flat =>
+			Record.pass(shaded, { colour: parts.target, resolve: 0, flags: 0, clear: cfg.clear, depth: 0, clear_depth: 0 })
+				|> Record.view_group(parts.view_group, 0)
+				|> phases(rank_opaque, rank_over)
+				|> Record.view_group(parts.view_group, screen_view)
+				|> phases(rank_screen, rank_screen)
+				|> Put.u32(end_pass)
+
+		Direct =>
+			main(shaded, parts.target, cfg.clear)
+				|> Record.lit_group(parts.lit_group, 0, lit_at)
+				|> phases(rank_opaque, rank_over)
+				|> Record.lit_group(parts.lit_group, screen_view, lit_at)
+				|> phases(rank_screen, rank_screen)
+				|> Put.u32(end_pass)
+
+		Hdr(_) => {
+			world = main(shaded, parts.resolved, linear(cfg.clear))
+				|> Record.lit_group(parts.lit_group, 0, lit_at)
+				|> phases(rank_opaque, rank_debug)
+				|> Put.u32(end_pass)
+			glow = put_steps(world, parts.bloom, 0, parts.view_group)
+			put_step(glow, { target: parts.target, pipeline: parts.display.pipeline, group: parts.display.group }, parts.view_group)
+				|> phases(rank_over, rank_over)
+				|> Record.view_group(parts.view_group, screen_view)
+				|> phases(rank_screen, rank_screen)
+				|> Put.u32(end_pass)
+		}
+	}
+}
+
+# The ranks of the phases in `key_of`.
+rank_opaque : U64
+rank_opaque = 1
+
+rank_debug : U64
+rank_debug = 4
+
+rank_over : U64
+rank_over = 5
+
+rank_screen : U64
+rank_screen = 6
+
+# The offset of the view of `Screen` in the frame buffer.
+screen_view : U32
+screen_view = 256
+
+# The view block of each cascade.
+put_cascades : List(U8), U32, Lit.Sun, Lit.Cascades, Lit.Cone, Stage.View -> List(U8)
+put_cascades = |b, i, sun, c, cone, view|
+	if i >= c.count {
+		b
+	} else {
+		size = { width: c.size, height: c.size, scale: 1 }
+		Lit.matrix(b, i, sun, c, cone) |> put_facts(view, size) |> put_cascades(i + 1, sun, c, cone, view)
+	}
+
+# The casters, once for each cascade, in viewports side by side.
+cast : List(U8), U32, Lit.Cascades, U32, U64, List(U8), List(U64), List(U64) -> List(U8)
+cast = |b, i, c, views_at, group, draws, keys, spans|
+	if i >= c.count {
+		b
+	} else {
+		side = c.size.to_f32()
+		b
+			|> Put.u32(0x0007_0109)
+			|> Put.vec4(i.to_f32() * side, 0, side, side)
+			|> Put.f32(0)
+			|> Put.f32(1)
+			|> Record.view_group(group, views_at + view_size.to_u32_wrap() * i)
+			|> put_phases(draws, keys, spans, 0, 0, 0)
+			|> cast(i + 1, c, views_at, group, draws, keys, spans)
+	}
+
+# The draws of the phases `first` to `last`, in the order of the keys from key `i` on.
+put_phases : List(U8), List(U8), List(U64), List(U64), U64, U64, U64 -> List(U8)
+put_phases = |b, draws, keys, spans, i, first, last|
+	if i >= keys.len() {
+		b
+	} else {
+		key = key_at(keys, i)
+		rank = key.shr_zf_wrap(56)
+		if rank > last {
+			b
+		} else if rank < first {
+			put_phases(b, draws, keys, spans, i + 1, first, last)
+		} else {
+			span = key_at(spans, key.bitwise_and(0xFFFF))
+			item = draws.sublist({ start: span.shr_zf_wrap(32), len: span.bitwise_and(0xFFFF_FFFF) })
+			put_phases(b.concat(item), draws, keys, spans, i + 1, first, last)
+		}
+	}
+
+put_steps : List(U8), List(Stage.Step), U64, U64 -> List(U8)
+put_steps = |b, steps, i, view_group|
+	match steps.get(i) {
+		Ok(step) => put_step(b, step, view_group) |> Put.u32(end_pass) |> put_steps(steps, i + 1, view_group)
+		Err(_) => b
+	}
+
+# A pass with its triangle, not ended yet.
+put_step : List(U8), Stage.Step, U64 -> List(U8)
+put_step = |b, step, view_group|
+	Record.pass(b, { colour: step.target, resolve: 0, flags: 0, clear: { r: 0, g: 0, b: 0, a: 1 }, depth: 0, clear_depth: 0 })
+		|> Record.view_group(view_group, 0)
+		|> Record.pipeline(step.pipeline)
+		|> Record.group(1, step.group)
+		|> Record.draw({ vertices: 3, instances: 1, first_vertex: 0, first_instance: 0 })
+
+# An encoded colour in linear light, by a polynomial that is within 0.004 of the sRGB curve.
+linear : { r : F32, g : F32, b : F32, a : F32 } -> { r : F32, g : F32, b : F32, a : F32 }
+linear = |c| {
+	one = |x| x * (x * (x * 0.305306 + 0.6821711) + 0.0125229)
+	{ r: one(c.r), g: one(c.g), b: one(c.b), a: c.a }
+}
+
+# ---- Tests
+
+# The words of a list of bytes.
+words : List(U8) -> List(U32)
+words = |b| {
+	var $out = []
+	var $at = 0.U64
+	while $at < b.len() {
+		$out = $out.append(U32.from_le_bytes(b, $at) ?? crash "a list that is not whole words")
+		$at = $at + 4
+	}
+	$out
+}
+
+word_at : List(U8), U64 -> U32
+word_at = |b, i| U32.from_le_bytes(b, 4 * i) ?? 0
+
+# The records of a command list, each with its header. The contract word is checked.
+decode : List(U8) -> List(List(U32))
+decode = |b| {
+	all = words(b)
+	var $out = if (all.first() == Ok(1)) [] else crash "no contract word"
+	var $at = 1.U64
+	while $at < all.len() {
+		header = all.get($at) ?? 0
+		long = header < 65536
+		n = if (long) all.get($at + 1) ?? 0 else header.shr_zf_wrap(16)
+		record = all.sublist({ start: $at, len: n.to_u64() })
+		$out = if (n == 0 or record.len() != n.to_u64()) crash "a record with a wrong length" else $out.append(record)
+		$at = $at + n.to_u64()
+	}
+	$out
+}
+
+op_of : List(U32) -> U32
+op_of = |record| (record.first() ?? 0).bitwise_and(0xFFFF)
+
+ops : Stage -> List(U32)
+ops = |s| decode(s.commands()).map(op_of)
+
+# What a list draws: each pass as (colour, resolve, flags, depth), each group 0 with its
+# offsets, each viewport by its x, each pipeline.
+Seen : [Write(U32), Pass(U32, U32, U32, U32), End, View(U32, U32), LitView(U32, U32, U32), Left(F32), Pipeline(U32), Other(U32)]
+
+seen : Stage -> List(Seen)
+seen = |s| decode(s.commands()).keep_if(|r| !drawn(r)).map(
+	|r| {
+		at = |i| r.get(i) ?? 0
+		match op_of(r) {
+			0x0201 => Write(at(2))
+			0x0101 => Pass(at(1), at(2), at(3), at(8))
+			0x0102 => End
+			0x0104 => if (at(3) == 2) LitView(at(2), at(4), at(5)) else View(at(2), at(4))
+			0x0109 => Left(F32.from_bits(at(1)))
+			0x0103 => Pipeline(at(1))
+			op => Other(op)
+		}
+	},
+)
+
+# The draws, and the groups 1 to 3 that no test here looks at.
+drawn : List(U32) -> Bool
+drawn = |r| op_of(r) == 0x0107 or (op_of(r) == 0x0104 and (r.get(1) ?? 0) != 0)
+
+fake_parts : Stage.Parts
+fake_parts = { target: 1, colour: 2, depth: 3, resolved: 4, atlas: 5, frame: 6, view_group: 7, lit_group: 8, records: 9, display: { pipeline: 10, group: 11 }, bloom: [{ target: 12, pipeline: 13, group: 14 }, { target: 15, pipeline: 16, group: 17 }] }
+
+camera : Camera.Camera
+camera = Camera.look_at({ x: 0, y: 2, z: -10 }, { x: 0, y: 1, z: 0 })
+
+hd : Stage.Size
+hd = { width: 1600, height: 900, scale: 2 }
+
+daylight : Stage.Light
+daylight = Sun({ toward: { x: 0, y: 1, z: 0 }, colour: Vec3.one, casts: Bool.True })
+
+opened : Stage.Config, Stage.Eye -> Stage
+opened = |config, eye| Stage.new(config).install(fake_parts).turn().begin(eye, hd)
+
+tri : Stage.Draws, U64 -> Stage.Draws
+tri = |d, id| d.pipeline(id).draw({ vertices: 3, instances: 1, first_vertex: 0, first_instance: 0 })
+
+# One item in each phase, called in the wrong order. The pipelines name the phases.
+busy : Stage -> Stage
+busy = |s|
+	s
+		.draw(Screen, |d| tri(d, 107))
+		.draw(Over, |d| tri(d, 106))
+		.draw(Debug, |d| tri(d, 105))
+		.draw(Blend(5), |d| tri(d, 104))
+		.draw(Blend(9), |d| tri(d, 103))
+		.draw(Sky, |d| tri(d, 102))
+		.draw(Opaque, |d| tri(d, 101))
+		.draw(Casters, |d| tri(d, 100))
+
+wide_caps : Gfx.Caps
+wide_caps = { ..Stage.flat.caps, rg11b10: Bool.True, texture_2d: 4096 }
+
+# The whole order of a frame: the frame buffer, side writes and records, the cascades, the main
+# pass, bloom, the display pass. The lit block is at 512 and the cascades are after it.
+expect seen(busy(opened(Stage.solid, Deep(camera)).light(daylight)).write({ buffer: 50, offset: 0 }, |b| b.u32(1)).records([1, 0, 0, 0, 0x02, 0x04, 1, 0]).finish()) == [
+	Write(6),
+	Write(50),
+	Other(0x0402),
+	Pass(0, 0, 0, 5),
+	Left(0),
+	View(7, 3072),
+	Pipeline(100),
+	Left(2048),
+	View(7, 3328),
+	Pipeline(100),
+	Left(4096),
+	View(7, 3584),
+	Pipeline(100),
+	End,
+	Pass(2, 4, 12, 3),
+	LitView(8, 0, 512),
+	Pipeline(101),
+	Pipeline(102),
+	Pipeline(103),
+	Pipeline(104),
+	Pipeline(105),
+	End,
+	Pass(12, 0, 0, 0),
+	View(7, 0),
+	Pipeline(13),
+	End,
+	Pass(15, 0, 0, 0),
+	View(7, 0),
+	Pipeline(16),
+	End,
+	Pass(1, 0, 0, 0),
+	View(7, 0),
+	Pipeline(10),
+	Pipeline(106),
+	View(7, 256),
+	Pipeline(107),
+	End,
+]
+
+expect seen(busy(opened(Stage.light_solid, Deep(camera)).light(daylight)).finish()) == [
+	Write(6),
+	Pass(0, 0, 0, 5),
+	Left(0),
+	View(7, 3072),
+	Pipeline(100),
+	Left(1024),
+	View(7, 3328),
+	Pipeline(100),
+	End,
+	Pass(2, 1, 12, 3),
+	LitView(8, 0, 512),
+	Pipeline(101),
+	Pipeline(102),
+	Pipeline(103),
+	Pipeline(104),
+	Pipeline(105),
+	Pipeline(106),
+	LitView(8, 256, 512),
+	Pipeline(107),
+	End,
+]
+
+# `Flat` has one pass, and it does not draw the casters.
+expect seen(busy(opened(Stage.flat, Plane({ x: 0, y: 0, zoom: 1 })).light(daylight)).finish()) == [
+	Write(6),
+	Pass(1, 0, 0, 0),
+	View(7, 0),
+	Pipeline(101),
+	Pipeline(102),
+	Pipeline(103),
+	Pipeline(104),
+	Pipeline(105),
+	Pipeline(106),
+	View(7, 256),
+	Pipeline(107),
+	End,
+]
+
+# With one sample, the main pass draws straight into its target.
+expect {
+	s = Stage.new({ ..Stage.light_solid, samples: 1 }).install({ ..fake_parts, colour: 0 }).turn().begin(Deep(camera), hd).finish()
+	seen(s) == [Write(6), Pass(1, 0, 8, 3), LitView(8, 0, 512), LitView(8, 256, 512), End]
+}
+
+# No shadow pass without a sun that casts, and none for a flat view.
+expect {
+	passes = |s| ops(s.finish()).count_if(|op| op == 0x0101)
+	dim = Sun({ toward: { x: 0, y: 1, z: 0 }, colour: Vec3.one, casts: Bool.False })
+	passes(opened(Stage.light_solid, Deep(camera))) == 1
+		and passes(opened(Stage.light_solid, Deep(camera)).light(dim)) == 1
+		and passes(opened(Stage.light_solid, Field({ width: 10, height: 10 })).light(daylight)) == 1
+		and passes(opened(Stage.light_solid, Deep(camera)).light(daylight)) == 2
+}
+
+# The sun of a frame does not stay for the next one.
+expect ops(opened(Stage.light_solid, Deep(camera)).light(daylight).finish().turn().begin(Deep(camera), hd).finish()).count_if(|op| op == 0x0101) == 1
+
+# A turn with no `begin`, or before `install`, has the side records only.
+expect {
+	side = |s| seen(busy(s).write({ buffer: 50, offset: 8 }, |b| b.u32(1)).records([1, 0, 0, 0, 0x02, 0x04, 1, 0]).finish()) == [Write(50), Other(0x0402)]
+	side(Stage.new(Stage.solid).turn().begin(Deep(camera), hd)) and side(Stage.new(Stage.solid).install(fake_parts).turn()) and side(opened(Stage.solid, Deep(camera)).finish().turn())
+}
+
+expect {
+	(s, room) = Stage.new(Stage.flat).install(fake_parts).turn().room(16, |b| b.u32(1))
+	room.bytes == 0 and s.left() == 0 and words(s.finish().commands()) == [1]
+}
+
+# A second `begin` in a turn does nothing.
+expect {
+	s = opened(Stage.flat, Plane({ x: 0, y: 0, zoom: 1 }))
+	s.begin(Plane({ x: 9, y: 9, zoom: 1 }), hd).finish().commands() == s.finish().commands()
+}
+
+# Rooms: aligned offsets, a dropped room in the middle, and the bytes at their offsets.
+expect {
+	s0 = opened({ ..Stage.flat, frame_bytes: 8192 }, Field({ width: 800, height: 600 }))
+	(s1, a) = s0.room(16, |b| b.two(1, 2).f32(1))
+	(s2, b) = s1.room(256, |x| x.list(List.repeat(0, 9000)))
+	(s3, c) = s2.room(48, |x| x.two(5, 6))
+	list = s3.finish().commands()
+	a == { buffer: 6, offset: 512, bytes: 12 }
+		and b.bytes == 0
+		and c == { buffer: 6, offset: 528, bytes: 8 }
+		and s3.stats().dropped == 1
+		and s3.left() == 8192 - 536
+		and word_at(list, 7 + 128) == 1
+		and word_at(list, 7 + 129) == 2
+		and word_at(list, 7 + 132) == 5
+		and word_at(list, 7 + 133) == 6
+		# The byte count of the one write.
+		and word_at(list, 6) == 536
+		and s3.finish().turn().stats().dropped == 0
+}
+
+# A room can take exactly what is left, and not one byte more.
+expect [Stage.flat, Stage.solid].fold(
+	Bool.True,
+	|ok, config| {
+		s = opened({ ..config, frame_bytes: 8192 }, Deep(camera)).light(daylight)
+		left = s.left()
+		(full, all) = s.room(4, |b| b.list(List.repeat(0, left)))
+		(_, more) = s.room(4, |b| b.list(List.repeat(0, left + 1)))
+		# The parts of the stage after the rooms also fit into the buffer.
+		ok and all.bytes == left and full.left() == 0 and more.bytes == 0 and word_at(full.finish().commands(), 6) <= 8192
+	},
+)
+
+# Side writes: the offset, whole words, and no record for no bytes.
+expect {
+	s = Stage.new(Stage.flat).turn()
+		.write({ buffer: 5, offset: 0x1_0000_0002 }, |b| b.list([1, 2, 3, 4, 5]))
+		.write({ buffer: 6, offset: 0 }, |b| b)
+		.write({ buffer: 7, offset: 4 }, |b| b.u32(9))
+	words(s.finish().commands()) == [1, 0x0201, 8, 5, 2, 1, 8, 0x0403_0201, 5, 0x0201, 7, 7, 4, 0, 4, 9]
+}
+
+Mail :: List(U8).{
+	append_to : Mail, U64, U32, List(U8) -> List(U8)
+	append_to = |Mail.(m), at, count, into| into.concat(m.sublist({ start: at, len: count.to_u64() }))
+}
+
+expect {
+	s = Stage.new(Stage.flat).turn().write({ buffer: 5, offset: 0 }, |b| b.mail(Mail.([1, 2, 3, 4, 5, 6]), 1, 4))
+	words(s.finish().commands()) == [1, 0x0201, 7, 5, 0, 0, 4, 0x0504_0302]
+}
+
+# The words of each draw record, as in the tests of `core.Encoder`.
+expect {
+	s = opened(Stage.flat, Plane({ x: 0, y: 0, zoom: 1 })).draw(
+		Opaque,
+		|d|
+			d
+				.pipeline(13)
+				.group(0, 99)
+				.group(4, 99)
+				.group(2, 14)
+				.vertices(2, { buffer: 7, offset: 0x1_0000_0002 })
+				.indices({ buffer: 7, offset: 4 }, Index16)
+				.indices({ buffer: 9, offset: 0 }, Index32)
+				.draw({ vertices: 3, instances: 2, first_vertex: 4, first_instance: 5 })
+				.draw_indexed({ indices: 36, instances: 2, first_index: 3, base_vertex: -1, first_instance: 4 })
+				.draw_indexed_indirect({ args: 7, offset: 20 }),
+	)
+	decode(s.finish().commands()).sublist({ start: 3, len: 8 }) == [
+		[0x0002_0103, 13],
+		[0x0004_0104, 2, 14, 0],
+		[0x0005_0105, 2, 7, 2, 1],
+		[0x0005_0106, 7, 16, 4, 0],
+		[0x0005_0106, 9, 32, 0, 0],
+		[0x0005_0107, 3, 2, 4, 5],
+		[0x0006_0108, 36, 2, 3, 0xFFFF_FFFF, 4],
+		[0x0004_010C, 7, 20, 0],
+	]
+}
+
+# Far draws first, equal distances in call order, a distance below 0 or NaN last.
+expect {
+	distances = [2, 0, F32.nan, 9, 2, -4, 1000000, 9]
+	s = distances.fold_with_index(opened(Stage.flat, Plane({ x: 0, y: 0, zoom: 1 })), |s0, x, i| s0.draw(Blend(x), |d| tri(d, 100 + i)))
+	seen(s.finish()).drop_first(3).take_first(8) == [106, 103, 107, 100, 104, 101, 102, 105].map(|p| Pipeline(p))
+}
+
+# The sort against the sort of the standard library, for lists of 0 to 60 keys.
+expect {
+	var $n = 0.U64
+	var $ok = Bool.True
+	while $n < 60 {
+		keys = List.repeat(0.U64, $n).map_with_index(|_, i| (i * 7919 + $n * 31) % 101)
+		$ok = $ok and in_order(keys) == keys.sort_with(|a, b| if (a < b) Before else if (a > b) After else Same)
+		$n = $n + 1
+	}
+	$ok
+}
+
+# Items over the limit are dropped and counted.
+expect {
+	var $s = opened(Stage.flat, Plane({ x: 0, y: 0, zoom: 1 }))
+	var $i = 0.U64
+	while $i < max_items + 2 {
+		$s = $s.draw(Opaque, |d| d)
+		$i = $i + 1
+	}
+	$s.stats().items == 65536 and $s.stats().dropped == 2
+}
+
+float_at : List(U8), U64 -> F32
+float_at = |b, i| F32.from_bits(word_at(b, i))
+
+# Where the view at word `first` of the frame buffer puts a point: pixels from the top left.
+lands : Stage, U64, Vec3.Vec3 -> { x : F32, y : F32, depth : F32 }
+lands = |s, first, p| {
+	list = s.finish().commands()
+	at = |i| float_at(list, 7 + first + i)
+	d = { x: p.x - at(16), y: p.y - at(17), z: p.z - at(18) }
+	row = |r| at(r) * d.x + at(4 + r) * d.y + at(8 + r) * d.z + at(12 + r)
+	w = row(3)
+	{ x: (row(0) / w + 1) * 800, y: (1 - row(1) / w) * 450, depth: row(2) / w }
+}
+
+near_to : F32, F32 -> Bool
+near_to = |a, b| (a - b).abs() < 0.01
+
+# The perspective view agrees with `Camera.project`. The depth is 1 at `near` and falls.
+expect {
+	cam = { ..Camera.look_at({ x: 3, y: 5, z: 8 }, { x: -1, y: 0.5, z: 0 }), up: { x: 0.2, y: 1, z: 0.1 } }
+	s = opened(Stage.solid, Deep(cam))
+	[{ x: 0, y: 0, z: 0 }, { x: 2, y: 1, z: -3 }, { x: -4, y: 0, z: 2 }].fold(
+		Bool.True,
+		|ok, p| {
+			got = lands(s, 0, p)
+			ok and match Camera.project(cam, p, { width: 1600, height: 900 }) {
+				Screen(want) => near_to(got.x, want.x) and near_to(got.y, want.y) and got.depth > 0 and got.depth < 1
+				Behind => Bool.False
+			}
+		},
+	)
+}
+
+expect {
+	cam = Camera.look_at(Vec3.zero, { x: 0, y: 0, z: 1 })
+	s = opened(Stage.solid, Deep(cam))
+	near_to(lands(s, 0, { x: 0, y: 0, z: cam.near }).depth, 1) and lands(s, 0, { x: 0, y: 0, z: 1 }).depth > lands(s, 0, { x: 0, y: 0, z: 2 }).depth
+}
+
+# A camera that looks straight down has a view.
+expect {
+	v = Stage.eye_of(opened(Stage.solid, Deep(Camera.look_at({ x: 0, y: 9, z: 0 }, Vec3.zero))))
+	near_to(Vec3.length(v.right), 1) and near_to(Vec3.length(v.up), 1) and near_to(v.forward.y, -1)
+}
+
+# `Field` is whole and in the middle: 400 x 300 on 1600 x 900 has 3 pixels a unit. `z` has no
+# effect. `Plane` counts CSS pixels, which are 2 device pixels here, and so does `Screen`.
+expect {
+	field = opened(Stage.flat, Field({ width: 400, height: 300 }))
+	plane = opened(Stage.flat, Plane({ x: 10, y: 20, zoom: 4 }))
+	lands(field, 0, { x: 0, y: 0, z: 7 }) == { x: 200, y: 0, depth: 0.5 }
+		and Stage.eye_of(field).pixels == 3
+		and lands(plane, 0, { x: 11, y: 21, z: 0 }) == { x: 808, y: 458, depth: 0.5 }
+		and lands(plane, 64, { x: 0, y: 0, z: 0 }) == { x: 0, y: 0, depth: 0.5 }
+		and lands(plane, 64, { x: 800, y: 450, z: 0 }) == { x: 1600, y: 900, depth: 0.5 }
+}
+
+# The facts after the matrix and the eye: the size, the axes, near, far and the kind of view.
+expect {
+	list = opened(Stage.flat, Plane({ x: 10, y: 20, zoom: 4 })).commands()
+	facts = List.repeat(0.F32, 20).map_with_index(|_, i| float_at(list, 7 + 16 + i))
+	facts == [10, 20, 0, 0, 1600, 900, 2, 8, 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0]
+}
+
+# Culling of spheres, deep and flat.
+expect {
+	v = Stage.eye_of(opened(Stage.solid, Deep(Camera.look_at(Vec3.zero, { x: 0, y: 0, z: 1 }))))
+	f = Stage.eye_of(opened(Stage.flat, Field({ width: 400, height: 300 })))
+	Stage.sees(v, { x: 0, y: 0, z: 10 }, 1)
+		and !Stage.sees(v, { x: 0, y: 0, z: -10 }, 1)
+		and Stage.sees(v, { x: 0, y: 0, z: -10 }, 11)
+		and !Stage.sees(v, { x: 40, y: 0, z: 10 }, 1)
+		and !Stage.sees(v, { x: 0, y: 20, z: 10 }, 1)
+		and !Stage.sees(v, { x: 0, y: 0, z: 2000 }, 1)
+		and Stage.sees(f, { x: 1, y: 1, z: 50 }, 0)
+		and !Stage.sees(f, { x: 200, y: 310, z: 0 }, 5)
+		and Stage.sees(f, { x: 200, y: 310, z: 0 }, 11)
+}
+
+# The lit block has the sun, and the count of cascades in its fourth word.
+expect {
+	list = opened(Stage.light_solid, Deep(camera)).light(daylight).light(Ambient({ up: { x: 0.25, y: 0.5, z: 0.75 }, down: Vec3.zero })).finish().commands()
+	[0.U64, 1, 2, 3, 4, 7, 8, 9, 10].map(|i| float_at(list, 7 + 128 + i)) == [0, 1, 0, 2, 1, 1024, 0.25, 0.5, 0.75]
+}
+
+format_of : Stage.Config, Stage.Phase -> List(Gfx.Colour)
+format_of = |c, phase| Stage.fit_of(c, phase, Replace).color_targets.map(|t| t.format)
+
+# The format of the main pass of `Hdr` depends on the caps, for the pipelines and the textures.
+expect {
+	poor = Stage.fit(Stage.solid, { ..wide_caps, rg11b10: Bool.False })
+	rich = Stage.fit(Stage.solid, wide_caps)
+	formats = |c| Stage.kit(c).textures.map(|t| t.format)
+	format_of(poor, Opaque) == [Rgba16Float]
+		and format_of(rich, Opaque) == [Rg11b10Float]
+		and formats(poor) == [Depth32, Depth32, Rgba16Float, Rgba16Float]
+		and formats(rich) == [Depth32, Depth32, Rg11b10Float, Rg11b10Float]
+		and format_of(rich, Screen) == [Screen]
+}
+
+# A texture of the app as the target: its format and its size in place of those of the surface.
+expect {
+	c = { ..Stage.light_solid, target: Image({ width: 300, height: 200 }) }
+	size = Fixed({ width: 300, height: 200 })
+	half = Stage.kit({ ..Stage.solid, picture: Hdr({ bloom: Bool.False, scale: 0.5 }), target: Image({ width: 300, height: 200 }) })
+	format_of(c, Opaque) == [Rgba8]
+		and format_of({ ..c, picture: Flat }, Screen) == [Rgba8]
+		and Stage.kit(c).textures.drop_first(1).map(|t| (t.size, t.format, t.samples)) == [(size, Depth32, 4), (size, Rgba8, 4)]
+		and half.textures.drop_first(1).map(|t| t.size) == List.repeat(Fixed({ width: 150, height: 100 }), 3)
+}
+
+# The multisampled texture of `Direct` has the format of the surface that it resolves to.
+expect Stage.kit(Stage.light_solid).textures.map(|t| (t.size, t.format, t.samples)) == [(Fixed({ width: 2048, height: 1024 }), Depth32, 1), (Follow(1), Depth32, 4), (Follow(1), Screen, 4)]
+
+# What each phase needs, for each picture.
+expect {
+	fact = |c, phase| {
+		f = Stage.fit_of(c, phase, Premultiplied)
+		(f.depth, f.samples, f.group0.len(), f.color_targets.len())
+	}
+	test = |write| Depth({ compare: GreaterEqual, write })
+	casters = (Depth({ compare: LessEqual, write: Bool.True }), 1, 1, 0)
+	[Casters, Opaque, Sky, Blend(1), Debug, Over, Screen].map(|p| fact(Stage.solid, p)) == [casters, (test(Bool.True), 4, 4, 1), (test(Bool.False), 4, 4, 1), (test(Bool.False), 4, 4, 1), (test(Bool.False), 4, 4, 1), (NoDepth, 1, 1, 1), (NoDepth, 1, 1, 1)]
+		and [Opaque, Blend(1), Over].map(|p| fact(Stage.light_solid, p)) == [(test(Bool.True), 4, 4, 1), (test(Bool.False), 4, 4, 1), (Depth({ compare: Always, write: Bool.False }), 4, 4, 1)]
+		and [Opaque, Over, Screen].map(|p| fact(Stage.flat, p)) == List.repeat((NoDepth, 1, 1, 1), 3)
+}
+
+# The output functions of the prelude follow the phase.
+expect {
+	ends = |c, phase, text| Stage.fit_of(c, phase, Replace).prelude.ends_with(text)
+	ends(Stage.solid, Opaque, show_hdr) and ends(Stage.solid, Over, show_flat) and ends(Stage.light_solid, Blend(1), show_direct) and ends(Stage.light_solid, Screen, show_flat) and ends(Stage.flat, Opaque, show_flat)
+}
+
+# `fit` lowers what the device or the picture cannot do.
+expect {
+	big = { ..Stage.solid, shadows: Cascades({ count: 9, size: 4096, far: 50 }), samples: 3, frame_bytes: 1 }
+	c = Stage.fit(big, wide_caps)
+	f = Stage.fit({ ..big, picture: Flat, frame_bytes: 9999 }, wide_caps)
+	c.shadows == Cascades({ count: 4, size: 1024, far: 50 })
+		and (c.samples, c.frame_bytes, c.caps) == (4, 8192, wide_caps)
+		and (f.shadows, f.samples, f.frame_bytes) == (NoShadows, 1, 9996)
+		and Stage.fit({ ..big, shadows: Cascades({ count: 0, size: 9, far: 9 }) }, wide_caps).shadows == NoShadows
+}
+
+# The parts of each picture from the handles in the order of the kit.
+expect {
+	handles = |c| {
+		k = Stage.kit(c)
+		from = |base, n| List.repeat(0.U64, n).map_with_index(|_, i| base + i)
+		{ pipelines: from(100, k.shapes.len()), buffers: from(200, k.buffers.len()), textures: from(300, k.textures.len()), samplers: from(400, k.samplers.len()), groups: from(500, k.groups.len()) }
+	}
+	parts = |c| Stage.parts(c, 9, handles(c))
+	base = { ..Stage.no_parts, target: 9, frame: 200, view_group: 500, records: 501 }
+	parts(Stage.solid) == { ..base, atlas: 300, depth: 301, resolved: 302, colour: 303, lit_group: 502, display: { pipeline: 102, group: 503 } }
+		and parts({ ..Stage.solid, samples: 1 }) == { ..base, atlas: 300, depth: 301, resolved: 302, colour: 0, lit_group: 502, display: { pipeline: 102, group: 503 } }
+		and parts(Stage.light_solid) == { ..base, atlas: 300, depth: 301, resolved: 0, colour: 302, lit_group: 502, display: { pipeline: 0, group: 0 } }
+		and parts(Stage.flat) == base
+}
+
+# Each group of a kit has one entry for each slot of its shape.
+expect [Stage.flat, Stage.light_solid, Stage.solid].fold(
+	Bool.True,
+	|ok, c| {
+		k = Stage.kit(c)
+		k.groups.fold(
+			ok,
+			|ok1, g| {
+				slots = match k.shapes.get(g.shape) {
+					Ok(shape) => (shape.groups.get(g.group.to_u64()) ?? []).len()
+					Err(_) => 0
+				}
+				ok1 and slots > 0 and slots == g.entries.len()
+			},
+		)
+	},
+)
+
+# The clear colour of `Hdr` is linear.
+expect {
+	c = linear({ r: 0, g: 0.5, b: 1, a: 0.5 })
+	near_to(c.r, 0) and near_to(c.g, 0.214) and near_to(c.b, 1) and c.a == 0.5
+}

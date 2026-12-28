@@ -1,0 +1,4 @@
+description = "The frame of a game: passes, camera, light, one frame buffer and the shader prelude"
+tags = ["render", "webgpu", "shader", "game"]
+license = "UPL-1.0"
+docs = "https://github.com/Karakatiza666/rocconstein/tree/main/packages/stage"

@@ -7,7 +7,7 @@
 // and the red sprite over the 3D pass; seven indexed draws in each drawing turn (one for each
 // built-in model, one for the stream, one for the flag) and two other draws (the line and the
 // sprite); at most 2 allocations a turn (the model box and the reports list of the check host)
-// 2 of `Kit`) and the command list
+// and the command list
 // keeps its place; after a resize of the canvas, the same depth test on the new target with its new
 // depth texture; no page error. Exit 1 on a failed check.
 import http from 'node:http';

@@ -13,7 +13,7 @@ import stage.Stage
 #
 # | Case | Name | What a turn runs |
 # | --- | --- | --- |
-# | 0 | hdr | the passes of `Hdr` with 3 cascades, a room of `n` records, 100 draws that need a sort, a side write and records of an encoder |
+# | 0 | hdr | the passes of `Hdr` with 3 cascades, 32 lamps, a room of `n` records, 100 draws that need a sort, a side write and records of an encoder |
 # | 1 | direct | the same with `Direct` |
 # | 2 | flat | the same with `Flat` |
 # | 3 | dropped | `Flat` with a frame buffer that is too small for the `n` records |
@@ -44,9 +44,9 @@ turn = |{ stage, records, bytes: _, n }, case| {
 	s1 = if case == 4 {
 		s0
 	} else {
-		s0
+		lamps(s0
 			.begin(Deep(Camera.look_at({ x: 0, y: 2, z: -9 }, { x: 0, y: 0, z: 0 })), { width: 1600, height: 900, scale: 2 })
-			.light(Sun({ toward: { x: 1, y: 2, z: 0 }, colour: { x: 1, y: 1, z: 1 }, casts: True }))
+			.light(Sun({ toward: { x: 1, y: 2, z: 0 }, colour: { x: 1, y: 1, z: 1 }, casts: True })), 0)
 	}
 	(s2, room) = s1.room(32, |b| fill(b, n))
 	s3 = draws(s2, 0, room.offset.to_u32_wrap())
@@ -58,6 +58,16 @@ turn = |{ stage, records, bytes: _, n }, case| {
 	}
 	{ stage: s4, records, bytes: stats.bytes, n }
 }
+
+lamps : Stage, U32 -> Stage
+lamps = |s, i|
+	if i == 32 {
+		s
+	} else {
+		at = { x: i.to_f32() - 16, y: 1, z: 4 }
+		lamp = if (i % 2 == 0) Point({ at, range: 5, colour: { x: 1, y: 1, z: 1 } }) else Spot({ at, range: 5, colour: { x: 1, y: 1, z: 1 }, toward: { x: 0, y: -1, z: 0 }, inner: 0.3, outer: 0.5 })
+		lamps(s.light(lamp), i + 1)
+	}
 
 fill : Stage.Bytes, U64 -> Stage.Bytes
 fill = |b, n| if (n == 0) b else fill(b.two(1, 2).two(3, 4).two(5, 6).two(7, 8), n - 1)

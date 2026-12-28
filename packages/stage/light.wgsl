@@ -43,19 +43,53 @@ struct Surface {
   occlusion : f32,
 };
 
-// The part of the sunlight that reaches a point, 0 to 1.
+// The part of the sunlight that reaches a point, 0 to 1. `normal` has length 1.
 fn sun_shadow(at : vec3<f32>, normal : vec3<f32>) -> f32 {
-  let count = lit.sun.w;
+  let count = u32(lit.sun.w);
   let from_eye = at - view.eye.xyz;
   let depth = dot(from_eye, view.forward.xyz);
-  if (count < 1.0 || depth > lit.splits.w) {
+  if (count == 0u || depth >= lit.splits.w) {
     return 1.0;
   }
-  let i = min(dot(step(lit.splits, vec4<f32>(depth)), vec4<f32>(1.0)), count - 1.0);
-  let p = lit.cascades[u32(i)] * vec4<f32>(from_eye, 1.0);
-  let edge = 0.5 / lit.sun_colour.w;
-  let uv = clamp(vec2<f32>(0.5 + 0.5 * p.x, 0.5 - 0.5 * p.y), vec2<f32>(edge), vec2<f32>(1.0 - edge));
-  return textureSampleCompareLevel(shadow_atlas, shadow_sampler, vec2<f32>((uv.x + i) / count, uv.y), p.z);
+  let i = min(u32(dot(step(lit.splits, vec4<f32>(depth)), vec4<f32>(1.0))), count - 1u);
+  let near = cascade_shadow(i, from_eye, normal);
+  // The last tenth of a cascade blends into the next one, and that of the last one into light.
+  let blend = 10.0 * depth / lit.splits[i] - 9.0;
+  if (blend <= 0.0) {
+    return near;
+  }
+  if (i + 1u == count) {
+    return mix(near, 1.0, blend);
+  }
+  return mix(near, cascade_shadow(i + 1u, from_eye, normal), blend);
+}
+
+// The same from one cascade: a tent of 3 x 3 texels from 4 filtered samples (Castano, "Shadow
+// Mapping Summary", 2013). `from_eye` is relative to the eye.
+fn cascade_shadow(i : u32, from_eye : vec3<f32>, normal : vec3<f32>) -> f32 {
+  let side = lit.sun_colour.w;
+  let to_map = lit.cascades[i];
+  // The length of a row is 2 / the width of the cascade in units.
+  let texel = 2.0 / (side * length(vec3<f32>(to_map[0].x, to_map[1].x, to_map[2].x)));
+  // The filter reads 2 texels to each side. On a face at a slant to the sun these are at other
+  // depths, so the point moves out of the face.
+  let facing = dot(normal, lit.sun.xyz);
+  let slant = sqrt(max(1.0 - facing * facing, 0.0));
+  let p = to_map * vec4<f32>(from_eye + normal * (texel * 2.0 * slant), 1.0);
+
+  let at = clamp(vec2<f32>(0.5 + 0.5 * p.x, 0.5 - 0.5 * p.y) * side, vec2<f32>(2.0), vec2<f32>(side - 2.0));
+  let base = floor(at + 0.5);
+  let part = at + 0.5 - base;
+  let low_weight = 3.0 - 2.0 * part;
+  let high_weight = 1.0 + 2.0 * part;
+  let low = base - 0.5 + (2.0 - part) / low_weight - 1.0;
+  let high = base - 0.5 + part / high_weight + 1.0;
+  let origin = vec2<f32>(f32(i) * side, 0.0);
+  let size = vec2<f32>(textureDimensions(shadow_atlas));
+  return (low_weight.x * low_weight.y * textureSampleCompareLevel(shadow_atlas, shadow_sampler, (origin + low) / size, p.z)
+    + high_weight.x * low_weight.y * textureSampleCompareLevel(shadow_atlas, shadow_sampler, (origin + vec2<f32>(high.x, low.y)) / size, p.z)
+    + low_weight.x * high_weight.y * textureSampleCompareLevel(shadow_atlas, shadow_sampler, (origin + vec2<f32>(low.x, high.y)) / size, p.z)
+    + high_weight.x * high_weight.y * textureSampleCompareLevel(shadow_atlas, shadow_sampler, (origin + high) / size, p.z)) / 16.0;
 }
 
 // The light that one source sends to the eye. White light of colour 1 straight onto a white
@@ -78,12 +112,45 @@ fn light_from(s : Surface, to_eye : vec3<f32>, to_light : vec3<f32>, colour : ve
   return (s.base * (1.0 - s.metal) + fresnel * spread * visible) * colour * facing;
 }
 
+// The light of all lamps on a surface. `to_eye` has length 1.
+fn light_lamps(s : Surface, to_eye : vec3<f32>) -> vec3<f32> {
+  if (lit.lamp_count == 0u) {
+    return vec3<f32>(0.0);
+  }
+  let from_eye = s.at - view.eye.xyz;
+  let depth = select(1.0, dot(from_eye, view.forward.xyz), view.forward.w > 0.5);
+  let place = vec2<f32>(dot(from_eye, view.right.xyz) / lit.tan_x, -dot(from_eye, view.up.xyz) / lit.tan_y) / depth;
+  let tile = vec2<u32>(clamp((place * 0.5 + 0.5) * vec2<f32>(16.0, 9.0), vec2<f32>(0.0), vec2<f32>(15.0, 8.0)));
+  let i = tile.y * 16u + tile.x;
+  var mask = lit.tiles[i / 4u][i % 4u];
+  var sum = vec3<f32>(0.0);
+  while (mask != 0u) {
+    let lamp = lit.lamps[firstTrailingBit(mask)];
+    mask &= mask - 1u;
+    let away = lamp.at.xyz - from_eye;
+    let distance2 = max(dot(away, away), 0.0001);
+    // The inverse square, brought to 0 at the range.
+    let far = distance2 / (lamp.at.w * lamp.at.w);
+    let fade = clamp(1.0 - far * far, 0.0, 1.0);
+    let to_light = away * inverseSqrt(distance2);
+    let cone = clamp((dot(-to_light, lamp.toward.xyz) - lamp.colour.w) / max(lamp.toward.w - lamp.colour.w, 0.0001), 0.0, 1.0);
+    let strength = fade * fade * cone * cone / max(distance2, 0.01);
+    if (strength > 0.0) {
+      sum += light_from(s, to_eye, to_light, lamp.colour.rgb * strength);
+    }
+  }
+  return sum;
+}
+
 // All light of the frame on a surface, in linear light. Give the result to `show_light`.
 fn light_surface(s : Surface) -> vec3<f32> {
   let to_eye = normalize(view.eye.xyz - s.at);
   let sky = mix(lit.sky_down.rgb, lit.sky_up.rgb, 0.5 + 0.5 * s.normal.y);
   let f0 = mix(vec3<f32>(0.04), s.base, s.metal);
   let from_sky = (s.base * (1.0 - s.metal) + f0) * sky * s.occlusion;
-  let from_sun = light_from(s, to_eye, lit.sun.xyz, lit.sun_colour.rgb);
-  return from_sky + from_sun * sun_shadow(s.at, s.normal);
+  var light = from_sky + light_lamps(s, to_eye);
+  if (dot(s.normal, lit.sun.xyz) > 0.0) {
+    light += light_from(s, to_eye, lit.sun.xyz, lit.sun_colour.rgb) * sun_shadow(s.at, s.normal);
+  }
+  return light;
 }

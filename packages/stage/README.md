@@ -36,7 +36,9 @@ A turn that draws nothing leaves out `begin`. Its list has the side writes and t
 | `Direct` | shadows, main | encoded colour, tone mapped in the shader. Blending happens after tone mapping |
 | `Hdr` | shadows, main, bloom, display | linear light in `Rg11b10Float`, or in `Rgba16Float` if the device lacks `rg11b10` |
 
-`Flat` ignores the lights and the shadows. The shadow pass runs when the config has cascades, the eye is `Deep`, and the sun has `casts`.
+`Flat` ignores the lights, the lamps and the shadows. The shadow pass runs when the config has cascades, the eye is `Deep`, and the sun has `casts`.
+
+Bloom has 7 passes. It spreads only the light that is brighter than white, so a scene with no such light looks the same in `Direct` and `Hdr`. Without `bloom` in the config, these passes and their 4 textures do not exist.
 
 The main pass has `samples` samples and resolves into its target. With 1 sample it draws straight into the target.
 
@@ -48,6 +50,23 @@ The main pass has `samples` samples and resolves into its target. With 1 sample 
 | `Image({ width, height })` | a texture of the app with the format `Rgba8` and the usage `Target` | `Rgba8` | `Rgba8`, with the size of the image |
 
 Always take the format from `Stage.fit_of`. The target holds encoded colour, so an `Rgba8Srgb` texture would encode it twice. When the size of an image changes, make the kit again. Pipelines that differ in the size only are equal, and the host has them in its cache.
+
+## Lights
+
+| `light` | Fields |
+| --- | --- |
+| `Sun` | `toward` points to the sun. With `casts` it has shadows |
+| `Ambient` | the light from above and from below |
+| `Point` | a lamp that shines in all directions, up to `range` |
+| `Spot` | a lamp that shines along `toward`. `inner` and `outer` are angles from there in radians: full light up to `inner`, none from `outer` on. `inner` is smaller than `outer` |
+
+- Set the lights after `begin`, in each frame.
+- At distance 1, a lamp gives the light of a sun of the same `colour`. The light falls with the square of the distance and is 0 at `range`.
+- A small `range` makes the picture faster, because each pixel visits only the lamps of its tile.
+- A picture has 32 lamps. The stage leaves out lamps that light nothing in the picture and does not count them. After the 32nd it drops lamps and counts them in `stats().dropped`, so add the important ones first.
+- Lamps cast no shadow and light the back of a wall too.
+
+The cascades of the sun move in whole texels, so the edges of shadows do not flicker when the camera moves or turns. The last tenth of each cascade blends into the next one, and that of the last cascade fades out. A caster has a shadow if its distance toward the sun is less than the reach `far`.
 
 ## Phases
 
@@ -171,15 +190,17 @@ Cascade `i` has the texels from `i * size` to `(i + 1) * size` in x of the atlas
 | `turned(q, v)` | a vector turned by a quaternion |
 | `tone(rgb)` | neutral tone mapping. `show_light` and `show_paint` call it where needed |
 | `struct Surface { at, normal, base, metal, rough, occlusion }` | the input of the light. `at` in the world, `normal` of length 1, `base` linear |
-| `light_surface(s) -> vec3<f32>` | the light of the sky and the sun on a surface, with shadow |
+| `light_surface(s) -> vec3<f32>` | the light of the sky, the lamps and the sun on a surface, with the shadow of the sun |
+| `light_lamps(s, to_eye) -> vec3<f32>` | the light of the lamps on a surface |
 | `light_from(s, to_eye, to_light, colour) -> vec3<f32>` | the light of one source |
-| `sun_shadow(at, normal) -> f32` | the part of the sunlight that arrives |
+| `sun_shadow(at, normal) -> f32` | the part of the sunlight that arrives. `normal` has length 1 |
+| `cascade_shadow(i, from_eye, normal) -> f32` | the same from cascade `i`, for `sun_shadow` |
 | `struct Lit`, `lit`, `struct Lamp`, `shadow_atlas`, `shadow_sampler` | the bindings of the lit group |
 | `show_light(rgb, alpha) -> vec4<f32>` | the output of a fragment from linear light, straight alpha |
 | `show_paint(paint) -> vec4<f32>` | the output of a fragment from encoded colour, premultiplied alpha |
 
 - End each fragment shader with `show_light` or `show_paint`. They fit the target of the phase, so a shader needs no variant for each picture.
-- Use `lit`, `light_surface` and `sun_shadow` only in fragment stages of the world phases `Opaque`, `Sky`, `Blend` and `Debug` of `Direct` and `Hdr`. Other pipelines do not have their bindings.
+- Use `lit`, `light_surface`, `light_lamps` and `sun_shadow` only in fragment stages of the world phases `Opaque`, `Sky`, `Blend` and `Debug` of `Direct` and `Hdr`. Other pipelines do not have their bindings.
 - The outputs have premultiplied alpha. Use the blend `Premultiplied`, or `Replace` for opaque draws. A paint with colour above its alpha adds light.
 
 ### Colours
@@ -193,16 +214,6 @@ Cascade `i` has the texels from `i * size` to `(i + 1) * size` in x of the atlas
 | Normal and material textures | plain formats |
 | Sprite and glyph pages | `Rgba8`, encoded, premultiplied. Pass the texel to `show_paint` |
 
-## Not built yet
-
-| Part | Its place | Today |
-| --- | --- | --- |
-| Lamps | `Light` has `Point` and `Spot`. `Lit.block` writes `lamp_count`, `tiles` and `lamps`. `light_surface` adds them with `light_from` | `light` ignores them, the count is 0 |
-| Bloom | `Parts.bloom` is a list of passes that run between the main pass and the display pass. `kit` and `parts` make them. `display.wgsl` mixes the result in | the list is empty, and `Hdr` is drawn without bloom |
-| Steady shadows | `Lit.matrix` and `sun_shadow` | the cascades do not snap to whole texels, so shadow edges shimmer when the camera moves. The shadow has one filtered sample |
-
-These parts change no layout and no name of this file.
-
 ## Limits
 
 | Limit | Value |
@@ -211,6 +222,7 @@ These parts change no layout and no name of this file.
 | Data that does not fit | `room` drops the whole room. `stats().dropped` counts it |
 | Rooms of `Direct` and `Hdr` | `frame_bytes` less 4,352 bytes: 512 for the views and 3,840 for the lit block and the cascades. `Flat` has 512 bytes less |
 | Items of a frame | 65,536 calls of `draw`. More are dropped and counted |
+| Lamps | 32 in a picture, in 16 x 9 tiles. More are dropped and counted |
 | Cascades | 4. `fit` lowers their size so that the atlas is not wider than `texture_2d` of the device |
 | Samples | 1 or 4 |
 | Views of a frame | one camera and `Screen` |

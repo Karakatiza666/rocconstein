@@ -1,3 +1,4 @@
+import Lamps
 import Lit
 import PhaseDraws
 import Put
@@ -7,6 +8,7 @@ import gpu.Gfx
 import math.Camera
 import math.Math
 import math.Vec3
+import "bloom.wgsl" as bloom_source : Str
 import "display.wgsl" as display_source : Str
 import "layout.wgsl" as layout_source : Str
 import "light.wgsl" as light_source : Str
@@ -39,6 +41,7 @@ Stage :: {
 	draws : List(U8),
 	keys : List(U64),
 	spans : List(U64),
+	lamps : Lamps,
 }.{
 
 	## Make one from `flat`, `solid` or `light_solid`, and pass it through `fit`.
@@ -85,8 +88,12 @@ Stage :: {
 	## `toward` points to the sun. `colour` is linear, and 1 on a white matte face gives 1.
 	Sun : { toward : Vec3.Vec3, colour : Vec3.Vec3, casts : Bool }
 
-	## `Ambient` is the light from the sky and from the ground, in linear colour. `Point` and
-	## `Spot` are not drawn yet: they have a place in the lit block and in this type.
+	## `Ambient` is the light from the sky and from the ground, in linear colour.
+	##
+	## `Point` and `Spot` are lamps. They give the light of a sun of the same `colour` at distance
+	## 1, less with the square of the distance, and none from `range` on. A spot shines along
+	## `toward`, with angles from there in radians: full light up to `inner`, none from `outer`
+	## on. Lamps cast no shadow.
 	Light : [
 		Sun(Stage.Sun),
 		Ambient({ up : Vec3.Vec3, down : Vec3.Vec3 }),
@@ -282,21 +289,33 @@ Stage :: {
 				groups: base.groups.append({ shape: 1, group: 0, entries: [view_entry, BufPart(0, 0, Lit.size), Tex(0), Samp(0)] }),
 			}
 			match c.picture {
-				Hdr(_) => {
+				Hdr(h) => {
 					late = Stage.fit_of(c, Over, Replace)
 					display = {
 						..view_shape,
 						source: Str.concat(late.prelude, display_source),
-						fragment: "fragment",
-						groups: [view_slots, [{ binding: 0, stages: FragmentStage, kind: Texture2d }, { binding: 1, stages: FragmentStage, kind: Sampler }]],
+						fragment: if (h.bloom) "fragment_bloom" else "fragment",
+						groups: [view_slots, if (h.bloom) picture_slots.append({ binding: 2, stages: FragmentStage, kind: Texture2d }) else picture_slots],
 						depth: NoDepth,
 						color_targets: late.color_targets,
 					}
-					{
+					plain = {
 						..lit,
 						shapes: lit.shapes.append(display),
 						textures: [atlas, depth, picture(scale, format, 1, [Target, Sampled])].concat(many),
 						groups: lit.groups.append({ shape: 2, group: 1, entries: [Tex(2), Samp(1)] }),
+					}
+					if h.bloom {
+						# The textures of the 4 levels, which are 1/2, 1/4, 1/8 and 1/16 of the main picture.
+						level = |i| plain.textures.len() + i
+						{
+							..plain,
+							shapes: plain.shapes.concat([bloom_shape(display, c, "first", Replace), bloom_shape(display, c, "smaller", Replace), bloom_shape(display, c, "larger", Add)]),
+							textures: plain.textures.concat([0.5, 0.25, 0.125, 0.0625].map(|part| picture(scale * part, format, 1, [Target, Sampled]))),
+							groups: lit.groups.concat([{ shape: 2, group: 1, entries: [Tex(2), Samp(1), Tex(level(0))] }].concat([2, level(0), level(1), level(2), level(3)].map(bloom_group))),
+						}
+					} else {
+						plain
 					}
 				}
 				_ => { ..lit, textures: [atlas, depth].concat(many) }
@@ -311,6 +330,14 @@ Stage :: {
 		c = Stage.fit(raw, raw.caps)
 		at = |list, i| list.get(i) ?? 0
 		is_hdr = c.picture != Flat and c.picture != Direct
+		has_bloom = match c.picture {
+			Hdr(h) => h.bloom
+			_ => Bool.False
+		}
+		first_level = if (c.samples == 1) 3 else 4
+		# A bloom pass from the picture of group `from` into level `to`. Group 4 has the main
+		# picture, and group 5 + i has level i.
+		step = |pipeline, from, to| { target: at(made.textures, first_level + to), pipeline: at(made.pipelines, pipeline), group: at(made.groups, from) }
 		{
 			target,
 			atlas: at(made.textures, 0),
@@ -322,7 +349,7 @@ Stage :: {
 			records: at(made.groups, 1),
 			lit_group: at(made.groups, 2),
 			display: { pipeline: if (is_hdr) at(made.pipelines, 2) else 0, group: at(made.groups, 3) },
-			bloom: [],
+			bloom: if (has_bloom) [step(3, 4, 0), step(4, 5, 1), step(4, 6, 2), step(4, 7, 3), step(5, 8, 2), step(5, 7, 1), step(5, 6, 0)] else [],
 		}
 	}
 
@@ -351,20 +378,21 @@ Stage :: {
 			draws: List.with_capacity(65536),
 			keys: List.with_capacity(1024),
 			spans: List.with_capacity(1024),
+			lamps: Lamps.new({}),
 		}
 	}
 
 	## The GPU objects are made: the next frame draws. Call it again after they are made anew.
 	install : Stage, Stage.Parts -> Stage
 	install = |s, made| {
-		{ now, out, side, draws, keys, spans } = s
-		{ now: { ..now, parts: made, ready: Bool.True }, out, side, draws, keys, spans }
+		{ now, out, side, draws, keys, spans, lamps } = s
+		{ now: { ..now, parts: made, ready: Bool.True }, out, side, draws, keys, spans, lamps }
 	}
 
 	## Start a turn, also one that draws nothing. The lights of the last frame are gone.
 	turn : Stage -> Stage
 	turn = |s| {
-		{ now, out, side, draws, keys, spans } = s
+		{ now, out, side, draws, keys, spans, lamps } = s
 		{
 			now: { ..now, live: Bool.False, sun: no_sun, sky: no_sky, dropped: 0 },
 			# The contract word of the command list.
@@ -373,15 +401,16 @@ Stage :: {
 			draws: draws.clear(),
 			keys: keys.clear(),
 			spans: spans.clear(),
+			lamps: lamps.clear(),
 		}
 	}
 
 	## Start the picture of a turn. A second `begin` in one turn does nothing.
 	begin : Stage, Stage.Eye, Stage.Size -> Stage
 	begin = |s, eye, size| {
-		{ now, out, side, draws, keys, spans } = s
+		{ now, out, side, draws, keys, spans, lamps } = s
 		if now.live {
-			{ now, out, side, draws, keys, spans }
+			{ now, out, side, draws, keys, spans, lamps }
 		} else {
 			view = view_of(eye, size, now.cfg.shadows)
 			next = { ..now, view, live: now.ready }
@@ -392,20 +421,31 @@ Stage :: {
 			} else {
 				out
 			}
-			{ now: next, out: head, side, draws, keys, spans }
+			{ now: next, out: head, side, draws, keys, spans, lamps }
 		}
 	}
 
-	## Set the sun or the ambient light of the frame.
+	## Set the sun or the ambient light of the frame, or add a lamp. Call it after `begin`.
+	## A lamp that lights nothing in the picture is left out. The picture shows 32 lamps. More
+	## are dropped and counted, so add the important ones first. `Flat` has no light.
 	light : Stage, Stage.Light -> Stage
 	light = |s, l| {
-		{ now, out, side, draws, keys, spans } = s
-		next = match l {
-			Sun(sun) => { ..now, sun }
-			Ambient(sky) => { ..now, sky }
-			Point(_) | Spot(_) => now
+		{ now, out, side, draws, keys, spans, lamps } = s
+		match l {
+			Sun(sun) => { now: { ..now, sun }, out, side, draws, keys, spans, lamps }
+			Ambient(sky) => { now: { ..now, sky }, out, side, draws, keys, spans, lamps }
+			Point(p) => {
+				lamp = { at: p.at, range: p.range, colour: p.colour, toward: Vec3.zero, outer: -2, inner: -1 }
+				(next, more) = add_lamp(now, lamps, lamp, { at: p.at, radius: p.range })
+				{ now: next, out, side, draws, keys, spans, lamps: more }
+			}
+			Spot(p) => {
+				toward = Vec3.normalize(p.toward)
+				lamp = { at: p.at, range: p.range, colour: p.colour, toward, outer: Math.cos(p.outer), inner: Math.cos(p.inner) }
+				(next, more) = add_lamp(now, lamps, lamp, Lamps.around({ at: p.at, range: p.range, toward, outer: p.outer }))
+				{ now: next, out, side, draws, keys, spans, lamps: more }
+			}
 		}
-		{ now: next, out, side, draws, keys, spans }
 	}
 
 	## The camera of the frame.
@@ -434,7 +474,7 @@ Stage :: {
 	## not fit, the whole room is dropped and counted in `stats`.
 	room : Stage, U64, (Stage.Bytes -> Stage.Bytes) -> (Stage, Stage.Room)
 	room = |s, align, f| {
-		{ now, out, side, draws, keys, spans } = s
+		{ now, out, side, draws, keys, spans, lamps } = s
 		if now.live {
 			before = out.len()
 			start = pad(out, align)
@@ -442,13 +482,13 @@ Stage :: {
 			done = f(RoomBytes.on(start)).done()
 			bytes = done.len() - head_bytes - offset
 			if offset + bytes <= room_end(now.cfg) {
-				({ now, out: done, side, draws, keys, spans }, { buffer: now.parts.frame, offset, bytes })
+				({ now, out: done, side, draws, keys, spans, lamps }, { buffer: now.parts.frame, offset, bytes })
 			} else {
 				kept = done.drop_last(done.len() - before)
-				({ now: { ..now, dropped: now.dropped + 1 }, out: kept, side, draws, keys, spans }, no_room)
+				({ now: { ..now, dropped: now.dropped + 1 }, out: kept, side, draws, keys, spans, lamps }, no_room)
 			}
 		} else {
-			({ now, out, side, draws, keys, spans }, no_room)
+			({ now, out, side, draws, keys, spans, lamps }, no_room)
 		}
 	}
 
@@ -456,47 +496,47 @@ Stage :: {
 	## offset is a multiple of 4. The bytes are filled up to a whole word with zeros.
 	write : Stage, { buffer : U64, offset : U64 }, (Stage.Bytes -> Stage.Bytes) -> Stage
 	write = |s, to, f| {
-		{ now, out, side, draws, keys, spans } = s
+		{ now, out, side, draws, keys, spans, lamps } = s
 		at = side.len()
 		done = f(RoomBytes.on(write_head(side, to.buffer, to.offset))).done()
-		{ now, out, side: end_write(done, at), draws, keys, spans }
+		{ now, out, side: end_write(done, at), draws, keys, spans, lamps }
 	}
 
 	## The records of an `Encoder` of roc-boink, as the bytes of its whole list. They run before
 	## all passes, in the order of the calls of `write` and `records`.
 	records : Stage, List(U8) -> Stage
 	records = |s, list| {
-		{ now, out, side, draws, keys, spans } = s
-		{ now, out, side: side.concat(list.drop_first(4)), draws, keys, spans }
+		{ now, out, side, draws, keys, spans, lamps } = s
+		{ now, out, side: side.concat(list.drop_first(4)), draws, keys, spans, lamps }
 	}
 
 	## Add draws to a phase. `f` sets the pipeline, the groups 1 to 3 and the buffers that its
 	## draws use, because the state of the draws before it is not known.
 	draw : Stage, Stage.Phase, (Stage.Draws -> Stage.Draws) -> Stage
 	draw = |s, phase, f| {
-		{ now, out, side, draws, keys, spans } = s
+		{ now, out, side, draws, keys, spans, lamps } = s
 		i = keys.len()
 		if !now.live {
-			{ now, out, side, draws, keys, spans }
+			{ now, out, side, draws, keys, spans, lamps }
 		} else if i >= max_items {
-			{ now: { ..now, dropped: now.dropped + 1 }, out, side, draws, keys, spans }
+			{ now: { ..now, dropped: now.dropped + 1 }, out, side, draws, keys, spans, lamps }
 		} else {
 			at = draws.len()
 			done = f(PhaseDraws.on(draws)).done()
 			span = at.shl_wrap(32).bitwise_or(done.len() - at)
-			{ now, out, side, draws: done, keys: keys.append(key_of(phase, i)), spans: spans.append(span) }
+			{ now, out, side, draws: done, keys: keys.append(key_of(phase, i)), spans: spans.append(span), lamps }
 		}
 	}
 
 	## End the turn: `commands` has the whole list.
 	finish : Stage -> Stage
 	finish = |s| {
-		{ now, out, side, draws, keys, spans } = s
+		{ now, out, side, draws, keys, spans, lamps } = s
 		if now.live {
 			sorted = in_order(keys)
-			{ now, out: assemble(now, out, side, draws, sorted, spans), side, draws, keys: sorted, spans }
+			{ now, out: assemble(now, out, side, draws, sorted, spans, lamps), side, draws, keys: sorted, spans, lamps }
 		} else {
-			{ now, out: out.concat(side), side, draws, keys, spans }
+			{ now, out: out.concat(side), side, draws, keys, spans, lamps }
 		}
 	}
 
@@ -504,8 +544,8 @@ Stage :: {
 	commands : Stage -> List(U8)
 	commands = |s| s.out
 
-	## The items of `draw`, the bytes of the command list, and the rooms and items that were
-	## dropped in this turn.
+	## The items of `draw`, the bytes of the command list, and the rooms, items and lamps that
+	## were dropped in this turn.
 	stats : Stage -> { items : U32, bytes : U32, dropped : U32 }
 	stats = |s| { items: s.keys.len().to_u32_wrap(), bytes: s.out.len().to_u32_wrap(), dropped: s.now.dropped }
 
@@ -533,6 +573,18 @@ lit_slots = view_slots.concat([
 
 record_slots : List(Gfx.Slot)
 record_slots = [{ binding: 0, stages: VertexStage, kind: Storage({ stride: 16 }) }]
+
+# The group 1 of the passes over the whole picture.
+picture_slots : List(Gfx.Slot)
+picture_slots = [{ binding: 0, stages: FragmentStage, kind: Texture2d }, { binding: 1, stages: FragmentStage, kind: Sampler }]
+
+# The pipeline of a bloom pass, from that of the display pass.
+bloom_shape : Gfx.Shape, Stage.Config, Str, Gfx.Blend -> Gfx.Shape
+bloom_shape = |display, c, fragment, blend| { ..display, source: bloom_source, fragment, groups: [view_slots, picture_slots], color_targets: [{ format: main_format(c), blend }] }
+
+# The group 1 of a bloom pass that reads a texture of the kit.
+bloom_group : U64 -> Gfx.Group
+bloom_group = |texture| { shape: 3, group: 1, entries: [Tex(texture), Samp(1)] }
 
 prelude_of : Str -> Str
 prelude_of = |show| view_source |> Str.concat(light_source) |> Str.concat(show)
@@ -701,6 +753,21 @@ put_facts = |b, v, size|
 		|> Put.vec3(v.forward, if (v.deep) 1 else 0)
 		|> Put.zeros(112)
 
+# Add a lamp whose light is inside `ball`, if the picture shows it. Its `at` is in the world.
+add_lamp : Stage.Now, Lamps, Lamps.Lamp, { at : Vec3.Vec3, radius : F32 } -> (Stage.Now, Lamps)
+add_lamp = |now, lamps, lamp, ball| {
+	{ view, .. } = now
+	if !now.live or now.cfg.picture == Flat or !(lamp.range > 0) or !Stage.sees(view, ball.at, ball.radius) {
+		(now, lamps)
+	} else if lamps.count() >= Lamps.max {
+		({ ..now, dropped: now.dropped + 1 }, lamps)
+	} else {
+		d = Vec3.sub(ball.at, view.eye)
+		seen_at = { x: Vec3.dot(d, view.right), y: -Vec3.dot(d, view.up), z: Vec3.dot(d, view.forward), radius: ball.radius }
+		(now, lamps.add({ ..lamp, at: Vec3.sub(lamp.at, view.eye) }, seen_at, { tan_x: view.tan_x, tan_y: view.tan_y, deep: view.deep }))
+	}
+}
+
 # ---- The order of the draws
 
 # A key has the number of its item in 16 bits.
@@ -768,30 +835,38 @@ sink = |keys, i, n| {
 
 # ---- The command list
 
-# Flags of `BeginPass`: do not store the colour, do not store the depth.
+# Flags of `BeginPass`: draw over the colour that is there, do not store the colour, do not store
+# the depth.
+keep_colour : U32
+keep_colour = 1
+
 drop_colour : U32
 drop_colour = 4
 
 drop_depth : U32
 drop_depth = 8
 
+# The passes of the bloom that halve the picture.
+bloom_levels : U64
+bloom_levels = 4
+
 end_pass : U32
 end_pass = 0x0001_0102
 
 # The list of a turn that draws: the frame buffer, the side records, the shadows, the main
 # pass, bloom, the display pass.
-assemble : Stage.Now, List(U8), List(U8), List(U8), List(U64), List(U64) -> List(U8)
-assemble = |now, out, side, draws, keys, spans| {
+assemble : Stage.Now, List(U8), List(U8), List(U8), List(U64), List(U64), Lamps -> List(U8)
+assemble = |now, out, side, draws, keys, spans, lamps| {
 	{ cfg, parts, sun, view, .. } = now
 	is_flat = cfg.picture == Flat
 	cascades = match cfg.shadows {
 		Cascades(c) => { ..c, count: if (sun.casts and view.deep) c.count else 0 }
 		NoShadows => { count: 0, size: 1, far: 0 }
 	}
-	cone = { forward: view.forward, tan_x: view.tan_x, tan_y: view.tan_y }
+	cone = { eye: view.eye, forward: view.forward, tan_x: view.tan_x, tan_y: view.tan_y }
 	lit_start = if (is_flat) out else pad(out, 256)
 	lit_at = (lit_start.len() - head_bytes).to_u32_wrap()
-	views_start = if (is_flat) lit_start else pad(Lit.block(lit_start, sun, now.sky, cascades, cone), 256)
+	views_start = if (is_flat) lit_start else pad(Lit.block(lit_start, sun, now.sky, cascades, cone, lamps), 256)
 	views_at = (views_start.len() - head_bytes).to_u32_wrap()
 	frame = put_cascades(views_start, 0, sun, cascades, cone, view)
 	written = end_write(frame, 4).concat(side)
@@ -836,7 +911,7 @@ assemble = |now, out, side, draws, keys, spans| {
 				|> phases(rank_opaque, rank_debug)
 				|> Put.u32(end_pass)
 			glow = put_steps(world, parts.bloom, 0, parts.view_group)
-			put_step(glow, { target: parts.target, pipeline: parts.display.pipeline, group: parts.display.group }, parts.view_group)
+			put_step(glow, { target: parts.target, pipeline: parts.display.pipeline, group: parts.display.group }, 0, parts.view_group)
 				|> phases(rank_over, rank_over)
 				|> Record.view_group(parts.view_group, screen_view)
 				|> phases(rank_screen, rank_screen)
@@ -908,17 +983,18 @@ put_phases = |b, draws, keys, spans, i, first, last|
 		}
 	}
 
+# The passes of the bloom. After the ones that halve the picture, each adds to its target.
 put_steps : List(U8), List(Stage.Step), U64, U64 -> List(U8)
 put_steps = |b, steps, i, view_group|
 	match steps.get(i) {
-		Ok(step) => put_step(b, step, view_group) |> Put.u32(end_pass) |> put_steps(steps, i + 1, view_group)
+		Ok(step) => put_step(b, step, if (i < bloom_levels) 0 else keep_colour, view_group) |> Put.u32(end_pass) |> put_steps(steps, i + 1, view_group)
 		Err(_) => b
 	}
 
 # A pass with its triangle, not ended yet.
-put_step : List(U8), Stage.Step, U64 -> List(U8)
-put_step = |b, step, view_group|
-	Record.pass(b, { colour: step.target, resolve: 0, flags: 0, clear: { r: 0, g: 0, b: 0, a: 1 }, depth: 0, clear_depth: 0 })
+put_step : List(U8), Stage.Step, U32, U64 -> List(U8)
+put_step = |b, step, flags, view_group|
+	Record.pass(b, { colour: step.target, resolve: 0, flags, clear: { r: 0, g: 0, b: 0, a: 1 }, depth: 0, clear_depth: 0 })
 		|> Record.view_group(view_group, 0)
 		|> Record.pipeline(step.pipeline)
 		|> Record.group(1, step.group)
@@ -1357,8 +1433,8 @@ expect {
 	formats = |c| Stage.kit(c).textures.map(|t| t.format)
 	format_of(poor, Opaque) == [Rgba16Float]
 		and format_of(rich, Opaque) == [Rg11b10Float]
-		and formats(poor) == [Depth32, Depth32, Rgba16Float, Rgba16Float]
-		and formats(rich) == [Depth32, Depth32, Rg11b10Float, Rg11b10Float]
+		and formats(poor) == [Depth32, Depth32].concat(List.repeat(Rgba16Float, 6))
+		and formats(rich) == [Depth32, Depth32].concat(List.repeat(Rg11b10Float, 6))
 		and format_of(rich, Screen) == [Screen]
 }
 
@@ -1406,17 +1482,25 @@ expect {
 		and Stage.fit({ ..big, shadows: Cascades({ count: 0, size: 9, far: 9 }) }, wide_caps).shadows == NoShadows
 }
 
+# What an adapter could make of the kit: pipelines from 100, buffers from 200, textures from 300,
+# samplers from 400 and groups from 500.
+handles : Stage.Config -> Gfx.Made
+handles = |c| {
+	k = Stage.kit(c)
+	from = |base, n| List.repeat(0.U64, n).map_with_index(|_, i| base + i)
+	{ pipelines: from(100, k.shapes.len()), buffers: from(200, k.buffers.len()), textures: from(300, k.textures.len()), samplers: from(400, k.samplers.len()), groups: from(500, k.groups.len()) }
+}
+
 # The parts of each picture from the handles in the order of the kit.
 expect {
-	handles = |c| {
-		k = Stage.kit(c)
-		from = |base, n| List.repeat(0.U64, n).map_with_index(|_, i| base + i)
-		{ pipelines: from(100, k.shapes.len()), buffers: from(200, k.buffers.len()), textures: from(300, k.textures.len()), samplers: from(400, k.samplers.len()), groups: from(500, k.groups.len()) }
-	}
 	parts = |c| Stage.parts(c, 9, handles(c))
 	base = { ..Stage.no_parts, target: 9, frame: 200, view_group: 500, records: 501 }
-	parts(Stage.solid) == { ..base, atlas: 300, depth: 301, resolved: 302, colour: 303, lit_group: 502, display: { pipeline: 102, group: 503 } }
-		and parts({ ..Stage.solid, samples: 1 }) == { ..base, atlas: 300, depth: 301, resolved: 302, colour: 0, lit_group: 502, display: { pipeline: 102, group: 503 } }
+	hdr = { ..base, atlas: 300, depth: 301, resolved: 302, colour: 303, lit_group: 502, display: { pipeline: 102, group: 503 } }
+	# The passes into the levels 0 to 3 and back, for the texture of level 0.
+	bloom = |level| [(103, 504, 0), (104, 505, 1), (104, 506, 2), (104, 507, 3), (105, 508, 2), (105, 507, 1), (105, 506, 0)].map(|(pipeline, group, to)| { target: level + to, pipeline, group })
+	parts(Stage.solid) == { ..hdr, bloom: bloom(304) }
+		and parts({ ..Stage.solid, samples: 1 }) == { ..hdr, colour: 0, bloom: bloom(303) }
+		and parts({ ..Stage.solid, picture: Hdr({ bloom: Bool.False, scale: 1 }) }) == hdr
 		and parts(Stage.light_solid) == { ..base, atlas: 300, depth: 301, resolved: 0, colour: 302, lit_group: 502, display: { pipeline: 0, group: 0 } }
 		and parts(Stage.flat) == base
 }
@@ -1443,4 +1527,81 @@ expect [Stage.flat, Stage.light_solid, Stage.solid].fold(
 expect {
 	c = linear({ r: 0, g: 0.5, b: 1, a: 0.5 })
 	near_to(c.r, 0) and near_to(c.g, 0.214) and near_to(c.b, 1) and c.a == 0.5
+}
+
+# Each bloom pass reads the target of the pass before it. The first 4 passes clear their target and the last 3 keep it.
+expect {
+	k = Stage.kit(Stage.solid)
+	parts = Stage.parts(Stage.solid, 1, handles(Stage.solid))
+	read = |step| match k.groups.get(step.group - 500) {
+		Ok({ entries: [Tex(i), ..], .. }) => 300 + i
+		_ => 0
+	}
+	levels = parts.bloom.map(|step| step.target)
+	sizes = k.textures.drop_first(4).map(|t| t.size)
+	s = Stage.new(Stage.solid).install(parts).turn().begin(Deep(camera), hd).finish()
+	passes = seen(s).keep_if(|x| match x {
+		Pass(_, _, _, 0) => Bool.True
+		_ => Bool.False
+	})
+	parts.bloom.map(read) == [parts.resolved].concat(levels.drop_last(1))
+		and sizes == [Follow(0.5), Follow(0.25), Follow(0.125), Follow(0.0625)]
+		and passes == levels.map_with_index(|t, i| Pass(t.to_u32_wrap(), 0, if (i < 4) 0 else 1, 0)).append(Pass(1, 0, 0, 0))
+}
+
+# The lit block of a frame at `word`: the count of lamps, the tiles and the lamps.
+lit_word : Stage, U64 -> U32
+lit_word = |s, word| word_at(s.finish().commands(), 7 + 128 + word)
+
+ahead : Stage.Config -> Stage
+ahead = |c| opened(c, Deep(Camera.look_at({ x: 5, y: 0, z: 0 }, { x: 5, y: 0, z: 1 })))
+
+bulb : F32, F32 -> Stage.Light
+bulb = |x, z| Point({ at: { x, y: 0, z }, range: 2, colour: Vec3.one })
+
+# A lamp is relative to the eye. One that is not in the picture is left out and not counted.
+expect {
+	s = ahead(Stage.light_solid).light(bulb(5, -10)).light(bulb(5, 10)).light(bulb(500, 10))
+	lit_word(s, 20) == 1
+		and [0.U64, 1, 2, 3].map(|i| F32.from_bits(lit_word(s, 232 + i))) == [0, 0, 10, 2]
+		and s.stats().dropped == 0
+}
+
+# The cosines of a spot, and its direction with length 1.
+expect {
+	s = ahead(Stage.light_solid).light(Spot({ at: { x: 5, y: 0, z: 10 }, range: 2, colour: Vec3.one, toward: { x: 0, y: -4, z: 0 }, inner: 0, outer: 1.0471976 }))
+	near_to(F32.from_bits(lit_word(s, 239)), 0.5) and [240.U64, 241, 242, 243].map(|i| F32.from_bits(lit_word(s, i))) == [0, -1, 0, 1]
+}
+
+# A lamp at the left has the first column and not the last. One up in the picture has the first row.
+expect {
+	at = |x, y| ahead(Stage.light_solid).light(Point({ at: { x, y, z: 10 }, range: 1, colour: Vec3.one }))
+	right = Stage.eye_of(ahead(Stage.light_solid)).right.x
+	tiles = |s| List.repeat(0.U8, 144).map_with_index(|_, i| lit_word(s, 88 + i))
+	column = |list, x| List.repeat(0.U8, 9).map_with_index(|_, y| list.get(y * 16 + x) ?? 0).sum()
+	row = |list, y| list.sublist({ start: y * 16, len: 16 }).sum()
+	left = tiles(at(5 - 9 * right, 0))
+	high = tiles(at(5, 5))
+	column(left, 0) > 0 and column(left, 15) == 0 and row(high, 0) > 0 and row(high, 8) == 0
+}
+
+# The picture has 32 lamps. The next one is dropped and counted. The next turn has none.
+expect {
+	var $s = ahead(Stage.light_solid)
+	var $i = 0.U32
+	while $i < 33 {
+		$s = $s.light(bulb(5, 10))
+		$i = $i + 1
+	}
+	lit_word($s, 20) == 32
+		and $s.stats().dropped == 1
+		and lit_word($s.finish().turn().begin(Deep(camera), hd), 20) == 0
+}
+
+# `Flat`, a turn with no picture and a lamp with no range have no lamps.
+expect {
+	dark = |s| s.lamps.count() == 0
+	dark(ahead(Stage.flat).light(bulb(5, 10)))
+		and dark(Stage.new(Stage.solid).turn().light(bulb(5, 10)))
+		and dark(ahead(Stage.solid).light(Point({ at: { x: 5, y: 0, z: 10 }, range: 0, colour: Vec3.one })))
 }

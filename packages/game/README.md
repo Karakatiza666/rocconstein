@@ -5,10 +5,11 @@ Physics worlds for a game of `core`. The parts are phases for `Game.Spec`.
 | Module | Use |
 | --- | --- |
 | `Loop` | the phases of a world: `contacts`, `seal`, and `effects` for a cosmetic world. `Loop.lend` makes what a frame gives to its steps |
-| `Bodies`, `Body` | an entity holds a `Body`. `Bodies.follow` and `Bodies.drive` add it to the world, copy its pose and velocity, and remove it when the entity dies |
+| `Bodies`, `Body` | an entity holds a `Body`. The phases of `Bodies` add it to the world, copy its pose and velocity, and remove it when the entity dies |
 | `Owners` | the entity of a body, for the events of `Loop.contacts` |
 | `Mirror` | proxies of the bodies of one world in another |
 | `Stride` | acceleration, turning and speed of a walking character |
+| `Chase` | a camera behind a character that walls do not hide |
 | `Replay` | runs a game again from its inputs, with `Game.one` |
 | `Reload` | loads a save into a running game |
 | `Link` | the parts of a step, for a game that does not use `Loop` |
@@ -17,6 +18,16 @@ Physics worlds for a game of `core`. The parts are phases for `Game.Spec`.
 
 ```roc
 stores: [Game.store3("crates", crates)],
+phases: Bodies.phases(sim, touch, [
+	Bodies.pair("crates", crates, sim),      # one line for each store
+], [
+	Game.run("rules", rules),
+]),
+```
+
+`Bodies.phases` makes this list. In a game on `Kit` that costs one allocation a turn, whatever the stores hold. Write the list yourself for more than one world, or for a phase between `drive` and `seal`:
+
+```roc
 phases: [
 	Loop.contacts("contacts", sim, touch),
 	Bodies.follow("follow crates", crates, sim),
@@ -28,6 +39,28 @@ phases: [
 ```
 
 `Body.new(pose)` makes the body of a new entity, which then waits. The next `Bodies` phase adds it to the world with the `spec` of the entity.
+
+An entity on a joint needs its body before the joint. `Bodies.spawn_joined` makes both:
+
+```roc
+Bodies.spawn_joined(g, lamps, sim, new_lamp(hook), { joint: |body| rope(body, hook), hold: |lamp, joint| { ..lamp, joint: Hangs(joint) } })
+```
+
+## A camera behind a character
+
+```roc
+# The world
+chase: Chase.new(Chase.tuning)
+# In a phase of each step
+g.edit(|w| { ..w, chase: w.chase.step(w.sim, Chase.tuning, { at: head, yaw: w.yaw, pitch: w.pitch, mask: walls, dt: c.dt }) })
+# In the draw
+s.eye(Deep(w.chase.camera({ at: drawn_head, yaw: w.yaw, pitch: w.pitch, alpha: s.alpha() })))
+```
+
+- `Chase` casts up to five rays in the world of the bodies. Its config needs `keep: 1` or more.
+- `mask` has the layers that hide the character. Leave out the character, and small things such as crates.
+- When something is in the way, the camera comes closer within a few steps, and it goes back slowly. In those first steps it can still be behind the thing.
+- With its back to a wall, the character is seen from above, with the ground ahead of it.
 
 ## Errors in the phases
 

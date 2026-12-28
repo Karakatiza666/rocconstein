@@ -1,5 +1,6 @@
 import phys.Phys
 import phys.Sim
+import phys.Wire
 import rb.Game
 import rb.Store
 import Body
@@ -7,16 +8,19 @@ import Loop
 import Slow
 import Tie
 
-## The entities of a store and their bodies in a physics world. Two phases do all of it:
+## The entities of a store and their bodies in a physics world. `phases` puts all phases of the
+## world around those of the game, with one line for each store:
 ##
-##     stores: [Game.store3("crates", crates)],
-##     phases: [
-##         Loop.contacts("contacts", sim, touch),
-##         Bodies.follow("follow crates", crates, sim),
+##     stores: [Game.store3("crates", crates), Game.store3("players", players)],
+##     phases: Bodies.phases(sim, touch, [
+##         Bodies.pair("crates", crates, sim),
+##         Bodies.pair("players", players, sim),
+##     ], [
 ##         .. the rules, the steps of the entities, the events ..
-##         Bodies.drive("drive crates", crates, sim),
-##         Loop.seal("seal", sim),
-##     ],
+##     ]),
+##
+## A game that needs another order writes the phases itself: `Loop.contacts`, `follow` for each
+## store, its own phases, `drive` for each store, `Loop.seal`.
 ##
 ## An entity that waits for a body (`Body.new`, or a load) gets one in the next of the two
 ## phases, however it came into the store. When the world is full, it waits on. An entity that is
@@ -26,6 +30,29 @@ import Tie
 ## The entity has the methods `body : e -> Body`, `with_body : e, Body -> e` and
 ## `spec : e -> Phys.Spec`. `spec` can leave the pose to the engine: the body starts at `body.at`.
 Bodies :: [].{
+
+	## The two phases of a store.
+	Pair(w, i, ev, c, x) : { follow : Game.Phase(w, i, ev, c, x), drive : Game.Phase(w, i, ev, c, x) }
+
+	## `follow` and `drive` for the store `name`.
+	pair : Str, Game.Lens(w, Store(e), Store(e), Store(e)), Game.Lens(w, Sim(b), Store(e), Store(e)) -> Bodies.Pair(w, i, ev, c, x)
+		where [e.body : e -> Body, e.with_body : e, Body -> e, e.spec : e -> Phys.Spec, e.alive : e -> Bool]
+	pair = |name, all, sim| { follow: Bodies.follow("follow ${name}", all, sim), drive: Bodies.drive("drive ${name}", all, sim) }
+
+	## All phases of a game with one physics world: `Loop.contacts` with `touch`, `follow` for
+	## each store, `rules`, `drive` for each store, `Loop.seal`.
+	phases : Game.Lens(w, Sim(b), Loop.Lent(p, m, k), Loop.Lent(p, m, k)), (Game.World(w, ev, c), Game.Ctx(i), Phys.Event -> Game.World(w, ev, c)), List(Bodies.Pair(w, i, ev, c, Loop.Lent(p, m, k))), List(Game.Phase(w, i, ev, c, Loop.Lent(p, m, k))) -> List(Game.Phase(w, i, ev, c, Loop.Lent(p, m, k)))
+		where [
+			b.send : b, p, U64, List(U8) -> (b, p),
+			b.take : b, m, Sim.Seen, (Sim.Seen, Wire.Arrival, src -> Sim.Seen) -> (b, Sim.Seen),
+			src.u32_at : src, U64 -> U32,
+		]
+	phases = |sim, touch, pairs, rules|
+		[Loop.contacts("contacts", sim, touch)]
+			.concat(pairs.map(|p| p.follow))
+			.concat(rules)
+			.concat(pairs.map(|p| p.drive))
+			.append(Loop.seal("seal", sim))
 
 	## In `phases`, after `Loop.contacts`: each entity gets the pose, the velocity and the ground
 	## flag of its body. A body that is not in the view keeps what it has.
@@ -68,6 +95,25 @@ Bodies :: [].{
 		}
 	}
 
+	## `spawn` for an entity on a joint, such as a lamp on a rope. `joint` makes the joint for the
+	## body of the entity, and `hold` gives the entity the handle. The entity is not made when
+	## the world has no room for the body or for the joint.
+	spawn_joined : Game.World(w, ev, c), Game.Lens(w, Store(e), {}, {}), Game.Lens(w, Sim(b), e, Try(e, [Full])), e, { joint : Phys.Body -> Phys.JointSpec, hold : e, Phys.Joint -> e } -> Game.World(w, ev, c)
+		where [e.pose3 : e -> Store.Pose3, e.body : e -> Body, e.with_body : e, Body -> e, e.spec : e -> Phys.Spec]
+	spawn_joined = |g, all, sim, item, { joint, hold }| {
+		(g2, made) = g.through(sim, item, |s, e| {
+			(s2, linked) = link(e, "Bodies.spawn_joined", s, Fresh)
+			match linked {
+				Ok(e2) => joined(s2, e2, joint, hold)
+				Err(Full) => (s2, Err(Full))
+			}
+		})
+		match made {
+			Ok(e) => g2.spawn3(all, e)
+			Err(Full) => g2
+		}
+	}
+
 	## After a load into a world with a new `Sim`: a body for each entity that waits, at its pose
 	## and with its velocity. The next step does the same, so this is for a game that needs the
 	## handles before it, such as for joints.
@@ -82,6 +128,22 @@ Bodies :: [].{
 			}
 		}))
 }
+
+# An entity with a body, on its joint. Without room for the joint, the body goes too.
+joined : Sim(b), e, (Phys.Body -> Phys.JointSpec), (e, Phys.Joint -> e) -> (Sim(b), Try(e, [Full])) where [e.body : e -> Body]
+joined = |sim, e, joint, hold|
+	match e.body().id() {
+		Err(_) => (sim, Err(Full))
+		Ok(id) => {
+			(sim2, made) = sim.join(joint(id))
+			match made {
+				Ok(handle) => (sim2, Ok(hold(e, handle)))
+				Err(Full) => (sim2.remove(id), Err(Full))
+				Err(Gone) => crash "Bodies.spawn_joined: the other body of the joint is not in the world"
+				Err(Unsupported(why)) => crash "Bodies.spawn_joined: the physics world cannot hold the joint: ${why}"
+			}
+		}
+	}
 
 # Change a store and the physics world together. The store leaves the record for that time, with
 # an empty one in its place, because a lens gives one field at a time.
@@ -340,6 +402,39 @@ expect {
 	(state, _) = Game.one(spec, Game.start(spec, world_of(1, [])), [crate_at(1), crate_at(2)], Loop.lend({}, Open, Vsync, {}, []))
 	bodies_of(state.user).map(|b| (b.id(), b.at.x)) == [(Ok(Phys.Body.make(0, 0)), 1)]
 }
+
+# `phases` and `pair` run the phases in the order that `test_spec` writes out.
+expect {
+	rules = test_spec.phases.drop_first(2).take_first(3)
+	spec : Game.Spec(W, List(Crate), {}, [Nothing], X)
+	spec = { ..test_spec, phases: Bodies.phases(sim_of, |g, _, _| g, [Bodies.pair("crates", crates, sim_of)], rules) }
+	run = |s| [[], [], [], []].fold(Game.start(s, world_of(8, [{ ..crate_at(1), kick: 2, dies: Early(3) }, crate_at(5)])), |state, input| Game.one(s, state, input, Loop.lend({}, Open, Vsync, {}, [])).0).user
+	made = run(spec)
+	wanted = run({ ..test_spec, phases: test_spec.phases.take_first(6).append(Loop.seal("seal", sim_of)) })
+	facts = |w| bodies_of(w).map(|b| (b.at, b.v, b.id()))
+	facts(made) == facts(wanted) and Slow.changes(made.sim) == Slow.changes(wanted.sim) and bodies_of(made).len() == 1
+}
+
+# `spawn_joined` gives the entity its body and the handle of its joint. Without room for the body
+# or for the joint, nothing is made, and no body is left behind.
+expect {
+	hung : U32, U32 -> W
+	hung = |capacity, joints| {
+		spec : Game.Spec(W, List(Crate), {}, [Nothing], X)
+		spec = { ..test_spec, phases: [Game.run("spawn", |g, ctx| ctx.input.fold(g, |acc, c| Bodies.spawn_joined(acc, crates, sim_of, c, { joint: test_rope, hold: |e, joint| { ..e, hp: 100 + joint.slot() } })))] }
+		start : W
+		start = { sim: Slow.start({ ..test_config(capacity), joints_cap: joints }), crates: Store.with_capacity3(8) }
+		Game.one(spec, Game.start(spec, start), [crate_at(1), crate_at(2), crate_at(3)], Loop.lend({}, Open, Vsync, {}, [])).0.user
+	}
+	seen = |w| w.crates.fold([], |l, _, c| l.append((c.hp, c.body.id(), c.body.at.x)))
+	first = (100, Ok(Phys.Body.make(0, 0)), 1)
+	second = (101, Ok(Phys.Body.make(1, 0)), 2)
+	in_world = |w| [0.U32, 1, 2].count_if(|i| [0.U32, 1, 2].any(|gen| w.sim.shape(Phys.Body.make(i, gen)).is_ok()))
+	seen(hung(2, 8)) == [first, second] and seen(hung(8, 2)) == [first, second] and in_world(hung(8, 2)) == 2
+}
+
+test_rope : Phys.Body -> Phys.JointSpec
+test_rope = |held| { a: held, b: World, on_a: Phys.identity, on_b: Phys.identity, kind: Rope({ min: 0, max: 1, spring: Hard }), collide: False, break_at: Never }
 
 saved_and_loaded : Crate -> Crate
 saved_and_loaded = |c| {

@@ -53,7 +53,7 @@ script. The runs are `local`, `lockstep`, `server` and `nogpu` (local play with 
 | Lockstep | the state hashes of the two peers are equal in every compared step |
 | Server | snapshots come and the client corrects |
 | Effects world | it steps with mirrors, on the GPU (or on the CPU in `nogpu`) |
-| Allocations | every turn allocates at most 2 times (the model box and the reports list of the check host), also a turn of more steps and in `nogpu`; in `server`, a snapshot turn once more. A turn of `Kit` allocates 3 times more, so this check fails |
+| Allocations | every turn allocates at most 2 times (the model box and the reports list of the check host), also a turn of more steps and in `nogpu`; in `server`, a snapshot turn once more |
 | Warm-up | 240 steps, and with WebGPU until the effects world runs on the GPU (its load task can end later; its first turn fills it, about 75 allocations once) |
 | Command list | it stays in its place |
 | Page errors | none |

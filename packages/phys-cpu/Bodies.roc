@@ -24,8 +24,8 @@ Bodies :: [].{
 		mask : List(U32),
 	}
 
-	## `kind`: 0 static, 1 kinematic, 2 dynamic, 3 character (as on the wire). `ground` and
-	## `fall`: the state of a character.
+	## `kind`: 0 static, 1 kinematic, 2 dynamic, 3 character (as on the wire). `ground`,
+	## `fall` and `walk`: the state and the rules of a character.
 	Cold : {
 		gen : List(U32),
 		kind : List(U32),
@@ -36,6 +36,7 @@ Bodies :: [].{
 		still : List(U32),
 		ground : List(Bool),
 		fall : List(F32),
+		walk : List(Phys.Walk),
 	}
 
 	## A drive of one step: `Push`, `Aim`, `Move`, and `Place` of a kinematic body. The other
@@ -83,7 +84,7 @@ Bodies :: [].{
 	empty_hot = { p: [], q: [], v: [], w: [], lo: [], hi: [], flags: [], layer: [], mask: [] }
 
 	empty_cold : Bodies.Cold
-	empty_cold = { gen: [], kind: [], shape: [], material: [], inv_m: [], inv_i: [], still: [], ground: [], fall: [] }
+	empty_cold = { gen: [], kind: [], shape: [], material: [], inv_m: [], inv_i: [], still: [], ground: [], fall: [], walk: [] }
 
 	## Tables of `cap` vacant slots.
 	sized_hot : U64 -> Bodies.Hot
@@ -110,13 +111,14 @@ Bodies :: [].{
 		still: List.repeat(0, cap),
 		ground: List.repeat(False, cap),
 		fall: List.repeat(0.0, cap),
+		walk: List.repeat(Phys.walk, cap),
 	}
 
 	## A new body from its spec in slot i (a slot in range). A mesh body is static.
 	spawn : Bodies.Hot, Bodies.Cold, Mesh.Table, U64, Phys.Spec, U32, Bool -> (Bodies.Hot, Bodies.Cold)
 	spawn = |hot, cold, meshes, i, spec, gen0, flat| {
 		{ p, q, v, w, lo, hi, flags, layer, mask } = hot
-		{ gen, kind, shape, material, inv_m, inv_i, still, ground, fall } = cold
+		{ gen, kind, shape, material, inv_m, inv_i, still, ground, fall, walk } = cold
 		kind0 = match spec.kind {
 			Static => Bodies.kind_static
 			Kinematic => Bodies.kind_kinematic
@@ -127,14 +129,23 @@ Bodies :: [].{
 		(im, ii) = Bodies.mass_of(spec.shape, k, flat)
 		at_p = { x: spec.at.x, y: spec.at.y, z: spec.at.z }
 		at_q = { x: spec.at.qx, y: spec.at.qy, z: spec.at.qz, w: spec.at.qw }
+		speed = Phys.velocity_of(spec)
+		(v0, w0) =
+			if k == Bodies.kind_dynamic and flat {
+				({ x: speed.vx, y: speed.vy, z: 0.0 }, { x: 0.0, y: 0.0, z: speed.wz })
+			} else if k == Bodies.kind_dynamic {
+				({ x: speed.vx, y: speed.vy, z: speed.vz }, { x: speed.wx, y: speed.wy, z: speed.wz })
+			} else {
+				(Vec3.zero, Vec3.zero)
+			}
 		(l, h) = Collide.bounds(meshes, spec.shape, at_p, at_q)
 		f = Bodies.live.bitwise_or(if (spec.report) Bodies.report else 0).bitwise_or(if (spec.bullet) Bodies.bullet else 0)
 		(
 			{
 				p: p.set(i, at_p) ?? [],
 				q: q.set(i, at_q) ?? [],
-				v: v.set(i, Vec3.zero) ?? [],
-				w: w.set(i, Vec3.zero) ?? [],
+				v: v.set(i, v0) ?? [],
+				w: w.set(i, w0) ?? [],
 				lo: lo.set(i, l) ?? [],
 				hi: hi.set(i, h) ?? [],
 				flags: flags.set(i, f) ?? [],
@@ -150,7 +161,8 @@ Bodies :: [].{
 				inv_i: inv_i.set(i, ii) ?? [],
 				still: still.set(i, 0) ?? [],
 				ground: ground.set(i, False) ?? [],
-				fall: fall.set(i, 0.0) ?? [],
+				fall: fall.set(i, if (k == Bodies.kind_character) speed.vy else 0.0) ?? [],
+				walk: walk.set(i, Phys.walk_of(spec)) ?? [],
 			},
 		)
 	}

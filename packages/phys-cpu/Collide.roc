@@ -35,7 +35,7 @@ Collide :: [].{
 						spheres(out, gap, pa, a.r, closest_on_segment(b0, b1, pa), b.r, 0)
 					}
 					Mesh(id) => with_mesh(out, meshes, gap, id, pb, qb, sa, pa, qa, False)
-					Hull(_) => out
+					Hull(_) | Loaded(_) => out
 				}
 			Box(a) =>
 				match sb {
@@ -43,7 +43,7 @@ Collide :: [].{
 					Box(b) => boxes(out, gap, a, pa, qa, b, pb, qb)
 					Capsule(b) => capsule_box(out, gap, pb, qb, b.r, b.half, a, pa, qa, True)
 					Mesh(id) => with_mesh(out, meshes, gap, id, pb, qb, sa, pa, qa, False)
-					Hull(_) => out
+					Hull(_) | Loaded(_) => out
 				}
 			Capsule(a) =>
 				match sb {
@@ -59,15 +59,15 @@ Collide :: [].{
 						spheres(out, gap, ca, a.r, cb, b.r, 0)
 					}
 					Mesh(id) => with_mesh(out, meshes, gap, id, pb, qb, sa, pa, qa, False)
-					Hull(_) => out
+					Hull(_) | Loaded(_) => out
 				}
 			Mesh(id) =>
 				match sb {
 					Mesh(_) => out
-					Hull(_) => out
+					Hull(_) | Loaded(_) => out
 					_ => with_mesh(out, meshes, gap, id, pa, qa, sb, pb, qb, True)
 				}
-			Hull(_) => out
+			Hull(_) | Loaded(_) => out
 		}
 
 	## The ends of the axis of a capsule: its local y.
@@ -107,7 +107,7 @@ Collide :: [].{
 						}
 					Err(_) => (p, p)
 				}
-			Hull(_) => (p, p)
+			Hull(_) | Loaded(_) => (p, p)
 		}
 }
 

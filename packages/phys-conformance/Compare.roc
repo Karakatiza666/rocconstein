@@ -1,3 +1,4 @@
+import math.Vec3
 import phys.Phys
 import phys.Sim
 
@@ -176,6 +177,9 @@ Compare :: [].{
 						$out = $out.append({ step: $step, kind: 2, a: handle_word(p.a), b: handle_word(p.b) })
 					}
 					Hit(_) => {}
+					Broke(j) => {
+						$out = $out.append({ step: $step, kind: 4, a: joint_word(j), b: 0 })
+					}
 				}
 			}
 		}
@@ -201,6 +205,9 @@ still = { vx: 0.0, vy: 0.0, vz: 0.0, wx: 0.0, wy: 0.0, wz: 0.0 }
 handle_word : Phys.Body -> U64
 handle_word = |b| b.slot().to_u64() * 0x1_0000_0000 + b.gen().to_u64()
 
+joint_word : Phys.Joint -> U64
+joint_word = |j| j.slot().to_u64() * 0x1_0000_0000 + j.gen().to_u64()
+
 floats : List(U64), List(F32) -> List(U64)
 floats = |l, xs| xs.fold(l, |a, x| a.append(x.to_bits().to_u64()))
 
@@ -209,7 +216,8 @@ event_words = |l, e|
 	match e {
 		Begin(p) => l.append(1).append(handle_word(p.a)).append(handle_word(p.b))
 		End(p) => l.append(2).append(handle_word(p.a)).append(handle_word(p.b))
-		Hit(p) => floats(l.append(3).append(handle_word(p.a)).append(handle_word(p.b)), [p.impulse])
+		Hit(p) => floats(l.append(3).append(handle_word(p.a)).append(handle_word(p.b)), [p.impulse, p.at.x, p.at.y, p.at.z, p.normal.x, p.normal.y, p.normal.z])
+		Broke(j) => l.append(4).append(joint_word(j))
 	}
 
 answer_words : List(U64), [Pending, Ready(Phys.Answer), Gone] -> List(U64)
@@ -320,8 +328,8 @@ expect differs({ ..one, events: [End({ a: Phys.Body.make(0, 0), b: Phys.Body.mak
 expect differs({ ..one, events: [Begin({ a: Phys.Body.make(0, 1), b: Phys.Body.make(1, 0) })] })
 expect differs({ ..one, events: [Begin({ a: Phys.Body.make(0, 0), b: Phys.Body.make(2, 0) })] })
 expect !Compare.bits(
-	[{ ..one, events: [Hit({ a: Phys.Body.make(0, 0), b: Phys.Body.make(1, 0), impulse: 1.0 })] }],
-	[{ ..one, events: [Hit({ a: Phys.Body.make(0, 0), b: Phys.Body.make(1, 0), impulse: 2.0 })] }],
+	[{ ..one, events: [Hit({ a: Phys.Body.make(0, 0), b: Phys.Body.make(1, 0), impulse: 1.0, at: Vec3.zero, normal: Vec3.zero })] }],
+	[{ ..one, events: [Hit({ a: Phys.Body.make(0, 0), b: Phys.Body.make(1, 0), impulse: 2.0, at: Vec3.zero, normal: Vec3.zero })] }],
 )
 expect differs(answered(hit(1.5, 0, 0.0), 0)) and differs(answered(hit(1.0, 1, 0.0), 0)) and differs(answered(hit(1.0, 0, 0.5), 0))
 expect differs(answered(Pending, 1)) and differs(answered(Ready(Miss), 2)) and differs(answered(Pending, 3))
@@ -388,7 +396,7 @@ expect !Compare.same_events([one], [quiet]) and !Compare.same_events([quiet], [o
 expect !Compare.same_events([one], [{ ..one, events: [End({ a: Phys.Body.make(0, 0), b: Phys.Body.make(1, 0) })] }])
 expect !Compare.same_events([one], [{ ..one, events: [Begin({ a: Phys.Body.make(2, 0), b: Phys.Body.make(1, 0) })] }])
 expect !Compare.same_events([one], [{ ..one, events: [Begin({ a: Phys.Body.make(0, 0), b: Phys.Body.make(2, 0) })] }])
-expect Compare.same_events([one], [{ ..one, events: one.events.append(Hit({ a: Phys.Body.make(0, 0), b: Phys.Body.make(1, 0), impulse: 1.0 })) }])
+expect Compare.same_events([one], [{ ..one, events: one.events.append(Hit({ a: Phys.Body.make(0, 0), b: Phys.Body.make(1, 0), impulse: 1.0, at: Vec3.zero, normal: Vec3.zero })) }])
 
 # A body of a step, by slot.
 expect Compare.pose([one], 0, 1) == Ok(Phys.identity) and Compare.pose([one], 0, 0) == Err(Absent) and Compare.pose([one], 1, 1) == Err(Absent)

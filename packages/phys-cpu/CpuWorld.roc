@@ -20,6 +20,7 @@ import math.Quat
 import math.Vec3
 import phys.Cast
 import phys.Hash
+import phys.Layout
 import phys.Phys
 import phys.Snapshot
 import phys.Wire
@@ -117,6 +118,8 @@ CpuWorld :: {
 		determinism: Exact,
 		dims3: True,
 		shapes: [Sphere, Box, Capsule, Mesh],
+		joints: [],
+		geometry: [],
 		character: True,
 		bullet: True,
 		history: 64,
@@ -140,6 +143,8 @@ CpuWorld :: {
 			events: PerSlot,
 			events_cap: 256,
 			asks_cap: 64,
+			joints_cap: 0,
+			geometry_cap: 0,
 		},
 		meshes: Mesh.table(sources),
 		step: 0,
@@ -440,6 +445,7 @@ CpuWorld :: {
 					pose: pose_at(hot, $i),
 					velocity: velocity_at(hot, $i),
 					asleep: Bodies.is_on(f, Bodies.asleep),
+					walk: cold.walk.get($i) ?? Phys.walk,
 				})
 				$private = Wire.put_f32(Wire.put(Wire.put(Wire.put($private, $i.to_u32_wrap()), cold.still.get($i) ?? 0), if (cold.ground.get($i) ?? False) 1 else 0), cold.fall.get($i) ?? 0.0)
 				$count = $count + 1
@@ -461,7 +467,7 @@ CpuWorld :: {
 			$p = Wire.put(Wire.put(Wire.put(Wire.put_u64($p, c.key), c.ga), c.gb), c.id)
 			$p = Wire.put_f32(Wire.put_f32(Wire.put_f32(Wire.put_f32($p, c.jn), c.jt.x), c.jt.y), c.jt.z)
 		}
-		Snapshot.encode({ step: w.step, bodies: $list, private: Private({ backend: CpuWorld.name, version: CpuWorld.version, bytes: $p }) })
+		Snapshot.encode({ step: w.step, bodies: $list, joints: [], geometry: [], private: Private({ backend: CpuWorld.name, version: CpuWorld.version, bytes: $p }) })
 	}
 
 	## The world of a snapshot, with the meshes and config of `w`. The private block of
@@ -482,10 +488,10 @@ CpuWorld :: {
 					Dynamic => 2
 					Character => 3
 				}
-				spec = { kind: sb.kind, shape: sb.shape, material: sb.material, layer: sb.layer, mask: sb.mask, report: sb.report, bullet: sb.bullet, at: sb.pose }
+				spec = { kind: sb.kind, shape: sb.shape, material: sb.material, layer: sb.layer, mask: sb.mask, report: sb.report, bullet: sb.bullet, at: sb.pose, velocity: sb.velocity, walk: sb.walk }
 				(h0, c0) = Bodies.spawn($hot, $cold, meshes, i, spec, sb.gen, setup.dims == D2)
 				{ p, q, v, w: spin, lo, hi, flags, layer, mask } = h0
-				{ gen, kind: kinds, shape, material, inv_m, inv_i, still, ground, fall } = c0
+				{ gen, kind: kinds, shape, material, inv_m, inv_i, still, ground, fall, walk } = c0
 				vel = sb.velocity
 				f = flags.get(i) ?? 0
 				$hot = {
@@ -499,7 +505,7 @@ CpuWorld :: {
 					layer,
 					mask,
 				}
-				$cold = { gen, kind: kinds.set(i, kind) ?? [], shape, material, inv_m, inv_i, still, ground, fall }
+				$cold = { gen, kind: kinds.set(i, kind) ?? [], shape, material, inv_m, inv_i, still, ground, fall, walk }
 			}
 		}
 		var $touch = []
@@ -507,7 +513,7 @@ CpuWorld :: {
 		match Snapshot.private_for(s, CpuWorld.name, CpuWorld.version) {
 			Ok(p) => {
 				count = Wire.word_at(p, 0).to_u64()
-				{ gen, kind, shape, material, inv_m, inv_i, still: still0, ground: ground0, fall: fall0 } = $cold
+				{ gen, kind, shape, material, inv_m, inv_i, still: still0, ground: ground0, fall: fall0, walk } = $cold
 				var $still = still0
 				var $ground = ground0
 				var $fall = fall0
@@ -522,13 +528,13 @@ CpuWorld :: {
 					}
 					$i = $i + 1
 				}
-				$cold = { gen, kind, shape, material, inv_m, inv_i, still: $still, ground: $ground, fall: $fall }
+				$cold = { gen, kind, shape, material, inv_m, inv_i, still: $still, ground: $ground, fall: $fall, walk }
 				t_at = 4 + count * 16
 				touch_count = Wire.word_at(p, t_at).to_u64()
 				$i = 0
 				while $i < touch_count {
 					at = t_at + 4 + $i * 16
-					$touch = $touch.append({ a: Wire.word_at(p, at), ga: Wire.word_at(p, at + 4), b: Wire.word_at(p, at + 8), gb: Wire.word_at(p, at + 12), first: 0, count: 0, impulse: 0.0 })
+					$touch = $touch.append({ a: Wire.word_at(p, at), ga: Wire.word_at(p, at + 4), b: Wire.word_at(p, at + 8), gb: Wire.word_at(p, at + 12), first: 0, count: 0, impulse: 0.0, at: zero, normal: zero })
 					$i = $i + 1
 				}
 				c_at = t_at + 4 + touch_count * 16
@@ -726,13 +732,13 @@ narrow_of = |hot, cold, pairs, contacts, scratch, fresh, meshes, dt, answers| {
 		return Narrow.sweep(hot, cold, pairs, contacts, scratch, fresh, meshes, dt)
 	}
 	{ p, q, v, w, lo, hi, flags: flags0, layer, mask } = hot
-	{ gen, kind, shape, material, inv_m, inv_i, still: still0, ground, fall } = cold
+	{ gen, kind, shape, material, inv_m, inv_i, still: still0, ground, fall, walk } = cold
 	var $m = { flags: flags0, still: still0, contacts, scratch, fresh }
 	for a in answers {
 		$m = Narrow.merge($m, gen, a)
 	}
 	{ flags, still, contacts: contacts2, scratch: scratch2, fresh: fresh2 } = $m
-	({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall }, (pairs, contacts2, scratch2, fresh2))
+	({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall, walk }, (pairs, contacts2, scratch2, fresh2))
 }
 
 ## The end of a step after the solve: the contact cache, velocities, bullets, positions, sleep;
@@ -746,13 +752,14 @@ finish = |world, out, n, epoch, replay, ticket| {
 	dt = setup.step_ns.to_f32() / 1000000000.0
 	alive = index.alive
 	(cache1, spare1) = keep_cache(cache0, spare0, contacts, hot4.flags, cold3)
+	# Before the bodies move, because a contact has its arms from the poses of the narrow phase.
+	fresh3 = sorted(impulses(fresh2, contacts, hot4.p))
 	hot5 = take_velocities(hot4, cold3.kind, alive, solv)
 	(cuts, near3) = bullets(hot5, cold3, alive, with_room(cuts0.clear(), hot5.flags.len()), near2, grid, tree, meshes, dt)
 	(hot6a, cold4a) = integrate(hot5, cold3, alive, rows, keys, cuts, dt)
 	(hot6, cold4, isl2) = sleep_islands(hot6a, cold4a, alive, isl1)
-	fresh3 = sorted(impulses(fresh2, contacts))
 	hash = if (Hash.due(n, setup.hash_every)) hash_of(hot6, cold4.gen, alive) else 0
-	o1 = write_poses(out.begin(n, epoch, hash), hot6, alive, setup.out)
+	o1 = write_poses(out.begin(n, epoch, hash), hot6, cold4, alive, setup.out)
 	o2 = write_events(o1, touch, fresh3, setup.events_cap.to_u64())
 	answered = write_answers(o2, asks, { hot: hot6, cold: cold4, index, past: past1, meshes }, { temp: temp1, tree, near: near3, alo: alo0, ahi: ahi0 })
 	{ out: o3, temp: temp2, near: near4, alo, ahi } = answered
@@ -1120,7 +1127,7 @@ read_batch = |r, grid, near0, batch, replay| {
 					Remove(x) => {
 						i = x.slot.to_u64()
 						{ p, q, v, w, lo, hi, flags, layer, mask } = $hot
-						{ gen, kind, shape, material, inv_m, inv_i, still, ground, fall } = $cold
+						{ gen, kind, shape, material, inv_m, inv_i, still, ground, fall, walk } = $cold
 						f = flags.get(i) ?? 0
 						if Bodies.is_on(f, Bodies.live) and (gen.get(i) ?? 0) == x.gen {
 							now_grid = if ($grid_ok) grid else Broad.empty_grid
@@ -1128,11 +1135,11 @@ read_batch = |r, grid, near0, batch, replay| {
 							{ flags: flags2, still: still2, near: near2 } = woken
 							$near = near2
 							$hot = { p, q, v, w, lo, hi, flags: flags2, layer, mask }
-							$cold = { gen, kind, shape, material, inv_m, inv_i, still: still2, ground, fall }
+							$cold = { gen, kind, shape, material, inv_m, inv_i, still: still2, ground, fall, walk }
 							$dirty = True
 						} else {
 							$hot = { p, q, v, w, lo, hi, flags, layer, mask }
-							$cold = { gen, kind, shape, material, inv_m, inv_i, still, ground, fall }
+							$cold = { gen, kind, shape, material, inv_m, inv_i, still, ground, fall, walk }
 						}
 					}
 					Drive(d) => {
@@ -1166,6 +1173,7 @@ read_batch = |r, grid, near0, batch, replay| {
 					}
 					Correct(_) => {}
 					Unknown(_) => {}
+					_ => {}
 				}
 			}
 			_ => {
@@ -1209,7 +1217,7 @@ forget = |rows, slot| {
 drive : Bodies.Hot, Bodies.Cold, List(Bodies.Drive), CpuWorld.Near, List(U32), Broad.Grid, U64, Phys.Drive, Mesh.Table -> (Bodies.Hot, Bodies.Cold, List(Bodies.Drive), CpuWorld.Near, Bool)
 drive = |hot, cold, rows, near, alive, grid, i, what, meshes| {
 	{ p, q, v, w, lo, hi, flags: flags0, layer, mask } = hot
-	{ gen, kind, shape, material, inv_m, inv_i, still: still0, ground, fall } = cold
+	{ gen, kind, shape, material, inv_m, inv_i, still: still0, ground, fall, walk } = cold
 	k = kind.get(i) ?? 0
 	f0 = flags0.get(i) ?? 0
 	(flags, still) =
@@ -1220,17 +1228,17 @@ drive = |hot, cold, rows, near, alive, grid, i, what, meshes| {
 		}
 	row = { slot: i.to_u32_wrap(), drive: what }
 	match what {
-		Push(_) => ({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall }, rows.append(row), near, False)
-		Aim(_) => ({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall }, rows.append(row), near, False)
-		Move(_) => ({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall }, rows.append(row), near, False)
+		Push(_) => ({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall, walk }, rows.append(row), near, False)
+		Aim(_) => ({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall, walk }, rows.append(row), near, False)
+		Move(_) => ({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall, walk }, rows.append(row), near, False)
 		Kick(x) => {
 			v0 = v.get(i) ?? zero
 			v1 = Vec3.add(v0, Vec3.scale({ x: x.ix, y: x.iy, z: x.iz }, inv_m.get(i) ?? 0.0))
-			({ p, q, v: v.set(i, v1) ?? [], w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall }, rows, near, False)
+			({ p, q, v: v.set(i, v1) ?? [], w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall, walk }, rows, near, False)
 		}
 		Place(pose) =>
 			if k == kind_kinematic {
-				({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall }, rows.append(row), near, False)
+				({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall, walk }, rows.append(row), near, False)
 			} else {
 				at_p = { x: pose.x, y: pose.y, z: pose.z }
 				at_q = { x: pose.qx, y: pose.qy, z: pose.qz, w: pose.qw }
@@ -1244,10 +1252,10 @@ drive = |hot, cold, rows, near, alive, grid, i, what, meshes| {
 				{ flags: flags2, still: still2, near: near2 } = woken
 				if Bodies.is_mesh(s) and k == kind_static {
 					# A mesh moves only as a static body: at once.
-					({ p: p.set(i, at_p) ?? [], q: q.set(i, at_q) ?? [], v, w, lo: lo2, hi: hi2, flags: flags2, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still: still2, ground, fall }, rows, near2, True)
+					({ p: p.set(i, at_p) ?? [], q: q.set(i, at_q) ?? [], v, w, lo: lo2, hi: hi2, flags: flags2, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still: still2, ground, fall, walk }, rows, near2, True)
 				} else {
 					fall2 = if (k == kind_character) fall.set(i, 0.0) ?? [] else fall
-					({ p: p.set(i, at_p) ?? [], q: q.set(i, at_q) ?? [], v: v.set(i, zero) ?? [], w: w.set(i, zero) ?? [], lo: lo2, hi: hi2, flags: flags2, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still: still2, ground, fall: fall2 }, rows, near2, k == kind_static)
+					({ p: p.set(i, at_p) ?? [], q: q.set(i, at_q) ?? [], v: v.set(i, zero) ?? [], w: w.set(i, zero) ?? [], lo: lo2, hi: hi2, flags: flags2, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still: still2, ground, fall: fall2, walk }, rows, near2, k == kind_static)
 				}
 			}
 	}
@@ -1276,7 +1284,7 @@ characters = |state, space, alive, rows, keys, meshes, gravity, dt, lock| {
 		return { hot, cold, scratch, near }
 	}
 	{ p: p0, q, v: v0, w: w0, lo: lo0, hi: hi0, flags, layer, mask } = hot
-	{ gen, kind, shape, material, inv_m, inv_i, still, ground: ground0, fall: fall0 } = cold
+	{ gen, kind, shape, material, inv_m, inv_i, still, ground: ground0, fall: fall0, walk } = cold
 	var $p_of = p0
 	var $v_of = v0
 	var $w_of = w0
@@ -1344,7 +1352,7 @@ characters = |state, space, alive, rows, keys, meshes, gravity, dt, lock| {
 	}
 	{
 		hot: { p: $p_of, q, v: $v_of, w: $w_of, lo: $lo_of, hi: $hi_of, flags, layer, mask },
-		cold: { gen, kind, shape, material, inv_m, inv_i, still, ground: $ground_of, fall: $fall_of },
+		cold: { gen, kind, shape, material, inv_m, inv_i, still, ground: $ground_of, fall: $fall_of, walk },
 		scratch: $scratch,
 		near: $near,
 	}
@@ -1523,7 +1531,7 @@ carry = |fresh, touch, flags, gen| {
 		fa = flags.get(t.a.to_u64()) ?? 0
 		fb = flags.get(t.b.to_u64()) ?? 0
 		if Bodies.is_on(fa, Bodies.live) and Bodies.is_on(fb, Bodies.live) and (gen.get(t.a.to_u64()) ?? 0) == t.ga and (gen.get(t.b.to_u64()) ?? 0) == t.gb and !Bodies.is_on(fa, Bodies.act) and !Bodies.is_on(fb, Bodies.act) {
-			$fresh = $fresh.append({ ..t, first: 0, count: 0, impulse: 0.0 })
+			$fresh = $fresh.append({ ..t, first: 0, count: 0, impulse: 0.0, at: zero, normal: zero })
 		}
 	}
 	$fresh
@@ -1727,7 +1735,7 @@ sphere_cast = |meshes, shape, op, oq, from, dir, len, r| {
 				}
 				Miss => Miss
 			}
-		Hull(_) => Miss
+		Hull(_) | Loaded(_) => Miss
 	}
 }
 
@@ -1938,7 +1946,7 @@ box_distance = |b, c| {
 integrate : Bodies.Hot, Bodies.Cold, List(U32), List(Bodies.Drive), List(U64), List(CpuWorld.Cut), F32 -> (Bodies.Hot, Bodies.Cold)
 integrate = |hot, cold, alive, rows, keys, cuts, dt| {
 	{ p: p0, q: q0, v: v0, w: w0, lo, hi, flags: flags0, layer, mask } = hot
-	{ gen, kind, shape, material, inv_m, inv_i, still: still0, ground, fall } = cold
+	{ gen, kind, shape, material, inv_m, inv_i, still: still0, ground, fall, walk } = cold
 	var $p_of = p0
 	var $q_of = q0
 	var $v_of = v0
@@ -1986,25 +1994,31 @@ integrate = |hot, cold, alive, rows, keys, cuts, dt| {
 	}
 	(
 		{ p: $p_of, q: $q_of, v: $v_of, w: $w_of, lo, hi, flags: $flags, layer, mask },
-		{ gen, kind, shape, material, inv_m, inv_i, still: $still, ground, fall },
+		{ gen, kind, shape, material, inv_m, inv_i, still: $still, ground, fall, walk },
 	)
 }
 
-## The normal impulse of each touch, from its solver contacts.
-impulses : List(CpuWorld.Touch), List(CpuWorld.Contact) -> List(CpuWorld.Touch)
-impulses = |fresh, contacts| {
+## The normal impulse of each touch, from its solver contacts, and the point and normal of the
+## strongest one.
+impulses : List(CpuWorld.Touch), List(CpuWorld.Contact), List(V) -> List(CpuWorld.Touch)
+impulses = |fresh, contacts, p| {
 	var $fresh = fresh
 	var $i = 0.U64
 	while $i < $fresh.len() {
-		t = $fresh.get($i) ?? { a: 0, ga: 0, b: 0, gb: 0, first: 0, count: 0, impulse: 0.0 }
+		t = $fresh.get($i) ?? { a: 0, ga: 0, b: 0, gb: 0, first: 0, count: 0, impulse: 0.0, at: zero, normal: zero }
 		if t.count > 0 {
 			var $sum = 0.0
+			var $top = no_contact
 			var $k = t.first.to_u64()
 			while $k < t.first.to_u64() + t.count.to_u64() {
-				$sum = $sum + (contacts.get($k) ?? no_contact).jn
+				c = contacts.get($k) ?? no_contact
+				$sum = $sum + c.jn
+				if c.jn > $top.jn {
+					$top = c
+				}
 				$k = $k + 1
 			}
-			$fresh = $fresh.set($i, { ..t, impulse: $sum }) ?? []
+			$fresh = $fresh.set($i, { ..t, impulse: $sum, at: Vec3.add(p.get(t.a.to_u64()) ?? zero, $top.ra), normal: $top.n }) ?? []
 		}
 		$i = $i + 1
 	}
@@ -2020,7 +2034,7 @@ sorted = |list| {
 	var $list = list
 	var $i = 1.U64
 	while $i < $list.len() {
-		e = $list.get($i) ?? { a: 0, ga: 0, b: 0, gb: 0, first: 0, count: 0, impulse: 0.0 }
+		e = $list.get($i) ?? { a: 0, ga: 0, b: 0, gb: 0, first: 0, count: 0, impulse: 0.0, at: zero, normal: zero }
 		var $j = $i
 		var $moving = True
 		while $moving and $j > 0 {
@@ -2051,8 +2065,8 @@ hash_of = |hot, gen, alive| {
 }
 
 ## Every body of the view set, sleeping ones too, in slot order.
-write_poses : Wire.Writer, Bodies.Hot, List(U32), Phys.Out -> Wire.Writer
-write_poses = |out, hot, alive, set| {
+write_poses : Wire.Writer, Bodies.Hot, Bodies.Cold, List(U32), Phys.Out -> Wire.Writer
+write_poses = |out, hot, cold, alive, set| {
 	if set.poses == NoPoses {
 		return out
 	}
@@ -2061,7 +2075,8 @@ write_poses = |out, hot, alive, set| {
 	for s in alive {
 		i = s.to_u64()
 		if Bodies.is_on(hot.flags.get(i) ?? 0, Bodies.report) or !only_report {
-			$out = if (set.velocities) $out.moving(s, pose_at(hot, i), velocity_at(hot, i)) else $out.pose(s, pose_at(hot, i))
+			who = { slot: s, grounded: cold.ground.get(i) ?? False }
+			$out = if (set.velocities) $out.moving(who, pose_at(hot, i), velocity_at(hot, i)) else $out.pose(who, pose_at(hot, i))
 		}
 	}
 	$out
@@ -2075,7 +2090,7 @@ write_events = |out, old, new, cap| {
 	var $count = 0.U64
 	var $i = 0.U64
 	var $j = 0.U64
-	none = { a: 0, ga: 0, b: 0, gb: 0, first: 0, count: 0, impulse: 0.0 }
+	none = { a: 0, ga: 0, b: 0, gb: 0, first: 0, count: 0, impulse: 0.0, at: zero, normal: zero }
 	put = |o, c, e| if (c < cap) (o.event(e), c + 1) else (o, c)
 	body = |slot, gen| Phys.Body.make(slot, gen)
 	while $i < old.len() or $j < new.len() {
@@ -2090,7 +2105,7 @@ write_events = |out, old, new, cap| {
 			$i = $i + 1
 		} else if take_new {
 			(o1, c1) = put($out, $count, Begin({ a: body(y.a, y.ga), b: body(y.b, y.gb) }))
-			(o2, c2) = if (y.impulse > 0.0) put(o1, c1, Hit({ a: body(y.a, y.ga), b: body(y.b, y.gb), impulse: y.impulse })) else (o1, c1)
+			(o2, c2) = if (y.impulse > 0.0) put(o1, c1, Hit({ a: body(y.a, y.ga), b: body(y.b, y.gb), impulse: y.impulse, at: y.at, normal: y.normal })) else (o1, c1)
 			$out = o2
 			$count = c2
 			$j = $j + 1
@@ -2099,7 +2114,7 @@ write_events = |out, old, new, cap| {
 			if x.ga != y.ga or x.gb != y.gb {
 				(o1, c1) = put($out, $count, Begin({ a: body(y.a, y.ga), b: body(y.b, y.gb) }))
 				(o2, c2) = put(o1, c1, End({ a: body(x.a, x.ga), b: body(x.b, x.gb) }))
-				(o3, c3) = if (y.impulse > 0.0) put(o2, c2, Hit({ a: body(y.a, y.ga), b: body(y.b, y.gb), impulse: y.impulse })) else (o2, c2)
+				(o3, c3) = if (y.impulse > 0.0) put(o2, c2, Hit({ a: body(y.a, y.ga), b: body(y.b, y.gb), impulse: y.impulse, at: y.at, normal: y.normal })) else (o2, c2)
 				$out = o3
 				$count = c3
 			}
@@ -2414,7 +2429,7 @@ events_in : List(U8) -> List((U32, U32, U32, F32))
 events_in = |b| {
 	count = Wire.word_at(b, 28).to_u64()
 	at = Wire.word_at(b, 40).to_u64()
-	indices(count).map(|i| (Wire.word_at(b, at + i * 24), Wire.word_at(b, at + i * 24 + 4), Wire.word_at(b, at + i * 24 + 12), Wire.f32_at(b, at + i * 24 + 20)))
+	indices(count).map(|i| (Wire.word_at(b, at + i * 48), Wire.word_at(b, at + i * 48 + 4), Wire.word_at(b, at + i * 48 + 12), Wire.f32_at(b, at + i * 48 + 20)))
 }
 
 ## The answers of a result: (id, hit, slot, point, normal).
@@ -2431,7 +2446,7 @@ slots_in : List(U8), U64 -> List(U32)
 slots_in = |b, words| {
 	count = Wire.word_at(b, 24).to_u64()
 	at = Wire.word_at(b, 36).to_u64()
-	indices(count).map(|i| Wire.word_at(b, at + i * words * 4))
+	indices(count).map(|i| Wire.word_at(b, at + i * words * 4).bitwise_and(Layout.slot_mask))
 }
 
 kick : U32, F32, F32, F32 -> (List(U8) -> List(U8))
@@ -2529,8 +2544,8 @@ expect {
 hunter : F32, F32, F32 -> Phys.Spec
 hunter = |x, y, z| thing(Character, Capsule({ r: 0.4, half: 0.5 }), x, y, z)
 
-walk : F32, F32, F32, Bool -> (List(U8) -> List(U8))
-walk = |dx, dy, dz, jump| |b| Wire.put_drive(b, 1, 0, Move({ dx, dy, dz, jump }))
+stride : F32, F32, F32, Bool -> (List(U8) -> List(U8))
+stride = |dx, dy, dz, jump| |b| Wire.put_drive(b, 1, 0, Move({ dx, dy, dz, jump }))
 
 walking : CpuWorld, U64, (List(U8) -> List(U8)) -> CpuWorld
 walking = |w, steps, move| {
@@ -2545,7 +2560,7 @@ walking = |w, steps, move| {
 
 # A character stands on the floor and walks at its speed.
 expect {
-	w = walking(world_of(conf, [slab, hunter(0.0, 0.9, 0.0)], 10), 60, walk(2.0, 0.0, 0.0, False))
+	w = walking(world_of(conf, [slab, hunter(0.0, 0.9, 0.0)], 10), 60, stride(2.0, 0.0, 0.0, False))
 	c = body_of(w, 1)
 	about(c.p.x, 2.0, 0.05) and about(c.p.y, 0.9, 0.03) and c.ground and about(c.v.x, 2.0, 0.01)
 }
@@ -2553,7 +2568,7 @@ expect {
 # A wall stops it; it slides along the wall.
 expect {
 	wall = thing(Static, Box({ hx: 0.1, hy: 2.0, hz: 5.0 }), 2.0, 2.0, 0.0)
-	w = walking(world_of(conf, [slab, hunter(0.0, 0.9, 0.0), wall], 10), 120, walk(3.0, 0.0, 1.0, False))
+	w = walking(world_of(conf, [slab, hunter(0.0, 0.9, 0.0), wall], 10), 120, stride(3.0, 0.0, 1.0, False))
 	c = body_of(w, 1)
 	c.p.x <= 1.5 + 0.02 and c.p.x > 1.4 and c.p.z > 1.5
 }
@@ -2561,7 +2576,7 @@ expect {
 # A jump from the ground goes up, and the character lands again.
 expect {
 	w0 = world_of(conf, [slab, hunter(0.0, 0.9, 0.0)], 10)
-	up = walking(stepped(w0, walk(0.0, 5.0, 0.0, True)), 10, nothing)
+	up = walking(stepped(w0, stride(0.0, 5.0, 0.0, True)), 10, nothing)
 	down = idle(up, 120)
 	body_of(up, 1).p.y > 1.5 and !body_of(up, 1).ground and about(body_of(down, 1).p.y, 0.9, 0.03) and body_of(down, 1).ground
 }
@@ -2569,7 +2584,7 @@ expect {
 # A jump in the air does nothing.
 expect {
 	w0 = world_of(conf, [slab, hunter(0.0, 5.0, 0.0)], 2)
-	w = stepped(w0, walk(0.0, 5.0, 0.0, True))
+	w = stepped(w0, stride(0.0, 5.0, 0.0, True))
 	body_of(w, 1).v.y < 0.0
 }
 
@@ -2581,7 +2596,7 @@ expect {
 
 # A character pushes a dynamic box out of its way.
 expect {
-	w = walking(world_of(conf, [slab, hunter(0.0, 0.9, 0.0), cube(0.4, 1.5, 0.4, 0.0)], 30), 60, walk(2.0, 0.0, 0.0, False))
+	w = walking(world_of(conf, [slab, hunter(0.0, 0.9, 0.0), cube(0.4, 1.5, 0.4, 0.0)], 30), 60, stride(2.0, 0.0, 0.0, False))
 	body_of(w, 2).p.x > 2.0 and body_of(w, 1).p.x > 1.5
 }
 
@@ -2752,13 +2767,13 @@ expect {
 	b = CpuWorld.restore(a, snap) ?? a
 	(_, ra) = a.run(script(31), Wire.Writer.new(4096))
 	(_, rb) = b.run(script(31), Wire.Writer.new(4096))
-	CpuWorld.snapshot(b) == snap and ra.bytes() == rb.bytes() and !a.touch.is_empty() and b.touch == a.touch.map(|t| { ..t, first: 0, count: 0, impulse: 0.0 })
+	CpuWorld.snapshot(b) == snap and ra.bytes() == rb.bytes() and !a.touch.is_empty() and b.touch == a.touch.map(|t| { ..t, first: 0, count: 0, impulse: 0.0, at: zero, normal: zero })
 }
 
 # A snapshot with the private block of another backend restores the bodies, not the contacts.
 expect {
 	(a, _) = script_run(CpuWorld.new([]), 1, 30, script)
-	world = Snapshot.decode(CpuWorld.snapshot(a)) ?? { step: 0, bodies: [], private: NoPrivate }
+	world = Snapshot.decode(CpuWorld.snapshot(a)) ?? { step: 0, bodies: [], joints: [], geometry: [], private: NoPrivate }
 	b = CpuWorld.restore(a, Snapshot.encode({ ..world, private: Private({ backend: "other", version: 1, bytes: [] }) })) ?? a
 	b.touch == [] and b.hot.p == a.hot.p and b.step == 30
 }
@@ -2913,7 +2928,7 @@ expect {
 # A fast character does not pass a thin wall: it moves in steps of half its radius.
 expect {
 	wall = thing(Static, Box({ hx: 0.05, hy: 2.0, hz: 5.0 }), 2.0, 2.0, 0.0)
-	w = walking(world_of(conf, [slab, hunter(0.0, 0.9, 0.0), wall], 5), 10, walk(60.0, 0.0, 0.0, False))
+	w = walking(world_of(conf, [slab, hunter(0.0, 0.9, 0.0), wall], 5), 10, stride(60.0, 0.0, 0.0, False))
 	body_of(w, 1).p.x < 2.0
 }
 
@@ -2949,7 +2964,7 @@ expect {
 
 # A character stands on a dynamic box.
 expect {
-	w = walking(world_of(conf, [slab, hunter(0.0, 3.0, 0.0), cube(1.0, 0.0, 1.0, 0.0)], 30), 60, walk(0.0, 0.0, 0.0, False))
+	w = walking(world_of(conf, [slab, hunter(0.0, 3.0, 0.0), cube(1.0, 0.0, 1.0, 0.0)], 30), 60, stride(0.0, 0.0, 0.0, False))
 	c = body_of(w, 1)
 	box = body_of(w, 2)
 	c.ground and about(c.p.y, 2.84, 0.1) and about(box.p.y, 1.0, 0.1) and box.p.x.abs() < 0.3
@@ -2957,11 +2972,11 @@ expect {
 
 # A character walks into a big dynamic box and pushes it.
 expect {
-	w = walking(world_of(conf, [slab, hunter(0.0, 0.9, 0.0), cube(1.0, 2.0, 1.0, 0.0)], 30), 60, walk(2.0, 0.0, 0.0, False))
+	w = walking(world_of(conf, [slab, hunter(0.0, 0.9, 0.0), cube(1.0, 2.0, 1.0, 0.0)], 30), 60, stride(2.0, 0.0, 0.0, False))
 	body_of(w, 2).p.x > 2.5
 }
 
-# The mid phase of a mesh gives the same answers as a walk over all triangles (S3).
+# The mid phase of a mesh gives the same answers as a stride over all triangles (S3).
 
 hill_mesh : Mesh.Table
 hill_mesh = {

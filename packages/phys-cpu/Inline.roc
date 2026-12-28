@@ -144,7 +144,7 @@ expect {
 	match got {
 		Snapshot(snap) => {
 			same = again(s7, snap.bytes)
-			world = Snapshot.decode(snap.bytes) ?? { step: 0, bodies: [], private: NoPrivate }
+			world = Snapshot.decode(snap.bytes) ?? { step: 0, bodies: [], joints: [], geometry: [], private: NoPrivate }
 			lifted = Snapshot.encode({ ..world, bodies: world.bodies.map(|b| if (b.slot == 0) { ..b, pose: { ..b.pose, y: b.pose.y + 1.0 } } else b) })
 			moved = again(s7, lifted)
 			y = |s| height(s, body)

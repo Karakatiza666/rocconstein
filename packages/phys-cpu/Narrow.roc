@@ -39,7 +39,8 @@ Narrow :: [].{
 	}
 
 	## Two bodies in contact, a below b, for events. `first`, `count`: their solver contacts.
-	Touch : { a : U32, ga : U32, b : U32, gb : U32, first : U32, count : U32, impulse : F32 }
+	## `impulse`: the sum of their normal impulses. `at`, `normal`: the strongest of them.
+	Touch : { a : U32, ga : U32, b : U32, gb : U32, first : U32, count : U32, impulse : F32, at : Vec3.Vec3, normal : Vec3.Vec3 }
 
 	## The lists that the narrow phase changes.
 	Meet : { flags : List(U8), still : List(U32), contacts : List(Narrow.Contact), scratch : List(Collide.Contact), fresh : List(Narrow.Touch) }
@@ -298,7 +299,7 @@ Narrow :: [].{
 				$i = $i + 1
 			}
 			if touch != 0 {
-				$fresh = $fresh.append({ a, ga: gen.get(a.to_u64()) ?? 0, b, gb: gen.get(b.to_u64()) ?? 0, first: first.to_u32_wrap(), count: n, impulse: 0.0 })
+				$fresh = $fresh.append({ a, ga: gen.get(a.to_u64()) ?? 0, b, gb: gen.get(b.to_u64()) ?? 0, first: first.to_u32_wrap(), count: n, impulse: 0.0, at: zero, normal: zero })
 			}
 			$k = $k + 1
 		}
@@ -405,7 +406,7 @@ vec_at = |b, at| { x: Wire.f32_at(b, at), y: Wire.f32_at(b, at + 4), z: Wire.f32
 sweep_all : Bodies.Hot, Bodies.Cold, List(U64), List(Narrow.Contact), List(Collide.Contact), List(Narrow.Touch), Mesh.Table, F32 -> (Bodies.Hot, Bodies.Cold, (List(U64), List(Narrow.Contact), List(Collide.Contact), List(Narrow.Touch)))
 sweep_all = |hot, cold, pairs, contacts, scratch, fresh, meshes, dt| {
 	{ p, q, v, w, lo, hi, flags: flags0, layer, mask } = hot
-	{ gen, kind, shape, material, inv_m, inv_i, still: still0, ground, fall } = cold
+	{ gen, kind, shape, material, inv_m, inv_i, still: still0, ground, fall, walk } = cold
 	seen = { p, q, v, gen, kind, shape }
 	var $m = { flags: flags0, still: still0, contacts, scratch, fresh }
 	var $last = none_found
@@ -424,7 +425,7 @@ sweep_all = |hot, cold, pairs, contacts, scratch, fresh, meshes, dt| {
 		}
 	}
 	{ flags, still, contacts: contacts2, scratch: scratch2, fresh: fresh2 } = $m
-	({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall }, (pairs, contacts2, scratch2, fresh2))
+	({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, ground, fall, walk }, (pairs, contacts2, scratch2, fresh2))
 }
 
 
@@ -493,7 +494,7 @@ meet = |m, seen, sa, sb, meshes, dt| {
 	}
 	fresh2 =
 		if touching and (rep_a or rep_b) {
-			fresh.append({ a: sa.to_u32_wrap(), ga: seen.gen.get(sa) ?? 0, b: sb.to_u32_wrap(), gb: seen.gen.get(sb) ?? 0, first: first.to_u32_wrap(), count: ($contacts.len() - first).to_u32_wrap(), impulse: 0.0 })
+			fresh.append({ a: sa.to_u32_wrap(), ga: seen.gen.get(sa) ?? 0, b: sb.to_u32_wrap(), gb: seen.gen.get(sb) ?? 0, first: first.to_u32_wrap(), count: ($contacts.len() - first).to_u32_wrap(), impulse: 0.0, at: zero, normal: zero })
 		} else {
 			fresh
 		}

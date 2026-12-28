@@ -872,6 +872,21 @@ expect {
 
 expect Terrain.indices.len() == 6912 and Terrain.indices.all(|i| i < 1221)
 
+# The uniform block starts with the spacing of the samples and the haze, and the materials follow.
+# With no haze its end is 0, which turns it off in terrain.wgsl.
+expect {
+	word = |l, i| Lane.word_at(l, 4 * i)
+	conf : Terrain.Config
+	conf = { edge: 64, slots: 1, materials: [{ colour: 0x0102_0304, rough: 0.5 }] }
+	plain = material_bytes(conf)
+	hazy = material_bytes({ ..conf, haze: { near: 100, far: 900, colour: 0xFFE0_C29E } })
+	words = |l| [0, 1, 2, 3, 4, 5].map(|i| word(l, i))
+	bits : F32 -> U32
+	bits = |v| v.to_bits()
+	words(plain) == [bits(2), 0, 0, 0, 0x0102_0304, bits(0.5)]
+		and words(hazy) == [bits(2), bits(100), bits(900), 0xFFE0_C29E, 0x0102_0304, bits(0.5)] and hazy.len() == material_block
+}
+
 # The data of a tile is its heights and their range.
 expect {
 	data = tile_of({ x: 1, y: 0, z: 1, level: 0 }).data

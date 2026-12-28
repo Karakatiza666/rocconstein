@@ -124,8 +124,7 @@ The alignment of a room is the size of its record, so `instance_index * (size / 
 | | 3 | comparison sampler, `LessEqual` | fragment |
 | 1 | any | the material of the package | any |
 | 2 | 0 | `records`, read-only storage with a stride of 16 bytes | vertex |
-| | 1 | joint matrices, for skinned pipelines only | vertex |
-| 3 | any | other data of the package | any |
+| 3 | any | other data of the package, such as the joint matrices of `Models` | any |
 
 The stage sets group 0. `Parts.records` is the group 2 for records in the frame buffer. A package with records in its own buffer makes its own group 2 with the same slot. If a pipeline has more slots in group 2 than `fit.records`, the package makes that group too, with `OldBuf(parts.frame)` at binding 0.
 

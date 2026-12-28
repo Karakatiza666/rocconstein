@@ -8,8 +8,8 @@ import packs.Assets
 import plugin.BoinkPlugin
 import plugin.Build
 
-## The art of the game: `art/knight` becomes the module `Knight`, and `art/props` the module
-## `Props`. The times of the markers are in seconds from the start of the clip.
+## The art of the game: the folders `art/knight`, `art/props` and `art/sounds` become the modules
+## `Knight`, `Props` and `Sounds`. The times of the markers are in seconds from the start of the clip.
 build : Build
 build = Build.{
 	plugins: [

@@ -4,6 +4,7 @@ import rbgpu.Cpu
 import rbphys.Phys
 import rbphys.Sim
 import physgpu.GpuBack
+import Holds
 import Rec
 
 ## The cases of phys-gpu: two 2D and two 3D piles with rays, overlaps and a kinematic pusher,
@@ -20,9 +21,51 @@ xy = |x, y| { ..Phys.identity, x, y }
 body : Phys.Kind, Phys.Shape, F32, F32, Bool -> Phys.Spec
 body = |kind, shape, x, y, report| { kind, shape, material: 0, layer: 1, mask: 1, report, bullet: Bool.False, at: xy(x, y) }
 
+# The records of all bodies for `Holds`, from their x. A slot with no body has the lowest F32.
+bodies : GpuBack(Cpu.Buf, U32) -> Holds.Records
+bodies = |back| {
+	layout = GpuBack.body_layout(back.plan_of())
+	{
+		buffer: (back.store().current(GpuBack.stream_body) ?? crash "bodies").id,
+		stride: layout.stride,
+		first: 0,
+		count: back.plan_of().capacity,
+		at: 0,
+		words: if (layout.stride == 76) 3 else 2,
+		live: Float({ at: 0, low: -1.0e30, high: 1.0e30 }),
+	}
+}
+
+# A turn stays a unit quaternion.
+turns : Holds.Records -> List(Str)
+turns = |r| if (r.stride == 76) [Holds.length("a turn has the length 1", { ..r, at: 12, words: 4 }, 0.99999, 1.00001)] else []
+
+# Each body of a short scene is where it is on the CPU, to a centimetre.
+in_place : Holds.Records -> List(Str)
+in_place = |r| turns(r).append(Holds.place("the place of a body", r, 0.01))
+
+# A pile does not sink into its floor, its walls or itself, and nothing flies off. Its bodies come
+# after `first` others and get the radii `sizes`, for a box that of the ball inside it.
+# `low` and `high`: the least and the most for the centres, on x and then on y.
+Bin : { first : U32, sizes : List(F32), low : (F32, F32), high : (F32, F32), overlap : F32 }
+
+in_bin : Holds.Records, Bin -> List(Str)
+in_bin = |all, bin| {
+	r = { ..all, first: bin.first, count: bin.sizes.len().to_u32_wrap() }
+	speeds = { ..r, at: if (r.stride == 76) 28 else 8 }
+	turns(all).concat([
+		Holds.range("a body is between the walls", { ..r, words: 1 }, bin.low.0, bin.high.0),
+		Holds.range("a body is above the floor", { ..r, at: 4, words: 1 }, bin.low.1, bin.high.1),
+		Holds.gaps("bodies overlap", r, bin.sizes, bin.overlap),
+		Holds.mean("the centre of the pile", r, 0.02),
+		Holds.energy("the energy of the pile", speeds, 0.8, 1.2),
+	])
+}
+
 # A world of `config` on the CPU executor, `steps` steps of `play`, and the case of them.
-world : Str, Phys.Config, GpuBack.Options, U64, List(Phys.Spec), Play(GpuBack(Cpu.Buf, U32)) -> Str
-world = |name, config, options, steps, adds, play| {
+# `rules`: what the bodies keep after each step.
+world : Str, Phys.Config, GpuBack.Options, U64, List(Phys.Spec), Play(GpuBack(Cpu.Buf, U32)), (Holds.Records -> List(Str)) -> Str
+world = |name, config, options, steps, adds, play, rules| {
 	r = GpuBack.cpu(config, options) ?? crash "cpu"
 	handles = r.back.store().handles()
 	var $s = Sim.start(config, r.back) ?? crash "start"
@@ -40,7 +83,7 @@ world = |name, config, options, steps, adds, play| {
 		(cpu, arrivals) = rec.executor().end_frame()
 		$arrivals = arrivals
 		$rec = rec.with_cpu(cpu)
-		$frames = $frames.append($rec.frame(handles))
+		$frames = $frames.append($rec.frame_with(handles, rules(bodies(s2.backend_of()))))
 		$s = s2
 		$step = $step + 1
 	}
@@ -48,6 +91,9 @@ world = |name, config, options, steps, adds, play| {
 	cpu = $rec.executor()
 	Rec.case({ name: "phys-gpu ${name}", faults: cpu.faults().len(), kernels: graph.kernels, buffers: Rec.zeroed(cpu, handles), frames: $frames, extra: "" })
 }
+
+upto : U32 -> List(U32)
+upto = |n| List.repeat({}, n.to_u64()).map_with_index(|_, i| i.to_u32_wrap())
 
 # A pile of circles and boxes on a floor between two walls.
 pile : Str, U32, U64 -> Str
@@ -69,7 +115,8 @@ pile = |name, count, steps| {
 		$adds = $adds.append({ ..body(Dynamic, shape, x, y, $i % 2 == 0), at: turned })
 		$i = $i + 1
 	}
-	world(name, config, options, steps, $adds, push_and_ask)
+	sizes = upto(count).map(|i| if (i % 3 == 0) 0.3 else 0.35 + (i % 4).to_f32() * 0.03)
+	world(name, config, options, steps, $adds, push_and_ask, |r| in_bin(r, { first: 4, sizes, low: (1.1, 0.7), high: (14.9, 12), overlap: 0.15 }))
 }
 
 # The kinematic body goes right through the pile; a ray and an overlap ask in every step.
@@ -114,7 +161,8 @@ pile3d = |name, count, steps| {
 		$adds = $adds.append(if ($i % 3 == 0) base else { ..base, shape: Sphere({ r: 0.25 + ($i % 4).to_f32() * 0.03 }) })
 		$i = $i + 1
 	}
-	world(name, config, options, steps, $adds, push_and_ask3)
+	sizes = upto(count).map(|i| if (i % 3 == 0) 0.2 else 0.25 + (i % 4).to_f32() * 0.03)
+	world(name, config, options, steps, $adds, push_and_ask3, |r| in_bin(r, { first: 6, sizes, low: (-2.12, 0.18), high: (2.12, 4), overlap: 0.02 }))
 }
 
 # The kinematic box moves and turns by `Place`; a ray with a z part and an overlap in every step.
@@ -128,11 +176,11 @@ push_and_ask3 = |sim, step| {
 }
 
 scene : Scenes.Scene -> Str
-scene = |s| world("scene ${Scenes.name(s)}", Scenes.config(s), Rig.options, Scenes.steps(s), [], |sim, _| Scenes.play(sim, s))
+scene = |s| world("scene ${Scenes.name(s)}", Scenes.config(s), Rig.options, Scenes.steps(s), [], |sim, _| Scenes.play(sim, s), in_place)
 
 # A 3D scene, with the grid that `Rig` gives it.
 scene3 : Scenes.Scene -> Str
-scene3 = |s| world("scene ${Scenes.name(s)}", Scenes.config(s), Rig.options_of(Scenes.config(s)), Scenes.steps(s), [], |sim, _| Scenes.play(sim, s))
+scene3 = |s| world("scene ${Scenes.name(s)}", Scenes.config(s), Rig.options_of(Scenes.config(s)), Scenes.steps(s), [], |sim, _| Scenes.play(sim, s), in_place)
 
 expect {
 	dbg pile("pile 24", 24, 40)

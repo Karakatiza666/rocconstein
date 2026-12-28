@@ -1,5 +1,7 @@
 import particles.Particles
+import rbgpu.Cpu
 import rbgpu.Rg
+import Holds
 import Rec
 
 ## The cases of particles, with 4,096 of them: a cloud in a box with moving mirrors, the same
@@ -11,6 +13,23 @@ styles = [Particles.style, { ..Particles.style, gravity: -0.5, drag: 0.8, bounce
 
 cloud : Particles.Config
 cloud = { ..Particles.config(4096, styles), radius: 0.05, walls: Walls({ low: { x: -3, y: 0, z: -3 }, high: { x: 3, y: 4, z: 3 } }) }
+
+# The same particles live as on the CPU, none is outside of the walls, and the cloud moves as a
+# whole as it does there. A contact can push a particle over a wall until its next step.
+rules : Particles(Cpu.Buf, U32), Particles.Config -> List(Str)
+rules = |fx, cfg| {
+	live = Float({ at: 0, low: 0.000001, high: 1.0e9 })
+	positions = { buffer: fx.ids().a, stride: 32, first: 0, count: cfg.capacity, at: 20, words: 3, live }
+	speeds = { ..positions, at: 8 }
+	over = if (Particles.collides(cfg)) 0.5 else 0
+	both = |records| [records, { ..records, buffer: fx.ids().b }]
+	[
+		both(positions).map(|r| Holds.range("a particle is between the walls", { ..r, at: 24, words: 1 }, 0 - over, 4 + over)),
+		both(positions).map(|r| Holds.mean("the centre of the cloud", r, 0.001)),
+		both(speeds).map(|r| Holds.mean("the momentum of the cloud", r, 0.01)),
+		both(speeds).map(|r| Holds.energy("the energy of the cloud", r, 0.99, 1.01)),
+	].fold([], |out, some| out.concat(some))
+}
 
 # Bursts of the three styles fill the ring in the first frame. Lives end within the run.
 shower : Str, Particles.Config, Bool, U32 -> Str
@@ -44,7 +63,7 @@ shower = |name, cfg, mirrored, steps| {
 		$fx = fx
 		(cpu, _) = rec.executor().end_frame()
 		$rec = rec.with_cpu(cpu)
-		$frames = $frames.append($rec.frame(ids))
+		$frames = $frames.append($rec.frame_with(ids, rules($fx, cfg)))
 		$rec = $rec.cleared()
 		$step = $step + 1
 	}

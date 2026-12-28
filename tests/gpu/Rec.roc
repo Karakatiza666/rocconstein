@@ -92,7 +92,11 @@ Rec :: { cpu : Cpu, out : List(Str), wid : U64, woff : U64, wleft : U64, wbytes 
 
 	## The commands since `cleared`, and the bytes of the buffers in `ids` as they are now.
 	frame : Rec, List(U64) -> Str
-	frame = |t, ids| "{\"commands\":[${Str.join_with(t.out, ",")}],\"expect\":${Rec.contents(t.cpu, ids)}}"
+	frame = |t, ids| t.frame_with(ids, [])
+
+	## `frame` with the rules of `Holds` that its buffers keep on every GPU.
+	frame_with : Rec, List(U64), List(Str) -> Str
+	frame_with = |t, ids, rules| "{\"commands\":[${Str.join_with(t.out, ",")}],\"expect\":${Rec.contents(t.cpu, ids)},\"holds\":[${Str.join_with(rules, ",")}]}"
 
 	## `frame` with more records before those of the pen.
 	frame_after : Rec, List(Str), List(U64) -> Str

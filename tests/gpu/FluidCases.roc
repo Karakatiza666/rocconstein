@@ -2,11 +2,29 @@ import rbgpu.Cpu
 import rbgpu.Rg
 import fluid.Smoke
 import fluid.Sph
+import Holds
 import Rec
 
 ## The cases of fluid: a falling block of particles that meets a sphere and a box, and a grid
 ## fluid that two splats push.
 FluidCases :: [].{}
+
+# No particle leaves the box, passes the speed limit or is lost, and the fluid moves as a whole
+# as it does on the CPU. All masses are equal, so the mean speed is the momentum.
+pour_rules : Sph(Cpu.Buf, U32), Sph.Config -> List(Str)
+pour_rules = |fx, cfg| {
+	pair = fx.buffers()
+	live = Float({ at: 24, low: 0.001, high: 1.0e9 })
+	positions = { buffer: if (fx.side() == A) pair.a.id else pair.b.id, stride: 32, first: 0, count: cfg.capacity, at: 0, words: 3, live }
+	speeds = { ..positions, at: 12 }
+	[
+		Holds.range("a particle is in the box", positions, cfg.radius, cfg.bounds.width - cfg.radius + 0.000001),
+		Holds.length("the speed limit", speeds, 0, cfg.max_speed * 1.01),
+		Holds.mean("the centre of the fluid", positions, 0.001),
+		Holds.mean("the momentum of the fluid", speeds, 0.01),
+		Holds.energy("the energy of the fluid", speeds, 0.98, 1.02),
+	]
+}
 
 pour : Str, Sph.Config, U32 -> Str
 pour = |name, cfg, steps| {
@@ -26,12 +44,23 @@ pour = |name, cfg, steps| {
 		$fx = fx
 		(cpu, _) = rec.executor().end_frame()
 		$rec = rec.with_cpu(cpu)
-		$frames = $frames.append($rec.frame(ids))
+		$frames = $frames.append($rec.frame_with(ids, pour_rules($fx, cfg)))
 		$rec = $rec.cleared()
 		$step = $step + 1
 	}
 	cpu = $rec.executor()
 	Rec.case({ name: "fluid ${name}", faults: cpu.faults().len(), kernels: graph.kernels, buffers: Rec.zeroed(cpu, ids), frames: $frames, extra: "" })
+}
+
+# No dye is below 0, and there is as much of it as on the CPU.
+stir_rules : Smoke(Cpu.Buf, U32), Smoke.Config -> List(Str)
+stir_rules = |fx, cfg| {
+	pair = fx.buffers()
+	dye = { buffer: if (fx.side() == A) pair.a.id else pair.b.id, stride: 16, first: 0, count: cfg.width * cfg.height, at: 0, words: 3, live: All }
+	[
+		Holds.range("the dye of a cell", dye, 0, 100),
+		Holds.mean("the dye of the grid", dye, 0.00001),
+	]
 }
 
 stir : Str, Smoke.Config, U32 -> Str
@@ -51,7 +80,7 @@ stir = |name, cfg, steps| {
 		$fx = fx3
 		(cpu, _) = rec3.executor().end_frame()
 		$rec = rec3.with_cpu(cpu)
-		$frames = $frames.append($rec.frame(ids))
+		$frames = $frames.append($rec.frame_with(ids, stir_rules($fx, cfg)))
 		$rec = $rec.cleared()
 		$step = $step + 1
 	}

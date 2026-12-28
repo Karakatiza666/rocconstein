@@ -2,6 +2,8 @@
 # The GPU twin check: every WGSL kernel of a case runs on WebGPU (SwiftShader, headless
 # Chromium) and gives the buffers of its Roc twin on the CPU executor. The Roc modules here
 # print the cases (roc test), run.mjs replays them.
+# GPU=hw checks the Vulkan GPU of the machine, by other rules than equal words (run.mjs). It
+# needs about 4 minutes. ONLY='regex' runs the cases with such a name.
 # Usage: tests/gpu/run.sh [checkout]. The checkout is the roc-boink checkout with its tools/
 # (node, Playwright, Chromium); it needs no built host. It defaults to .tmp/roc-boink; a given
 # one is linked there.

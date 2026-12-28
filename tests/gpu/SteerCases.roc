@@ -2,6 +2,7 @@ import rbgpu.Cpu
 import rbgpu.Rg
 import crowd.Field
 import crowd.Steer
+import Holds
 import Rec
 
 ## The cases of crowd steering: agents that follow the flow field of `Field` over a maze.
@@ -45,6 +46,21 @@ agents = |n, width, height| {
 	$out
 }
 
+# No live agent leaves the field, passes the speed limit or walks over another one, and each is where
+# it is on the CPU.
+rules : Rg.Store(Cpu.Buf), Steer.Config, U32 -> List(Str)
+rules = |store, c, count| {
+	buffer = (store.current(Steer.agents_stream(c)) ?? crash "agents").id
+	positions = { buffer, stride: 24, first: 0, count, at: 0, words: 2, live: Whole({ at: 16, low: 0, high: c.field.sets - 1 }) }
+	[
+		Holds.range("an agent is in the field, x", { ..positions, words: 1 }, c.radius, c.field.width.to_f32() - c.radius),
+		Holds.range("an agent is in the field, y", { ..positions, at: 4, words: 1 }, c.radius, c.field.height.to_f32() - c.radius),
+		Holds.length("the speed limit", { ..positions, at: 8 }, 0, c.speed * 1.000001),
+		Holds.gaps("agents overlap", positions, List.repeat(c.radius, count.to_u64()), 0.4),
+		Holds.place("the way of the agents", positions, 0.001),
+	]
+}
+
 # `spare`: slots for more agents than `count`, which the agent passes do not run for.
 steer : Str, U32, U32, U32, F32, F32, U64 -> Str
 steer = |name, width, height, count, align, cohere, steps| steer_spare(name, width, height, count, 0, align, cohere, steps)
@@ -79,7 +95,7 @@ steer_spare = |name, width, height, count, spare, align, cohere, steps| {
 		(cpu, arrivals) = rec.executor().end_frame()
 		$arrivals = arrivals
 		$rec = rec.with_cpu(cpu)
-		$frames = $frames.append($rec.frame(ids))
+		$frames = $frames.append($rec.frame_with(ids, rules(s2, c, count)))
 		$rec = $rec.cleared()
 		$store = s2
 		$step = $step + 1

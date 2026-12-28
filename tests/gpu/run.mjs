@@ -1,18 +1,29 @@
-// The GPU twin check: replays each case that the Roc modules here print on WebGPU (SwiftShader,
-// headless Chromium) and compares every buffer of the case, after each frame, with the CPU
-// executor's. A word is equal, or both are normal F32 within 1e-4 * max(1, |cpu|). Run by
+// The GPU twin check: replays each case that the Roc modules here print on WebGPU (headless
+// Chromium) and compares it with the CPU executor. Run by
 // tests/gpu/run.sh: node run.mjs <roc-boink checkout> <dump of roc test>
-// GPU=hw runs on the Vulkan device of the machine instead of SwiftShader.
-// CONTROL='from=>to' changes that text in every kernel: the cases that use it must then fail.
+//
+// On SwiftShader, every word of the buffers of a case is that of the CPU after each frame:
+// SwiftShader rounds each operation as the CPU does.
+// GPU=hw runs on the Vulkan device of the machine. WGSL lets a GPU round in other ways, and a long
+// run makes such a difference large, so the bits of a run are not compared there. Each dispatch
+// is checked alone, from the state of the reference before it (steps.mjs).
+// On both, the frames must also keep the rules of the case, such as the height of a floor
+// or the speed limit of a crowd (holds.mjs).
+//
+// CONTROL='from=>to' changes that text in every kernel (with GPU=hw not in the reference): the
+// cases that use it must then fail.
 import http from 'node:http';
 import { createReadStream } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { broken } from './holds.mjs';
+import { steps } from './steps.mjs';
 
 const [boink, dump] = process.argv.slice(2, 4).map((f) => path.resolve(f));
 const { browserEnv } = await import(path.join(boink, 'scripts/browser-env.mjs'));
 const { chromium } = await import(process.env.PW);
-const TOL = 1e-4;
+// The limits of steps.mjs. `ulps` is about twice the most that RDNA 3 needs.
+const LIMITS = { samples: 8, ulps: 16 };
 
 // A `dbg` line holds the case as it is, or as a quoted string.
 function parse(line) {
@@ -161,9 +172,9 @@ async function replay(c) {
   return { frames, errors, dispatches, draw, info: `${adapter.info.vendor} ${adapter.info.architecture}` };
 }
 
+// The words of a run that are not those of the CPU, and the largest relative difference.
 function compare(c, got) {
-  let exact = 0, near = 0, far = 0, maxRel = 0, first = '';
-  const normal = (w) => { const e = (w >>> 23) & 0xff; return e !== 0 && e !== 0xff; };
+  let equal = 0, differ = 0, maxRel = 0, first = '';
   c.frames.forEach((frame, step) => {
     for (const [id, hex] of Object.entries(frame.expect)) {
       const want = Buffer.from(hex, 'hex');
@@ -171,24 +182,24 @@ function compare(c, got) {
       for (let i = 0; i + 4 <= want.length; i += 4) {
         const w = want.readUInt32LE(i);
         const h = i + 4 <= have.length ? have.readUInt32LE(i) : undefined;
-        if (h === w) { exact++; continue; }
-        if (h !== undefined && normal(w) && normal(h)) {
+        if (h === w) { equal++; continue; }
+        differ++;
+        if (h !== undefined) {
           const a = want.readFloatLE(i);
           const rel = Math.abs(a - have.readFloatLE(i)) / Math.max(1, Math.abs(a));
-          maxRel = Math.max(maxRel, rel);
-          if (rel <= TOL) { near++; continue; }
+          if (rel > maxRel) maxRel = rel;
         }
-        far++;
         first ||= `frame ${step + 1} buffer ${id} word ${i / 4}: cpu ${w.toString(16)} gpu ${h?.toString(16)}`;
       }
     }
   });
-  return { exact, near, far, maxRel, first };
+  return { equal, differ, maxRel, first };
 }
 
 const server = http.createServer((req, res) => res.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html>'));
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const hardware = process.env.GPU === 'hw' ? ['--use-angle=vulkan', '--enable-features=Vulkan'] : [];
+const onHardware = process.env.GPU === 'hw';
+const hardware = onHardware ? ['--use-angle=vulkan', '--enable-features=Vulkan'] : [];
 const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu', ...hardware], env: browserEnv(), headless: true });
 const page = await browser.newPage();
 await page.goto(`http://127.0.0.1:${server.address().port}/`);
@@ -197,31 +208,47 @@ let cases = 0, bad = 0, changed = 0;
 for await (const line of createInterface({ input: createReadStream(dump), crlfDelay: Infinity })) {
   if (!line.includes('CASE {')) continue;
   const c = parse(line);
+  if (process.env.ONLY && !new RegExp(process.env.ONLY).test(c.name)) continue;
   cases++;
   if (process.env.CONTROL) for (const k of c.kernels) {
     if (k.source.includes(from)) changed++;
+    k.reference = k.source;
     k.source = k.source.replaceAll(from, to);
   }
-  let got, problem = '';
+  const problems = [];
+  const said = [];
   try {
     const frames = c.frames.map((f) => (f.list === undefined ? f.commands : decode(f.list, c.kernels)));
-    got = await page.evaluate(replay, { buffers: c.buffers, kernels: c.kernels, frames, draw: c.draw, drawSource: c.drawSource, capacity: c.capacity });
+    const { buffers, kernels, draw, drawSource, capacity } = c;
+    if (onHardware) {
+      const s = await page.evaluate(`(${steps})(${JSON.stringify({ buffers, kernels, frames, expect: c.frames.map((f) => f.expect) })}, ${JSON.stringify(LIMITS)})`);
+      said.push(`one dispatch: ${s.dispatches} dispatches, ${s.words} words, ${s.differ} not equal, ${s.far} far, at most ${s.worst.toFixed(1)} times the move by one ulp, ${s.atBranch} at a branch`);
+      if (s.reference) problems.push(`${s.reference} words of the reference are not those of the CPU`);
+      if (s.raced) problems.push(`${s.raced} words change from run to run: ${s.firstBad}`);
+      if (s.bad) problems.push(`${s.bad} words are wrong: ${s.firstBad}`);
+      problems.push(...s.errors.slice(0, 3));
+    }
+    const got = await page.evaluate(replay, { buffers, kernels, frames, draw, drawSource, capacity });
+    problems.push(...got.errors.slice(0, 3));
+    const r = compare(c, got);
+    said.push(`${c.frames.length} frames (${got.info}): words equal ${r.equal}, not equal ${r.differ}, largest relative difference ${r.maxRel.toExponential(2)}`);
+    if (!onHardware && r.differ) problems.push(r.first);
+    const rules = broken(c, got.frames);
+    if (rules.count) said.push(`${rules.count} rules hold`);
+    problems.push(...rules.problems.slice(0, 5));
+    if (got.draw) {
+      said.push(`draw lit ${got.draw.shown} of ${got.draw.live} live particles`);
+      if (!got.draw.live || got.draw.shown !== got.draw.live) problems.push('a live particle is not drawn');
+    }
+    if (c.faults) problems.push(`CPU faults ${c.faults}`);
   } catch (e) {
-    problem = e.message.split('\n')[0];
+    problems.push(e.message.split('\n')[0]);
   }
-  if (!got) {
-    bad++;
-    console.log(`FAIL ${c.name}: ${problem}`);
-    continue;
-  }
-  const r = compare(c, got);
-  const drawn = !got.draw || (got.draw.live > 0 && got.draw.shown === got.draw.live);
-  const ok = r.far === 0 && got.errors.length === 0 && c.faults === 0 && drawn;
-  if (!ok) bad++;
-  console.log(`${ok ? 'PASS' : 'FAIL'} ${c.name}: ${c.frames.length} frames, ${got.dispatches} dispatches (${got.info}); words equal ${r.exact}, within ${TOL} ${r.near}, outside ${r.far}, largest relative difference ${r.maxRel.toExponential(2)}${got.draw ? `; draw lit ${got.draw.shown} of ${got.draw.live} live particles` : ''}${c.faults ? `; CPU faults ${c.faults}` : ''}${r.first ? '; first: ' + r.first : ''}${got.errors.length ? '; errors: ' + got.errors.slice(0, 3).join('; ') : ''}`);
+  if (problems.length) bad++;
+  console.log(`${problems.length ? 'FAIL' : 'PASS'} ${c.name}: ${[...said, ...problems.map((p) => `PROBLEM ${p}`)].join('; ')}`);
 }
 await browser.close();
 server.close();
 if (process.env.CONTROL) console.log(`CONTROL changed ${changed} kernel sources`);
-console.log(`gpu twin: ${cases - bad} of ${cases} cases equal the CPU twins`);
+console.log(`gpu twin: ${cases - bad} of ${cases} cases pass`);
 process.exit(bad || !cases ? 1 : 0);

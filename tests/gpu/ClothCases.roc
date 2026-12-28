@@ -1,11 +1,32 @@
 import rbgpu.Cpu
 import rbgpu.Rg
 import cloth.Cloth
+import Holds
 import Rec
 
 ## The cases of cloth: a curtain with a sphere, a capsule and a box collider, wind, and a pin
 ## that is released and set again.
 ClothCases :: [].{}
+
+# The cloth stays above the ground, hangs where it does on the CPU, and its pins hold.
+rules : Cloth(Cpu.Buf, U32), Cloth.Config -> List(Str)
+rules = |c, cfg| {
+	records = |id, live| { buffer: id, stride: 16, first: 0, count: cfg.cols * cfg.rows, at: 0, words: 3, live }
+	positions = (c.positions() ?? crash "positions").id
+	free = records(positions, Float({ at: 12, low: 0.001, high: 1.0e9 }))
+	pinned = records(positions, Float({ at: 12, low: 0, high: 0 }))
+	normals = records((c.normals() ?? crash "normals").id, All)
+	low = match cfg.ground {
+		Ground(y) => y + cfg.thickness
+		NoGround => 0
+	}
+	[
+		Holds.range("free vertices are above the ground", { ..free, at: 4, words: 1 }, low - 0.000001, 3),
+		Holds.length("a normal has the length 1", normals, 0.999999, 1.000001),
+		Holds.place("a pinned vertex does not move", pinned, 0),
+		Holds.place("the shape of the cloth", free, 0.01),
+	]
+}
 
 curtain : Str, Cloth.Config, U32 -> Str
 curtain = |name, cfg, steps| {
@@ -35,7 +56,7 @@ curtain = |name, cfg, steps| {
 		}
 		(cpu, _) = $rec.executor().end_frame()
 		$rec = $rec.with_cpu(cpu)
-		$frames = $frames.append($rec.frame(ids))
+		$frames = $frames.append($rec.frame_with(ids, rules($cloth, cfg)))
 		$rec = $rec.cleared()
 		$step = $step + 1
 	}

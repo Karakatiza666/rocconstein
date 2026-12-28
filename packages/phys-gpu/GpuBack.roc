@@ -1188,8 +1188,8 @@ expect {
 	s.pose(a).is_err() and s.pose(b).is_ok() and s.fold_bodies(0, |n, _, _| n + 1) == 1
 }
 
-# The layout for a draw leaves out a removed body, also after more steps, and the body that
-# takes its slot is drawn again.
+# A removed body has no kind and is not in the layout for a draw, also after more steps. The
+# body that takes its slot is drawn.
 expect {
 	drawn_slots = |r| {
 		back = r.sim.backend_of()
@@ -1204,6 +1204,12 @@ expect {
 		}
 		[0.U32, 1].keep_if(|slot| Words.get(bytes, (slot * layout.stride + at).to_u64()) < limit)
 	}
+	# The kind of the body in slot 0, which is 0 for none.
+	first_kind = |r|
+		match r.sim.backend_of().store().current(stream_shape) {
+			Ok(shapes) => Words.get(r.cpu.bytes_of(shapes.buf), 0)
+			Err(_) => 99
+		}
 	works = |c, o| {
 		(r0, a) = add(begin(c, o), ball(-2.0, 2.0, 0.5))
 		(r1, _) = add(r0, ball(5.0, 2.0, 0.5))
@@ -1211,7 +1217,7 @@ expect {
 		r3 = ticks(tick(r2, |s| s.remove(a)), 3)
 		(r4, _) = add(r3, ball(-3.0, 2.0, 0.5))
 		(r5, _) = add(tick(r4, |s| s), ball(-3.0, 4.0, 0.5))
-		drawn_slots(r2) == [0, 1] and drawn_slots(r3) == [1] and drawn_slots(tick(r5, |s| s)) == [0, 1]
+		drawn_slots(r2) == [0, 1] and drawn_slots(r3) == [1] and first_kind(r2) == 3 and first_kind(r3) == 0 and drawn_slots(tick(r5, |s| s)) == [0, 1]
 	}
 	works(flat(2), opts) and works({ ..flat(2), dims: D3 }, { ..opts, cell: 2.0 })
 }

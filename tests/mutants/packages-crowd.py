@@ -65,5 +65,5 @@ MUTANTS = [
     ("plan: too many neighbour cells", "Steer.roc", "if cells > Steer.max_cells.to_u64() {", "if cells > 1000000 {"),
     ("plan: the neighbour grid stops short", "Steer.roc", "up = if (whole.to_f32() < q) whole + 1 else whole", "up = whole"),
     ("the agent passes get no workgroups", "Steer.roc", "groups = store.groups(first, groups_window, { count: n, most: c.agents, workgroup: 64 })", "groups = first"),
-    ("the layout draws dead agents", "Steer.roc", "only: Below({ offset: 16, limit: c.field.sets })", "only: All"),
+    ("the layout draws dead agents", "Steer.roc", "layout = |c| { stride: 24, position: Xz(0), rotation: NoRotation, only: Below({ offset: 16, limit: c.field.sets }) }", "layout = |_| { stride: 24, position: Xz(0), rotation: NoRotation, only: All }"),
 ]

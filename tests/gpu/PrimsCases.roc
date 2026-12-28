@@ -155,10 +155,11 @@ cell_sort_case = |{}| {
 		$sorted = $sorted.append(($i.times_wrap(2654435761)).shr_wrap(4))
 		$i = $i + 1
 	}
+	sorted = $sorted
 	spec = { ..base(total, [{ stride: 4, doubled: Bool.False }, s4]), params_windows: 1 }
 	kernel = Grid.kernels.get(4) ?? crash "cell sort"
 	graph = { kernels: [kernel], passes: [{ kernel: 0, binds: [Params(0), Fixed(0), Fixed(1)], items: Count(lens.len().to_u32_wrap()), repeat: 1 }] }
-	emit("cell sort long runs", spec, graph, [|r| Grid.params(r.store, fill_on(r.store, fill(r, 0, starts), 1, $sorted), 0, { n: total, cells: lens.len().to_u32_wrap() })])
+	emit("cell sort long runs", spec, graph, [|r| Grid.params(r.store, fill_on(r.store, fill(r, 0, starts), 1, sorted), 0, { n: total, cells: lens.len().to_u32_wrap() })])
 }
 
 # Pairs with the index as value. `spread` keys that repeat, over all 32 bits.

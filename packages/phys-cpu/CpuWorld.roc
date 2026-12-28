@@ -1341,17 +1341,22 @@ rejoin = |hot, cold, joints, slot, made| {
 	({ p, q, v, w, lo, hi, flags, layer, mask }, { gen, kind, shape, material, inv_m, inv_i, still, air, fall, walk }, Joints.put(joints, slot, made))
 }
 
+## The handle names a live body.
+## An edit of this file can make nightly-2026-12-16 crash on examples/cloth. Build that example
+## after each edit (reports/E7.md of the design folder).
+is_here : Bodies.Hot, Bodies.Cold, Phys.Body -> Bool
+is_here = |hot, cold, b| is_live(hot.flags, b.slot().to_u64()) and (cold.gen.get(b.slot().to_u64()) ?? 0) == b.gen()
+
 ## A `Join`, `Unjoin` or `Steer` record. The last two do nothing with a stale handle.
 joint_record : Bodies.Hot, Bodies.Cold, Joints.Table, Wire.Record -> (Bodies.Hot, Bodies.Cold, Joints.Table)
 joint_record = |hot, cold, joints, record| {
-	there = |b| is_live(hot.flags, b.slot().to_u64()) and (cold.gen.get(b.slot().to_u64()) ?? 0) == b.gen()
 	change =
 		match record {
 			Join(j) => {
 				both =
-					there(j.spec.a) and (
+					is_here(hot, cold, j.spec.a) and (
 						match j.spec.b {
-							To(b) => there(b)
+							To(b) => is_here(hot, cold, b)
 							World => True
 						}
 					)

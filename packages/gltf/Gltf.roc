@@ -1,0 +1,487 @@
+import anim.Pose
+import assets.Pack
+import Bones
+import Clips
+import Coat
+import Glb
+import Mesh
+import Png
+import Scene
+import Space exposing [Mat]
+import Tree
+
+## A `.glb` file as models and clips in the formats of a pack.
+Gltf :: [].{
+
+	## What a file cannot say, or says wrongly.
+	##
+	## - `kit`: each node at the top of the scene is a model with the name of the node, and its
+	##   origin is the origin of that node. Without it, the file is one model.
+	## - `scale` multiplies all sizes.
+	## - `one_sided`: draw no material from behind, also if the file says so. Some exporters mark
+	##   every material as two-sided, which costs speed.
+	## - `rate`: poses for each second of a clip, 30 without it.
+	## - `clips` changes the clips with these names. `call` is a new name.
+	## - `masks`: a part of the skeleton, the joint of the node `node` with all joints below it.
+	## - `sockets`: a place for another model, at the node `node`.
+	Options : {
+		kit ?: Bool,
+		scale ?: F64,
+		one_sided ?: Bool,
+		rate ?: F64,
+		clips ?: List({ clip : Str, call ?: Str, loops ?: Bool, markers ?: List({ name : Str, at : List(F64) }) }),
+		masks ?: List({ name : Str, node : Str }),
+		sockets ?: List({ name : Str, node : Str }),
+	}
+
+	## `sheet` and `first_*` of `row` are 0, and so are the `groups` of `joints`: they depend on
+	## the other files of the pack. `masks` has the numbers of joints.
+	Model : {
+		name : Str,
+		row : Pack.Model,
+		vertices : List(U8),
+		indices : List(U8),
+		materials : List(Gltf.Material),
+		joints : List(Pose.Joint),
+		sockets : List(Str),
+		masks : List({ name : Str, joints : List(U32) }),
+	}
+
+	## A material row of `draw` without its layer. The maps are images of the file.
+	Material : {
+		coat : Coat.Material,
+		cutoff : F64,
+		rect : Mesh.Rect,
+	}
+
+	## `first_key` of `row` is 0.
+	Clip : { name : Str, row : Pack.Clip, keys : List(U8) }
+
+	## `notes`: what the pack cannot show as the file has it.
+	Made : { models : List(Gltf.Model), clips : List(Gltf.Clip), images : List({ number : U64, bytes : List(U8) }), notes : List(Str) }
+
+	## Read a file. `name` is the name of its model.
+	read : List(U8), Str, Gltf.Options -> Try(Gltf.Made, [Refused(Str)])
+	read = |bytes, name, options| {
+		doc = Glb.parse(bytes)?
+		scene = Scene.read(doc)?
+		size = options.?scale ?? 1
+		if !(size > 0 and size < 1000000) {
+			return Err(Refused("the option `scale` is not a number above 0"))
+		}
+		is_kit = options.?kit ?? Bool.False
+		moved = Clips.moved(doc, scene)
+		start = Space.scaling(size)
+		bones = if (is_kit) Bones.empty else Bones.read(doc, scene, start, moved)?
+		meshes = scene.order().keep_if(|i| !scene.node(i).mesh.is_null())
+		groups = if is_kit {
+			roots = scene.order().keep_if(|i| scene.node(i).parent == Scene.none)
+			if roots.len() > 4096 {
+				return Err(Refused("the kit has more than 4096 nodes at the top"))
+			}
+			roots.map(
+				|r| {
+					marks = scene.nodes_marked(r)
+					at = scene.node(r).move
+					{ name: scene.node(r).name, start: Space.times(start, { ..Space.identity, a3: 0 - at.x, b3: 0 - at.y, c3: 0 - at.z }), nodes: meshes.keep_if(|i| scene.nearest(marks, i) == r) }
+				},
+			).keep_if(|g| !g.nodes.is_empty())
+		} else if meshes.is_empty() {
+			[]
+		} else {
+			[{ name, start, nodes: meshes }]
+		}
+		context = { doc, scene, options, is_kit }
+		(models, still_bones, _, notes) = groups.fold_try(
+			([], bones, Mesh.all_room, []),
+			|(list, b, room, old), group| {
+				made = model_of(context, b, group, room)?
+				Ok((list.append(made.model), made.bones, made.room, old.concat(made.notes)))
+			},
+		)?
+		(clips, more) = if (is_kit) ([], kit_notes(doc)) else clips_of(context, still_bones, name)?
+		if models.is_empty() and clips.is_empty() {
+			return Err(Refused("the file has no mesh and no animation"))
+		}
+		used = models.join_map(|m| m.model.materials.join_map(images_of))
+		images = used.sort().fold([], |list, n| if (list.last() == Ok(n)) list else list.append(n)).map_try(|n| picture(doc, n))?
+		if images.fold(0.U64, |sum, i| sum + i.bytes.len()) > 536870912 {
+			return Err(Refused("the pictures of the file have more than 512 MiB"))
+		}
+		for image in images {
+			Png.check(image.bytes)?
+		}
+		all_notes = notes.concat(more).fold([], |list, n| if (list.contains(n)) list else list.append(n))
+		Ok({
+			models: models.map(|m| widened(m, clips, still_bones)),
+			clips: clips.map(|c| c.clip),
+			images,
+			notes: if (all_notes.len() > 20) all_notes.take_first(20).append("and ${(all_notes.len() - 20).to_str()} more messages") else all_notes,
+		})
+	}
+}
+
+# The images that a material uses.
+images_of : Gltf.Material -> List(U64)
+images_of = |{ coat, .. }| [coat.base_map, coat.normal_map, coat.rough_map, coat.shade_map].keep_oks(|m| m)
+
+Context : { doc : Glb.Doc, scene : Scene, options : Gltf.Options, is_kit : Bool }
+
+Group : { name : Str, start : Mat, nodes : List(U64) }
+
+# A model with what is needed to include its clips in its radius.
+Draft : { model : Gltf.Model, reach : List(F64) }
+
+ClipDraft : { clip : Gltf.Clip, poses : Clips.Clip }
+
+picture : Glb.Doc, U64 -> Try({ number : U64, bytes : List(U8) }, [Refused(Str)])
+picture = |doc, number| {
+	tree = doc.json.get("images").items().get(number) ?? Null
+	view = tree.get("bufferView").whole() ? |_| Refused("a picture of the file has no data")
+	Ok({ number, bytes: Glb.bytes_of(doc, view)? })
+}
+
+kit_notes : Glb.Doc -> List(Str)
+kit_notes = |doc| if (doc.json.get("animations").items().is_empty()) [] else ["the file is a kit, so its animations are left out"]
+
+model_of : Context, Bones, Group, Mesh.Room -> Try({ model : Draft, bones : Bones, room : Mesh.Room, notes : List(Str) }, [Refused(Str)])
+model_of = |context, bones_before, group, room_before| {
+	{ doc, scene, options, .. } = context
+	named = |i| "the node `${scene.node(i).name}`"
+	parts_of = |i| scene.node(i).mesh.whole().map_ok(|m| (doc.json.get("meshes").items().get(m) ?? Null).get("primitives").items().len()) ?? 0
+	if group.nodes.fold(0.U64, |sum, i| sum + parts_of(i)) > 16384 {
+		return Err(Refused("the model has more than 16384 parts"))
+	}
+	pieces = group.nodes.map_try(
+		|i| {
+			at = scene.node(i).mesh.whole().map_ok(|m| doc.json.get("meshes").items().get(m) ?? Null) ?? Null
+			if (at.is_null()) Err(Refused("${named(i)} names a mesh that does not exist")) else Ok(at.get("primitives").items().map(|p| (i, p)))
+		},
+	)?.join()
+	# The materials in the order of their first use.
+	numbers = pieces.fold(
+		[],
+		|list, (_, p)| {
+			n = p.get("material").whole() ?? Scene.none
+			if (list.contains(n)) list else list.append(n)
+		},
+	)
+	if numbers.len() > 1024 {
+		return Err(Refused("the model has more than 1024 materials"))
+	}
+	read_coats = numbers.map_try(|n| if (n == Scene.none) Ok((Coat.plain, [])) else Coat.read(doc, n))?
+	coats = read_coats.map(|(coat, _)| coat)
+	var $bones = bones_before
+	var $room = room_before
+	var $parts = []
+	var $notes = read_coats.join_map(|(_, notes)| notes)
+	for (i, piece) in pieces {
+		slot = numbers.find_first_index(|n| n == (piece.get("material").whole() ?? Scene.none)) ?? 0
+		(hold, to_model, bones) = hold_of(context, $bones, group.start, i)?
+		$bones = bones
+		uv_set = (coats.get(slot) ?? Coat.plain).uv_set
+		if !piece.get("targets").is_null() {
+			$notes = $notes.append("the model has blend shapes, which are left out")
+		}
+		if !piece.get("attributes").get("JOINTS_1").is_null() {
+			$notes = $notes.append("some vertices have more than 4 joints. The first 4 are used")
+		}
+		match Mesh.part(doc, piece, { slot: slot.to_u32_wrap(), to_model, hold, uv_set }, $room) {
+			Ok((part, room)) => {
+				if part.uvs.is_err() and Coat.has_maps(coats.get(slot) ?? Coat.plain) {
+					$notes = $notes.append("${named(i)} has a texture and no texture coordinates")
+				}
+				$parts = $parts.append(part)
+				$room = room
+			}
+			Err(NoTriangles) => {
+				$notes = $notes.append("${named(i)} has points or lines, which are left out")
+			}
+			Err(Refused(why)) => return Err(Refused("${named(i)}: ${why}"))
+		}
+	}
+	(parts, bones) = ($parts, $bones)
+	if parts.all(|p| p.corners.is_empty()) {
+		return Err(Refused("the model `${group.name}` has no triangles"))
+	}
+	bounds = Mesh.bounds(parts, coats, bones)?
+	(low, high) = (bounds.low, bounds.high)
+	size = [low.x, low.y, low.z, high.x, high.y, high.z].fold(0.F64, |most, x| most.max(x.abs()))
+	extent = (if (size > 0) size else 1).to_f32_wrap()
+	skinned = !bones.joints().is_empty()
+	coated = finished(coats, bounds.rects, options.?one_sided ?? Bool.False)
+	(sockets, socket_notes) = sockets_of(context, bones)?
+	(masks, mask_notes) = masks_of(context, bones)?
+	vertices = Mesh.vertices(parts, coats, coated.list.map(|m| m.rect), { extent: extent.to_f64(), skinned })?
+	indices = Mesh.indices(parts)
+	middle = { x: (low.x + high.x) / 2, y: (low.y + high.y) / 2, z: (low.z + high.z) / 2 }
+	row = {
+		cx: middle.x.to_f32_wrap(),
+		cy: middle.y.to_f32_wrap(),
+		cz: middle.z.to_f32_wrap(),
+		radius: rounded_up(bounds.radius),
+		extent,
+		kind: coated.kind,
+		sheet: Pack.no_sheet,
+		first_vertex: 0,
+		skinned,
+		casts: coated.kind != 2,
+		first_material: 0,
+		first_joint: 0,
+		joints: bones.joints().len().to_u32_wrap(),
+		lods: [{ first_index: 0, index_count: (indices.len() // 4).to_u32_wrap(), error: 0 }],
+		sockets: sockets.map(|s| s.row),
+	}
+	model = {
+		name: group.name,
+		row,
+		vertices,
+		indices,
+		materials: coated.list,
+		joints: bones.joints().map(joint_row),
+		sockets: sockets.map(|s| s.name),
+		masks: masks,
+	}
+	Ok({ model: { model, reach: bounds.reach }, bones, room: $room, notes: $notes.concat(coated.notes).concat(socket_notes).concat(mask_notes) })
+}
+
+# The next F32 that is not smaller, or a little more.
+rounded_up : F64 -> F32
+rounded_up = |x| (x * 1.000001).to_f32_wrap()
+
+joint_row : Bones.Joint -> Pose.Joint
+joint_row = |{ rest: r, parent, .. }| {
+	rest = { x: r.x.to_f32_wrap(), y: r.y.to_f32_wrap(), z: r.z.to_f32_wrap(), qx: r.qx.to_f32_wrap(), qy: r.qy.to_f32_wrap(), qz: r.qz.to_f32_wrap(), qw: r.qw.to_f32_wrap(), s: r.s.to_f32_wrap() }
+	Pose.joint_of(rest, { parent, groups: 0 })
+}
+
+# What moves the vertices of node `i`, and the matrix from its mesh to the model.
+hold_of : Context, Bones, Mat, U64 -> Try((Mesh.Hold, Mat, Bones), [Refused(Str)])
+hold_of = |{ scene, is_kit, .. }, bones, start, i| match scene.node(i).skin.whole() {
+	Ok(_) if is_kit => Err(Refused("the node `${scene.node(i).name}` has a skeleton, which a model of a kit cannot have"))
+	Ok(s) => match bones.skin(s) {
+		Ok(skin) => Ok((Skin(skin.numbers), skin.to_model, bones))
+		Err(NotFound) => Err(Refused("the node `${scene.node(i).name}` names a skin that does not exist"))
+	}
+	Err(_) => match bones.holder(scene, i) {
+		Ok((joint, to_model)) => Ok((One(joint), to_model, bones))
+		Err(NotFound) => {
+			to_model = Space.times(start, scene.between(Scene.none, i))
+			if bones.joints().is_empty() {
+				Ok((Still, to_model, bones))
+			} else {
+				(more, joint) = bones.with_still()?
+				Ok((One(joint), to_model, more))
+			}
+		}
+	}
+}
+
+# The materials with their rectangles, and the one kind that the whole model has.
+finished : List(Coat.Material), List(Mesh.Rect), Bool -> { list : List(Gltf.Material), kind : U32, notes : List(Str) }
+finished = |coats, rects, one_sided| {
+	is_glass = |c| c.kind == Glass
+	all_glass = coats.all(is_glass)
+	mixed = !all_glass and coats.any(is_glass)
+	has_holes = coats.any(
+		|c| match c.kind {
+			Mask(_) => Bool.True
+			_ => Bool.False
+		},
+	)
+	two_sided = !one_sided and coats.any(|c| c.two_sided)
+	list = coats.map2(
+		rects,
+		|coat, r| {
+			cutoff = match coat.kind {
+				Mask(least) => least
+				Glass => if (mixed and coat.base_map.is_ok()) 0.5 else 0
+				Solid => 0
+			}
+			is_used = Coat.has_maps(coat) and r.u1 >= r.u0
+			{ coat, cutoff, rect: if (is_used) r else { u0: 0, v0: 0, u1: 1, v1: 1 } }
+		},
+	)
+	{
+		list,
+		kind: if (all_glass) 2 else if (has_holes or mixed or two_sided) 1 else 0,
+		notes: if (mixed) ["the model has transparent and solid materials. All are drawn solid, with holes where a texture is clear. Make the transparent part a model of its own"] else [],
+	}
+}
+
+sockets_of : Context, Bones -> Try((List({ name : Str, row : Pack.Socket }), List(Str)), [Refused(Str)])
+sockets_of = |{ scene, options, is_kit, .. }, bones| {
+	if is_kit {
+		return Ok(([], []))
+	}
+	asked = (options.?sockets ?? []).map_try(
+		|s| match scene.named(s.node) {
+			Ok(node) => Ok({ name: s.name, node })
+			Err(NotFound) => Err(no_node(scene, s.node))
+		},
+	)?
+	own = scene.order().keep_oks(
+		|node| {
+			n = scene.node(node)
+			match n.extras.get("socket").text() {
+				Ok(name) => Ok({ name, node })
+				Err(_) => {
+					lower = n.name.with_ascii_lowercased()
+					if ((lower.starts_with("socket_") or lower.starts_with("socket.")) and n.name.count_utf8_bytes() > 7) Ok({ name: Str.from_utf8(n.name.to_utf8().drop_first(7)) ?? n.name, node }) else Err(NotFound)
+				}
+			}
+		},
+	).keep_if(|s| !asked.any(|a| a.node == s.node))
+	all = asked.concat(own)
+	if all.len() > 64 {
+		return Err(Refused("the model has more than 64 sockets"))
+	}
+	if bones.joints().is_empty() {
+		return Ok(([], if (all.is_empty()) [] else ["the model has sockets and no skeleton, so the sockets are left out"]))
+	}
+	rows = all.map_try(
+		|{ name, node }| {
+			(joint, m) = bones.holder(scene, node) ? |_| Refused("the socket `${name}` has no joint above it")
+			p = match Space.to_place(m) {
+				Ok(place) => place
+				Err(_) => return Err(Refused("the socket `${name}` has different scales along its axes"))
+			}
+			Ok({ name, row: { joint, x: p.x.to_f32_wrap(), y: p.y.to_f32_wrap(), z: p.z.to_f32_wrap(), qx: p.qx.to_f32_wrap(), qy: p.qy.to_f32_wrap(), qz: p.qz.to_f32_wrap(), qw: p.qw.to_f32_wrap() } })
+		},
+	)?
+	Ok((rows, []))
+}
+
+no_node : Scene, Str -> [Refused(Str)]
+no_node = |scene, name| {
+	names = scene.order().take_first(20).map(|i| scene.node(i).name)
+	Refused("the options name the node `${name}`, which the file does not have. It has: ${Str.join_with(names, ", ")}${if (scene.order().len() > 20) ", .." else ""}")
+}
+
+masks_of : Context, Bones -> Try((List({ name : Str, joints : List(U32) }), List(Str)), [Refused(Str)])
+masks_of = |{ scene, options, is_kit, .. }, bones| {
+	if is_kit {
+		return Ok(([], []))
+	}
+	asked = (options.?masks ?? []).map_try(
+		|m| match scene.named(m.node) {
+			Ok(node) => Ok({ name: m.name, node })
+			Err(NotFound) => Err(no_node(scene, m.node))
+		},
+	)?
+	own = scene.order().keep_oks(|node| scene.node(node).extras.get("mask").text().map_ok(|name| { name, node }))
+	all = asked.concat(own)
+	if all.len() > 32 {
+		return Err(Refused("the file has more than 32 masks"))
+	}
+	if bones.joints().is_empty() {
+		return Ok(([], if (all.is_empty()) [] else ["the model has masks and no skeleton, so the masks are left out"]))
+	}
+	list = all.map_try(
+		|{ name, node }| {
+			joints = bones.below(scene, node)
+			if (joints.is_empty()) Err(Refused("the mask `${name}` has no joints")) else Ok({ name, joints })
+		},
+	)?
+	Ok((list, []))
+}
+
+# The name of a clip without the name of its skeleton in front (`Armature|Walk`) and `_loop`
+# behind.
+short_name : Str -> { name : Str, loops : Bool }
+short_name = |full| {
+	last = full.split_on("|").last() ?? full
+	lower = last.with_ascii_lowercased()
+	loops = lower.ends_with("_loop") or lower.ends_with("-loop") or lower.ends_with(".loop")
+	{ name: if (loops) Str.from_utf8(last.to_utf8().drop_last(5)) ?? last else last, loops }
+}
+
+clips_of : Context, Bones, Str -> Try((List(ClipDraft), List(Str)), [Refused(Str)])
+clips_of = |{ doc, scene, options, .. }, bones, file_name| {
+	rate = options.?rate ?? 30
+	if !(rate >= 1 and rate <= 240) {
+		return Err(Refused("the option `rate` is not from 1 to 240"))
+	}
+	trees = doc.json.get("animations").items()
+	if trees.len() > 1024 {
+		return Err(Refused("the file has more than 1024 animations"))
+	}
+	has_mesh = scene.order().any(|i| !scene.node(i).mesh.is_null())
+	named = trees.map_with_index(
+		|tree, i| {
+			full = tree.get("name").text() ?? (if (trees.len() == 1 and !has_mesh) file_name else "clip_${i.to_str()}")
+			short = short_name(full)
+			{ tree, full, short }
+		},
+	)
+	changes = options.?clips ?? []
+	match changes.find_first(|c| !named.any(|n| n.full == c.clip or n.short.name == c.clip)) {
+		Ok(c) => return Err(Refused("the options name the clip `${c.clip}`, which the file does not have. It has: ${Str.join_with(named.map(|n| n.short.name), ", ")}"))
+		Err(_) => {}
+	}
+	if bones.joints().is_empty() {
+		return Ok(([], if (trees.is_empty()) [] else ["the animations of the file move no mesh, so they are left out"]))
+	}
+	(list, _) = named.fold_try(
+		([], Clips.max_keys),
+		|(before, keys_left), { tree, full, short }| {
+			change = changes.find_first(|c| c.clip == full or c.clip == short.name)
+			extras = tree.get("extras")
+			name = match change {
+				Ok(c) => c.?call ?? short.name
+				Err(_) => short.name
+			}
+			in_file = short.loops or extras.get("loop").is_true()
+			loops = match change {
+				Ok(c) => c.?loops ?? in_file
+				Err(_) => in_file
+			}
+			about = |Refused(why)| Refused("the clip `${full}`: ${why}")
+			poses = Clips.read(doc, scene, bones, tree, { rate, loops, keys_left }).map_err(about)?
+			asked = match change {
+				Ok(c) => c.?markers ?? []
+				Err(_) => []
+			}
+			markers = markers_of(asked.concat(markers_in(extras)), poses.seconds).map_err(about)?
+			per_second = if (poses.samples > 1) (poses.samples - 1).to_f32() / poses.seconds else 0
+			row = { seconds: poses.seconds, loops, joints: bones.joints().len().to_u32_wrap(), keys_per_second: per_second, first_key: 0, samples: poses.samples.to_u32_wrap(), extent: poses.extent, markers }
+			clip = { name, row, keys: poses.keys }
+			Ok((before.append({ clip, poses }), keys_left - poses.samples * bones.joints().len()))
+		},
+	)?
+	Ok((list, []))
+}
+
+# The markers in the custom properties of an animation: `markers` with a time or a list of times
+# for each name.
+markers_in : Tree -> List({ name : Str, at : List(F64) })
+markers_in = |extras| extras.get("markers").fields().map(
+	|{ name, value }| {
+		at = match value {
+			Number(n) => [n]
+			_ => value.items().keep_oks(|t| t.number())
+		}
+		{ name, at }
+	},
+)
+
+markers_of : List({ name : Str, at : List(F64) }), F32 -> Try(List(Pack.Marker), [Refused(Str)])
+markers_of = |named, seconds| {
+	all = named.join_map(|{ name, at }| at.map(|t| { name, at: t.to_f32_wrap() }))
+	if all.len() > 256 {
+		return Err(Refused("it has more than 256 markers"))
+	}
+	match all.find_first(|m| !(m.at >= 0 and m.at <= seconds)) {
+		Ok(m) => return Err(Refused("the marker `${m.name}` at ${m.at.to_str()} s is not inside of its ${seconds.to_str()} s"))
+		Err(_) => {}
+	}
+	Ok(all.sort_with(|a, b| if (a.at < b.at) Before else if (a.at > b.at) After else Same))
+}
+
+# The radius of a model for culling must also cover its poses.
+widened : Draft, List(ClipDraft), Bones -> Gltf.Model
+widened = |{ model, reach }, clips, bones| {
+	row = model.row
+	most = clips.fold(row.radius, |r, c| r.max(rounded_up(Clips.radius(c.poses, bones, reach))))
+	{ ..model, row: { ..row, radius: most } }
+}

@@ -1,0 +1,4 @@
+description = "Bake glTF models, PNG images and sound files into asset packs"
+tags = ["game", "gltf", "assets", "importer"]
+license = "UPL-1.0"
+docs = "https://github.com/Karakatiza666/rocconstein/tree/main/packages/gltf"

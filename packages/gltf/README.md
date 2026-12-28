@@ -1,0 +1,85 @@
+# gltf
+
+Models, images and sounds as asset packs. `Bake.pack` takes the files of a folder and gives the files of a pack in the format of the package [assets](../assets/README.md). The plugin [plugins/assets](../../plugins/assets/README.md) calls it in the build of an app.
+
+The package has no effects and imports no platform. So a worker can bake a mod, and an editor can show a file before the build.
+
+```roc
+import gltf.Bake
+
+baked = Bake.pack({ name: "yard", folder: "art/yard", files: [{ path: "art/yard/crate.glb", bytes }], options: {} })
+```
+
+| Result | Meaning |
+| --- | --- |
+| `Ok(packed)` | `entry` for `Bake.index`, `files` with their bytes, `names` with the values of the constants, and `warnings` |
+| `Err(problems)` | Each broken file with its path and the reason |
+
+## Files
+
+| Extension | Asset |
+| --- | --- |
+| `.glb` | A model, its clips, markers, sockets and masks |
+| `.png` | An image for sprites, at most 1,024 x 1,024 pixels (the option `page`) |
+| `.wav`, `.mp3`, `.ogg` | A sound. Ogg must have Vorbis. A sound longer than 10 seconds is played from its file |
+| `.ttf`, `.otf`, `.woff2` | A font |
+| `.json`, `.bin` | Data |
+
+The name of an asset is the path of its file below the folder in small letters with `_`: `ui/Main Font.ttf` gives `ui_main_font`. A clip, a marker, a socket and a mask have the names that the file gives them. Two assets of a pack cannot have the same name. A marker is the exception: marks with one name in many clips are one marker.
+
+## What a model file can have
+
+Export one `.glb` file (glTF 2.0) without compression and with the pictures inside.
+
+| Part | Rule |
+| --- | --- |
+| Clip | `Armature\|Walk` gives `walk`. A clip whose name ends with `_loop`, `-loop` or `.loop`, or that has the custom property `loop`, repeats |
+| Marker | The custom property `markers` of an animation: `{ "step": [0.2, 0.7] }`, in seconds |
+| Socket | A node with the name `socket_hand` or with the custom property `socket`, below a joint |
+| Mask | A node with the custom property `mask`: its joint and all joints below it |
+| Skeleton | At most 256 joints. A node that is animated and has a mesh is a joint too, so a door or a wheel needs no skin |
+| Material | Base colour, normal map, roughness and metal, occlusion, emitted light as a colour |
+| Transparent material | A model with only such materials is glass. In a model with other materials, they get holes instead |
+
+`Gltf.Options` sets the same things for a file that you cannot change, and more:
+
+| Option | Effect |
+| --- | --- |
+| `kit` | Each node at the top of the scene is a model with the name and the origin of the node. A kit has no clips |
+| `scale` | Multiplies all sizes |
+| `one_sided` | Draws no material from behind |
+| `rate` | Poses for each second of a clip, 30 without it |
+| `clips` | A new name (`call`), `loops` and `markers` for a clip |
+| `masks`, `sockets` | A name and the name of a node |
+
+## Limits
+
+A file that needs one of these is refused, and the message says what to do: compressed meshes, sparse accessors, data in other files, `.gltf` files, a scale that differs along the axes of a joint, Opus sounds, interlaced PNG files that the bake must change.
+
+These parts are left out with a warning: blend shapes, textures for emitted light, more than 4 joints for a vertex, a second set of texture coordinates in one material, points and lines.
+
+- A clip plays only on models with the same joints in the same order. Keep the clips of a character in the file of its mesh.
+- Each model has one level of detail.
+- Textures are stored as PNG or JPEG, as the file has them. The textures of a model with one role get the size of the largest one, and only PNG files can be changed for that.
+- Occlusion belongs into the red channel of the roughness map. The bake puts it there if both are PNG files. A roughness map in JPEG is used with its red channel as occlusion.
+
+| Limit of one file | Value |
+| --- | --- |
+| Vertices, with all copies of a mesh | 8,388,608 |
+| Parts of a model | 16,384 |
+| Materials of a model, clips | 1,024 |
+| Joints | 256 |
+| Keys: poses times joints of all clips | 2,097,152 |
+| Length of a clip | 1 hour |
+| Side of a texture | 8,192 pixels |
+| Pixels of textures that the bake changes for a model | 67,108,864 |
+
+A file over a limit gives a message, so a small broken file cannot take all memory.
+
+## Determinism
+
+The same files and options give the same bytes. The order of the files does not matter, and there is no clock and no random number. The names of the pack files have a hash of their content, so a pack that did not change keeps its names.
+
+## Speed
+
+Measured on one x64 machine with `--opt=speed`: a 20 MB mesh with 360,000 vertices takes 0.2 to 0.35 s, and 22 MB of textures that the bake does not change take 0.3 s. A texture that the bake must change takes about 0.25 s for each million pixels.

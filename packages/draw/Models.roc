@@ -282,27 +282,31 @@ Models :: {
 	## Add the entities of a store, between their last two steps. A model whose pack is not
 	## loaded is a box with the sizes of the look.
 	batch : Models, Store(e), F32 -> Models where [e.pose3 : e -> Store.Pose3, e.look : e -> Look]
-	batch = |m, store, alpha|
-		match m.table {
-			NoLibrary => m
+	batch = |m, store, alpha| {
+		# A match on `m.table` keeps `m` while the lists grow. In a program with two calls,
+		# nightly-2026-12-16 then copies the lists.
+		{ table, view, records, main, cast, glass, counts, order, poses } = m
+		match table {
+			NoLibrary => { table, view, records, main, cast, glass, counts, order, poses }
 			Rows(library) => {
-				{ table, view, records, main, cast, glass, counts, order, poses } = m
 				got = store.fold_drawn3(alpha, { records, main, cast, glass }, |acc, _, item, at| put(acc, library, view, item.look(), at))
 				{ table, view, records: got.records, main: got.main, cast: got.cast, glass: got.glass, counts, order, poses }
 			}
 		}
+	}
 
 	## Add one instance that is in no store.
 	one : Models, Look, Store.Pose3 -> Models
-	one = |m, look, at|
-		match m.table {
-			NoLibrary => m
+	one = |m, look, at| {
+		{ table, view, records, main, cast, glass, counts, order, poses } = m
+		match table {
+			NoLibrary => { table, view, records, main, cast, glass, counts, order, poses }
 			Rows(library) => {
-				{ table, view, records, main, cast, glass, counts, order, poses } = m
 				got = put({ records, main, cast, glass }, library, view, look, at)
 				{ table, view, records: got.records, main: got.main, cast: got.cast, glass: got.glass, counts, order, poses }
 			}
 		}
+	}
 
 	## Add the animated entities of a store. The kernel computes their joints on the GPU. Each
 	## model needs a clip with as many joints as its skeleton, and stands in its rest pose while
@@ -326,11 +330,11 @@ Models :: {
 
 	## Add one animated instance that is in no store.
 	actor : Models, Look, Anim.Shown, Store.Pose3 -> (Models, Models.Actor)
-	actor = |m, look, shown, at|
-		match m.table {
-			NoLibrary => (m, no_actor(at))
+	actor = |m, look, shown, at| {
+		{ table, view, records, main, cast, glass, counts, order, poses } = m
+		match table {
+			NoLibrary => ({ table, view, records, main, cast, glass, counts, order, poses }, no_actor(at))
 			Rows(library) => {
-				{ table, view, records, main, cast, glass, counts, order, poses } = m
 				number = library.row_of(look.model)
 				match Library.models_of(library).get(number.to_u64()) {
 					Ok(row) if row.live => {
@@ -349,15 +353,16 @@ Models :: {
 				}
 			}
 		}
+	}
 
 	## Draw a model at a socket of an actor, such as a sword in a hand. It has the sizes of its
 	## look, in units of the model of the actor. The actor gives its own scale to it, and decides
 	## whether it is in the picture. A model with a skeleton of its own cannot be attached.
 	attach : Models, Models.Actor, Handle.Socket, Look -> Models
-	attach = |m, to, socket, look|
-		match m.table {
+	attach = |m, to, socket, look| {
+		{ table, view, records, main, cast, glass, counts, order, poses } = m
+		match table {
 			Rows(library) if to.seen or to.casts => {
-				{ table, view, records, main, cast, glass, counts, order, poses } = m
 				number = library.row_of(look.model)
 				got = match (Library.models_of(library).get(number.to_u64()), library.socket(socket)) {
 					(Ok(row), Ok(place)) if row.live and !row.skinned => {
@@ -372,8 +377,9 @@ Models :: {
 				}
 				{ table, view, records: got.records, main: got.main, cast: got.cast, glass: got.glass, counts, order, poses }
 			}
-			_ => m
+			_ => { table, view, records, main, cast, glass, counts, order, poses }
 		}
+	}
 
 	## The actors of the frame that stand in their rest pose because the buffer of the joints
 	## is full. It holds 65,520 joints, and the joints of an actor fill whole blocks of 8.

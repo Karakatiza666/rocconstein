@@ -8,6 +8,8 @@ import path from 'node:path';
 
 const [boink, dist, game, tapeFile] = process.argv.slice(2).map((a, i) => (i === 2 ? a : path.resolve(a)));
 const { browserEnv } = await import(path.join(boink, 'scripts/browser-env.mjs'));
+// Gives headless Chromium a canvas that presents. Without it the GPU device is lost.
+const { present } = await import(path.join(boink, 'tests/e2e/gpu_present.mjs'));
 const { chromium } = await import(process.env.PW);
 const TURNS = +(process.env.TURNS ?? 600);
 
@@ -34,12 +36,13 @@ function fakePad() {
   addEventListener('load', () => dispatchEvent(Object.assign(new Event('gamepadconnected'), { gamepad: pad })));
 }
 
-const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu', '--disable-gpu-watchdog'], env: browserEnv() });
+const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu'], env: browserEnv() });
 const errors = [];
 async function open(who) {
   const page = await browser.newPage({ viewport: { width: 1000, height: 760 } });
   page.on('pageerror', (e) => errors.push(`${who}: ${e.message}`));
   page.on('console', (m) => m.type() === 'error' && errors.push(`${who}: ${m.text()}`));
+  await page.addInitScript(present);
   await page.addInitScript(fakePad);
   await page.addInitScript({ path: path.join(boink, 'platforms/web/www/test-tape.js') });
   await page.goto(url);
@@ -69,8 +72,8 @@ await recorder.evaluate(() => {
 });
 // Start of dots is on the pad: its button on the page is a DOM event.
 if (game === 'dots') {
-  await pad(recorder, 9);
-  await recorder.waitForFunction(() => !document.querySelector('#play'), null, { timeout: 60000 });
+  // A turn under load can take longer than a press, and then the press is lost.
+  for (let i = 0; (await recorder.evaluate(() => !!document.querySelector('#play'))) && i < 60; i++) await pad(recorder, 9);
 }
 for (let i = 0; (await recorder.evaluate(() => testTape.turns())) < TURNS; i++) {
   await hold(recorder, ...moves[i % moves.length]);

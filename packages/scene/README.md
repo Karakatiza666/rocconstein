@@ -31,7 +31,7 @@ yard = Level.new({}).things([
 
 Messages name a thing by its name, or else by the numbers of its `at`.
 
-The game reads the rows with `enter_all`, or with `enter` in parts. A row with a kind becomes an entity. Let the entity keep `row.number`, and let its method `spec` return `yard.spec(number)`. `yard.add_plain(sim)` adds the bodies of all other things.
+The game reads the rows with `enter_all`, or with `enter` in parts. A row with a kind becomes an entity. Let the entity keep `row.number`, and let its method `spec` return `yard.spec(number)`. `yard.add_plain(sim)` adds the bodies of all other things, and `yard.scenery(models, Models.one)` draws them.
 
 `tests/copies/cases/scene` has a level of 42 things and its game.
 

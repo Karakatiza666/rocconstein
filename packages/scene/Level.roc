@@ -145,6 +145,13 @@ Level(k) :: { things : List(Thing(k)) }.{
 			(enter_rows(built, w, first, end, f), end)
 		}
 
+		## `f` for the look and the place of each `Plain` thing, such as walls and floors. The game
+		## draws all others by their entities:
+		##
+		##     show.models_with(arena, |models, a, _| a.scenery(models, Models.one))
+		scenery : Level.Built(k), a, (a, Look, Phys.Pose -> a) -> a
+		scenery = |built, start, f| scenery_from(built, start, 0, f)
+
 		enter_all : Level.Built(k), w, (w, Level.Row(k), Level.Built(k) -> w) -> w
 		enter_all = |built, w, f| enter_rows(built, w, 0, built.rows.len(), f)
 	}
@@ -215,6 +222,14 @@ enter_rows = |built, w, i, end, f| if i >= end {
 		Ok(row) => enter_rows(built, f(w, moved(row, built.origin), built), i + 1, end, f)
 		Err(_) => w
 	}
+}
+
+# A recursion, because a loop can copy the lists in `out`.
+scenery_from : Level.Built(k), a, U64, (a, Look, Phys.Pose -> a) -> a
+scenery_from = |built, out, i, f| match built.rows.get(i) {
+	Ok({ kind: Plain, look: Show(look), at, .. }) => scenery_from(built, f(out, look, if (built.origin == Phys.identity) at else compose(built.origin, at)), i + 1, f)
+	Ok(_) => scenery_from(built, out, i + 1, f)
+	Err(_) => out
 }
 
 moved : Level.Row(k), Phys.Pose -> Level.Row(k)
@@ -471,3 +486,11 @@ expect thousand.len() == 1000 and thousand.slot(Ref.of("post").nth(499)) == 500 
 		_ => True
 	},
 )
+
+# `scenery` has the looks of the plain things only: the ground, and a wall in each hut. The guard
+# and the prop have a kind.
+expect {
+	places = |built| built.scenery([], |l, look, at| l.append((look.sx, at.x)))
+	fits_to = |found, wanted| found.len() == wanted.len() and List.map2(found, wanted, |(a, x), (b, y)| near(a, b) and near(x, y)).all(|ok| ok)
+	fits_to(places(street), [(9, 0), (1, -5), (1, 7)]) and fits_to(places(street.placed({ ..Phys.identity, x: 100 })), [(9, 100), (1, 95), (1, 107)])
+}

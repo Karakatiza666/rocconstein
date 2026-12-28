@@ -19,7 +19,7 @@ import Setting
 ## # In each turn that steps the game
 ## (debug, game) = Debug.turn(model.debug, model.game, facts)
 ## # .. Game.step(spec, game, ..), then in the drawing
-## s2 = Draw.paint(s1, art, Screen, { lines: Debug.lines(debug, tools, spec, game), ink }, Debug.paint)
+## s2 = Draw.paint(s1, art, Screen, { lines: Debug.lines(debug, tools, game), ink }, Debug.paint)
 ## ```
 ##
 ## The host counts allocations for one call, not for a phase. So `profile` steps the game one
@@ -71,6 +71,8 @@ Debug :: [].{
 
 	State :: {
 		open : Bool,
+		# The entries of a step, as `Game.names` gives them. `rows` has a sum for each.
+		names : List(Str),
 		chosen : U64,
 		selected : [None, At(U64, U64)],
 		groups : U64,
@@ -88,6 +90,7 @@ Debug :: [].{
 	new : Game.Spec(w, i, ev, c, x) -> Debug.State
 	new = |spec| {
 		open: False,
+		names: Game.names(spec),
 		chosen: 0,
 		selected: None,
 		groups: 0,
@@ -100,7 +103,7 @@ Debug :: [].{
 
 	## A closed panel of no game, for a model before `new`. It allocates nothing.
 	none : Debug.State
-	none = { open: False, chosen: 0, selected: None, groups: 0, gap_ns: 0, last: NoStats, run: Off, rows: [], idle: no_runs }
+	none = { open: False, names: [], chosen: 0, selected: None, groups: 0, gap_ns: 0, last: NoStats, run: Off, rows: [], idle: no_runs }
 
 	is_open : Debug.State -> Bool
 	is_open = |s| s.open
@@ -109,21 +112,22 @@ Debug :: [].{
 	## profile was given.
 	toggle : Debug.State, Game.State(w, i, ev, c) -> (Debug.State, Game.State(w, i, ev, c))
 	toggle = |state, game| {
-		{ open, chosen, selected, groups, gap_ns, last, run, rows, idle } = state
+		{ open, names, chosen, selected, groups, gap_ns, last, run, rows, idle } = state
 		restored = match run {
 			On({ after, .. }) => Game.set_mode(game, after)
 			Off => game
 		}
-		({ open: !open, chosen, selected, groups, gap_ns, last, run: Off, rows, idle }, restored)
+		({ open: !open, names, chosen, selected, groups, gap_ns, last, run: Off, rows, idle }, restored)
 	}
 
 	## Open the panel and measure `rounds` steps. The table of the last profile goes away. At the
 	## end, and at a close before it, the game gets the mode `after`, usually `Run`.
 	profile : Debug.State, U64, Game.Mode -> Debug.State
 	profile = |state, rounds, after| {
-		{ open: _, chosen, selected, groups, gap_ns, last, run: _, rows, idle: _ } = state
+		{ open: _, names, chosen, selected, groups, gap_ns, last, run: _, rows, idle: _ } = state
 		{
 			open: True,
+			names,
 			chosen,
 			selected,
 			groups,
@@ -154,10 +158,10 @@ Debug :: [].{
 	## The knob that `nudge` changes moves by `steps` in the list, and wraps.
 	select : Debug.State, Debug.Spec(w), I32 -> Debug.State
 	select = |state, tools, steps| {
-		{ open, chosen, selected, groups, gap_ns, last, run, rows, idle } = state
+		{ open, names, chosen, selected, groups, gap_ns, last, run, rows, idle } = state
 		n = tools.knobs.len()
 		next = if (n == 0) 0 else (chosen.to_i64_wrap() + steps.to_i64()).mod_by(n.to_i64_wrap()).to_u64_wrap()
-		{ open, chosen: next, selected, groups, gap_ns, last, run, rows, idle }
+		{ open, names, chosen: next, selected, groups, gap_ns, last, run, rows, idle }
 	}
 
 	## Change the selected knob by `steps` steps of its setting.
@@ -179,15 +183,15 @@ Debug :: [].{
 	## Show the text of entity `index` of the probe `probe`.
 	show_entity : Debug.State, U64, U64 -> Debug.State
 	show_entity = |state, probe, index| {
-		{ open, chosen, selected: _, groups, gap_ns, last, run, rows, idle } = state
-		{ open, chosen, selected: At(probe, index), groups, gap_ns, last, run, rows, idle }
+		{ open, names, chosen, selected: _, groups, gap_ns, last, run, rows, idle } = state
+		{ open, names, chosen, selected: At(probe, index), groups, gap_ns, last, run, rows, idle }
 	}
 
 	## Switch a group of debug drawing on or off, by its place in `groups`. At most 64 groups.
 	toggle_group : Debug.State, U64 -> Debug.State
 	toggle_group = |state, group| {
-		{ open, chosen, selected, groups, gap_ns, last, run, rows, idle } = state
-		{ open, chosen, selected, groups: groups.bitwise_xor((1.U64).shl_wrap(group.to_u8_wrap())), gap_ns, last, run, rows, idle }
+		{ open, names, chosen, selected, groups, gap_ns, last, run, rows, idle } = state
+		{ open, names, chosen, selected, groups: groups.bitwise_xor((1.U64).shl_wrap(group.to_u8_wrap())), gap_ns, last, run, rows, idle }
 	}
 
 	## Whether the game draws the group: only while the panel is open.
@@ -201,18 +205,18 @@ Debug :: [].{
 	# ---- what was measured
 
 	## The table of the last profile, one row for each name of `Game.names`.
-	table : Debug.State, Game.Spec(w, i, ev, c, x) -> List(Debug.Row)
-	table = |state, spec| Game.names(spec).map_with_index(|name, i| {
+	table : Debug.State -> List(Debug.Row)
+	table = |state| state.names.map_with_index(|name, i| {
 		sum = state.rows.get(i) ?? no_runs
 		{ name, runs: sum.runs, allocs: sum.allocs, bytes: sum.bytes, largest: sum.largest, cpu_ns: sum.cpu_ns }
 	})
 
 	## The entry of a step that allocates most: the one with the largest request above the base,
 	## then with the most bytes above it. A copy of a store is one large request.
-	worst : Debug.State, Game.Spec(w, i, ev, c, x) -> Try(Str, [NoneAllocates])
-	worst = |state, spec| {
+	worst : Debug.State -> Try(Str, [NoneAllocates])
+	worst = |state| {
 		base = state.idle
-		found = Debug.table(state, spec).fold(
+		found = Debug.table(state).fold(
 			{ name: "", largest: 0, bytes: 0 },
 			|best, row| {
 				largest = if (row.largest > base.largest) row.largest - base.largest else 0
@@ -225,14 +229,14 @@ Debug :: [].{
 
 	## The lines of the panel, none while it is closed. While a profile runs they are one
 	## constant line, so that the panel does not change what it measures.
-	lines : Debug.State, Debug.Spec(w), Game.Spec(w, i, ev, c, x), Game.State(w, i, ev, c) -> List(Str)
-	lines = |state, tools, spec, game|
+	lines : Debug.State, Debug.Spec(w), Game.State(w, i, ev, c) -> List(Str)
+	lines = |state, tools, game|
 		if !state.open {
 			[]
 		} else if state.run != Off {
 			["profiling"]
 		} else {
-			all_lines(state, tools, spec, game)
+			all_lines(state, tools, game)
 		}
 
 	## The drawing function of the panel, for `Draw.paint` with the phase `Screen`:
@@ -289,12 +293,12 @@ with_knob = |{ user, events, cues, engine }, k, f| {
 
 measured : Debug.State, Game.State(w, i, ev, c), Debug.Facts -> (Debug.State, Game.State(w, i, ev, c))
 measured = |state, game, { gap_ns, stats }| {
-	{ open, chosen, selected, groups, gap_ns: smoothed, last: _, run, rows, idle } = state
+	{ open, names, chosen, selected, groups, gap_ns: smoothed, last: _, run, rows, idle } = state
 	gap = if (smoothed == 0) gap_ns else (7 * smoothed + gap_ns) // 8
 	at = Game.phase(game)
 	entries = rows.len()
 	match run {
-		Off => ({ open, chosen, selected, groups, gap_ns: gap, last: stats, run: Off, rows, idle }, game)
+		Off => ({ open, names, chosen, selected, groups, gap_ns: gap, last: stats, run: Off, rows, idle }, game)
 		On({ rounds_left, pending, after }) => {
 			# The counts are of the turn before. An entry ran if the game moved past it.
 			(rows2, idle2, rounds, measured_one) = match pending {
@@ -308,7 +312,7 @@ measured = |state, game, { gap_ns, stats }| {
 				Nothing => (rows, idle, rounds_left, Held)
 			}
 			if rounds == 0 {
-				({ open, chosen, selected, groups, gap_ns: gap, last: stats, run: Off, rows: rows2, idle: idle2 }, Game.set_mode(game, after))
+				({ open, names, chosen, selected, groups, gap_ns: gap, last: stats, run: Off, rows: rows2, idle: idle2 }, Game.set_mode(game, after))
 			} else {
 				# Before each step one turn runs nothing.
 				(next, stepped) = if (at == 0 and measured_one != Base) {
@@ -316,7 +320,7 @@ measured = |state, game, { gap_ns, stats }| {
 				} else {
 					(Entry(at), Game.set_mode(game, Phases(1)))
 				}
-				({ open, chosen, selected, groups, gap_ns: gap, last: stats, run: On({ rounds_left: rounds, pending: next, after }), rows: rows2, idle: idle2 }, stepped)
+				({ open, names, chosen, selected, groups, gap_ns: gap, last: stats, run: On({ rounds_left: rounds, pending: next, after }), rows: rows2, idle: idle2 }, stepped)
 			}
 		}
 	}
@@ -329,8 +333,8 @@ with_counts = |sum, stats|
 		NoStats => { ..sum, runs: sum.runs + 1 }
 	}
 
-all_lines : Debug.State, Debug.Spec(w), Game.Spec(w, i, ev, c, x), Game.State(w, i, ev, c) -> List(Str)
-all_lines = |state, tools, spec, game| {
+all_lines : Debug.State, Debug.Spec(w), Game.State(w, i, ev, c) -> List(Str)
+all_lines = |state, tools, game| {
 	gap = state.gap_ns
 	head = [
 		if (gap == 0) "no frame yet" else "frame ${(gap // 1000).to_str()} us, ${(1000000000 // gap).to_str()} fps",
@@ -353,10 +357,10 @@ all_lines = |state, tools, spec, game| {
 		None => []
 	}
 	groups = tools.groups.map_with_index(|name, i| "[${if (Debug.shows(state, i)) "x" else " "}] ${name}")
-	rows = Debug.table(state, spec).keep_if(|row| row.runs > 0 and row.bytes > 0).map(
+	rows = Debug.table(state).keep_if(|row| row.runs > 0 and row.bytes > 0).map(
 		|row| "${row.name}: ${(row.allocs // row.runs).to_str()} allocs, ${(row.bytes // row.runs).to_str()} bytes, largest ${row.largest.to_str()}",
 	)
-	verdict = match Debug.worst(state, spec) {
+	verdict = match Debug.worst(state) {
 		Ok(name) => ["allocates most: ${name}"]
 		Err(_) => []
 	}
@@ -448,16 +452,16 @@ profiled = |bad| drive(Debug.profile(Debug.new(test_spec), 3, Run), start({}), b
 expect Game.names(test_spec) == ["start", "move", "rules", "sweep"]
 
 # The entry that allocates is named, for each of the entries of a step.
-expect Debug.worst(profiled(1).0, test_spec) == Ok("move")
-expect Debug.worst(profiled(2).0, test_spec) == Ok("rules")
-expect Debug.worst(profiled(3).0, test_spec) == Ok("sweep")
-expect Debug.worst(profiled(99).0, test_spec) == Err(NoneAllocates)
+expect Debug.worst(profiled(1).0) == Ok("move")
+expect Debug.worst(profiled(2).0) == Ok("rules")
+expect Debug.worst(profiled(3).0) == Ok("sweep")
+expect Debug.worst(profiled(99).0) == Err(NoneAllocates)
 
 # Each entry ran 3 times. A step is 4 turns of one entry and a turn of nothing, so the game did
 # 3 steps, and after that it runs as before.
 expect {
 	(state, game) = profiled(1)
-	!Debug.profiling(state) and Debug.table(state, test_spec).map(|r| r.runs) == [3, 3, 3, 3]
+	!Debug.profiling(state) and Debug.table(state).map(|r| r.runs) == [3, 3, 3, 3]
 		and Game.tick(game) >= 3 and Debug.is_open(state)
 }
 
@@ -469,12 +473,12 @@ expect {
 }
 
 # A new profile starts with an empty table.
-expect Debug.table(Debug.profile(profiled(1).0, 3, Run), test_spec).map(|r| r.runs) == [0, 0, 0, 0]
+expect Debug.table(Debug.profile(profiled(1).0, 3, Run)).map(|r| r.runs) == [0, 0, 0, 0]
 
 # Without counters the entries run, and no entry is named.
 expect {
 	(state, _) = profiled(50)
-	Debug.table(state, test_spec).map(|r| r.runs) == [3, 3, 3, 3] and Debug.worst(state, test_spec) == Err(NoneAllocates)
+	Debug.table(state).map(|r| r.runs) == [3, 3, 3, 3] and Debug.worst(state) == Err(NoneAllocates)
 }
 
 # An entry that did not run, here because the game did not step, is not counted.
@@ -482,13 +486,13 @@ expect {
 	(state, game) = drive(Debug.profile(Debug.new(test_spec), 3, Run), start({}), 99, Idle, 2)
 	(state2, game2) = Debug.turn(state, game, counts(9, 9000))
 	(state3, _) = Debug.turn(state2, game2, counts(9, 9000))
-	Debug.table(state3, test_spec).map(|r| r.runs) == [1, 0, 0, 0]
+	Debug.table(state3).map(|r| r.runs) == [1, 0, 0, 0]
 }
 
 # While a profile runs, the panel has one constant line.
 expect {
 	(state, game) = drive(Debug.profile(Debug.new(test_spec), 3, Run), start({}), 99, Idle, 3)
-	Debug.lines(state, test_tools, test_spec, game) == ["profiling"]
+	Debug.lines(state, test_tools, game) == ["profiling"]
 }
 
 # The groups of an open panel, and of a closed one. The panel of no game is closed.
@@ -511,8 +515,8 @@ expect {
 	g = start({})
 	(state, g2) = Debug.turn(Debug.new(test_spec), g, counts(5, 5))
 	(opened, g3) = Debug.toggle(state, g2)
-	Debug.lines(state, test_tools, test_spec, g2) == [] and !Debug.shows(Debug.toggle_group(state, 0), 0)
-		and Game.tick(g2) == Game.tick(g) and Debug.lines(opened, test_tools, test_spec, g3).contains("turn: no counters in this build")
+	Debug.lines(state, test_tools, g2) == [] and !Debug.shows(Debug.toggle_group(state, 0), 0)
+		and Game.tick(g2) == Game.tick(g) and Debug.lines(opened, test_tools, g3).contains("turn: no counters in this build")
 }
 
 open_panel : {} -> (Debug.State, St)
@@ -539,7 +543,7 @@ expect {
 expect {
 	(state, g) = open_panel({})
 	(state2, g2) = Debug.turn(Debug.show_entity(Debug.toggle_group(state, 0), 0, 0), g, counts(2, 300))
-	Debug.lines(state2, test_tools, test_spec, g2) == [
+	Debug.lines(state2, test_tools, g2) == [
 		"frame 16000 us, 62 fps",
 		"turn: 2 allocs, 500 bytes, largest 300, 2 us",
 		"step 0, running",
@@ -555,11 +559,11 @@ expect {
 
 expect {
 	(state, g) = open_panel({})
-	Debug.lines(state, test_tools, test_spec, g).contains("turn: no counters in this build")
+	Debug.lines(state, test_tools, g).contains("turn: no counters in this build")
 }
 
 expect {
 	(state, g) = profiled(1)
-	text = Debug.lines(state, test_tools, test_spec, g)
+	text = Debug.lines(state, test_tools, g)
 	text.contains("allocates most: move") and text.contains("move: 2 allocs, 8533 bytes, largest 9000")
 }

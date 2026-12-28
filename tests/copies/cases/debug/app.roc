@@ -88,7 +88,7 @@ init = |case, n| {
 turn : Model, U64 -> Model
 turn = |{ game, now, debug, shown }, _| {
 	(debug2, game2) = Debug.turn(debug, game, { gap_ns: 16666667, stats: Stats({ allocs: 1, bytes: 48, largest: 48, cpu_ns: 1000 }) })
-	text = Debug.lines(debug2, tools, spec, game2)
+	text = Debug.lines(debug2, tools, game2)
 	drawn = if (Debug.shows(debug2, 0)) 1 else 0
 	next = now + 16666667
 	(game3, _) = Game.step(spec, game2, { now_ns: next, first: {}, later: {} }, {})

@@ -32,7 +32,7 @@ facts = i.reports.fold(
 (debug, game) = Debug.turn(model.debug, model.game, facts)
 # .. Game.step(spec, game, ..)
 # In the drawing, with `ink` of a book that has `Book.tiny`
-s2 = Draw.paint(s1, art, Screen, { lines: Debug.lines(debug, tools, spec, game), ink }, Debug.paint)
+s2 = Draw.paint(s1, art, Screen, { lines: Debug.lines(debug, tools, game), ink }, Debug.paint)
 ```
 
 The game binds its own keys or buttons to these calls:

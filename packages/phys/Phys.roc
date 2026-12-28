@@ -38,7 +38,13 @@ Phys :: [].{
 	}
 
 	## A handle of geometry that `Sim.load` gave to the world.
+	##
+	## The codec keeps the two numbers. In another world they name the same geometry only if that
+	## world loaded the same geometry in the same order. `Sim.add` refuses a handle that names none.
 	Geometry :: { slot : U32, gen : U32 }.{
+		encoder_for : _
+		parser_for : _
+
 		slot : Phys.Geometry -> U32
 		slot = |g| g.slot
 		gen : Phys.Geometry -> U32
@@ -562,3 +568,12 @@ named = Phys.Layers.new(["ground", "player", "shot"])
 
 expect named.bits(["ground"]) == 1 and named.bits(["shot", "player", "shot"]) == 6 and named.bits([]) == 0 and named.bit("Shot") == Err(Unknown)
 expect Phys.Layers.fault(["a", "b", "a"]) == Twice("a") and Phys.Layers.fault(List.repeat("a", 33)) == TooMany
+
+# The codec of a spec with loaded geometry keeps the handle, also one with the largest numbers.
+expect {
+	spec : Phys.Spec
+	spec = { ..Phys.solid(Loaded(Phys.Geometry.make(3, 0xFFFF_FFFF)), { ..Phys.identity, y: 2 }), velocity: { ..Phys.still, vx: 7 } }
+	back : Try(Phys.Spec, [InvalidJson(Str)])
+	back = Json.parse(Json.to_str_try(spec) ?? crash "the spec cannot be saved")
+	back.map_ok(|b| (b.shape == spec.shape, b.at.y, Phys.velocity_of(b).vx, Phys.walk_of(b) == Phys.walk)) == Ok((True, 2, 7, True))
+}

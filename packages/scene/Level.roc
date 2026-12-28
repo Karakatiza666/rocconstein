@@ -52,6 +52,17 @@ Level(k) :: { things : List(Thing(k)) }.{
 	build : Level(k) -> Level.Built(k)
 	build = |level| { rows: level.things.fold([], |rows, t| add(rows, t, Pose.identity, Level)), origin: Phys.identity }
 
+	## A level from rows that a file or another program gave, such as those of `Built.rows`. It
+	## checks what the functions of `Built` rely on: the numbers, the owners and the sizes.
+	of_rows : List(Level.Row(k)) -> Try(Level.Built(k), [Bad(Str)])
+	of_rows = |list| list.fold_with_index(
+		Ok({}),
+		|so_far, row, i| match so_far {
+			Ok({}) => checked(row, i)
+			Err(Bad(why)) => Err(Bad(why))
+		},
+	).map_ok(|_| { rows: list, origin: Phys.identity })
+
 	Built(k) :: { rows : List(Level.Row(k)), origin : Phys.Pose }.{
 
 		rows : Level.Built(k) -> List(Level.Row(k))
@@ -156,6 +167,27 @@ add = |rows, t, outer, owner| {
 		rows.append({ number: me, at, name: p.name, line: p.line, owner, kind: p.kind, body, look: p.look }),
 		|out, inner| add(out, inner, pose, Row(me)),
 	)
+}
+
+checked : Level.Row(k), U64 -> Try({}, [Bad(Str)])
+checked = |row, i| {
+	owner_is_lower = match row.owner {
+		Level => True
+		Row(o) => o < i
+	}
+	sizes_fit = match row.body {
+		Body(spec) => Thing.is_solid(spec.shape)
+		NoBody => True
+	}
+	if row.number != i {
+		Err(Bad("row ${i.to_str()} has the number ${row.number.to_str()}"))
+	} else if !owner_is_lower {
+		Err(Bad("row ${i.to_str()} has an owner that is not before it"))
+	} else if !sizes_fit {
+		Err(Bad("row ${i.to_str()} has a body with a size of 0 or less"))
+	} else {
+		Ok({})
+	}
 }
 
 placed_spec : Phys.Spec, Phys.Pose -> Phys.Spec
@@ -372,6 +404,29 @@ expect {
 	level : Level(Kind)
 	level = Level.new({}).own(3, Thing.wall(1, 1, 1).own(4, Thing.spawn(Kind.Lamp))).own(6, hut)
 	Level.build(level).rows().map(|r| r.line) == [3, 4, 6, 0, 0]
+}
+
+# A prefab whose outer thing has a place keeps it in the rows, and what it owns moves along.
+expect {
+	post : Thing(Kind)
+	post = Thing.wall(1, 2, 1).at(0, 2, 0).things([Thing.spawn(Kind.Lamp).at(0, 3, 0)])
+	Level.new({}).things([post.at(7, 0, 0)]).build().rows().map(|r| (r.at.x, r.at.y)) == [(7, 2), (7, 5)]
+}
+
+# Rows from outside. A cycle of owners would not end.
+expect {
+	list = street.rows()
+	fault = |changed| match Level.of_rows(changed) {
+		Ok(_) => "none"
+		Err(Bad(why)) => why
+	}
+	edited = |i, f| list.map_with_index(|row, at| if (at == i) f(row) else row)
+	fault(list) == "none"
+		and fault([]) == "none"
+		and fault(list.drop_first(1)) == "row 0 has the number 1"
+		and fault(edited(3, |r| { ..r, owner: Row(3) })) == "row 3 has an owner that is not before it"
+		and fault(edited(3, |r| { ..r, owner: Row(0xFFFF_FFFF_FFFF_FFFF) })) == "row 3 has an owner that is not before it"
+		and fault(edited(8, |r| { ..r, body: Body(Phys.solid(Sphere({ r: 0 }), r.at)) })) == "row 8 has a body with a size of 0 or less"
 }
 
 # A world that holds what it is given, without a solver.

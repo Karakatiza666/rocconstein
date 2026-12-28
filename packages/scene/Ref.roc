@@ -6,6 +6,8 @@
 ##
 ## When several things have one name, `inner` says which one is meant.
 Ref :: { path : List(Str), row : [Unknown, Row(U64)] }.{
+	encoder_for : _
+	parser_for : _
 
 	of : Str -> Ref
 	of = |name| if (name == "") crash "Ref.of: a name needs at least one letter" else { path: [name], row: Unknown }

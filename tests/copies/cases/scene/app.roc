@@ -6,6 +6,7 @@ app [Model, main] {
 	pf: platform "../../platform/main.roc",
 	phys: "../../../../packages/phys/main.roc",
 	roc: "nightly-2026-12-16-0107675",
+	save: "../../../../packages/save/main.roc",
 	scene: "../../../../packages/scene/main.roc",
 }
 
@@ -19,6 +20,7 @@ import game.Body
 import game.Loop
 import phys.Phys
 import phys.Sim
+import save.Save
 import scene.Do
 import scene.Level
 import scene.Ref
@@ -239,3 +241,57 @@ expect {
 
 # The crates have bodies from the rows of the level, and lie on the floor of the level.
 expect after(60).crates.fold(True, |ok, _, c| ok and c.body.id().is_ok() and (c.body.at.y - 0.5).abs() < 0.05)
+
+# The whole level as bytes and back, with a body of loaded geometry.
+expect {
+	hill = Thing.body({ ..Phys.solid(Loaded(Phys.Geometry.make(2, 1)), Phys.identity), kind: Static }).at(0, 0, 90)
+	old = Level.new({}).things([hill, Depot.hut(3).at(1, 2, 3)]).build().rows()
+	round_trip(old) and round_trip(Depot.depot.rows())
+}
+
+# The rows of a level as one value of a save.
+Atlas : { rows : List(Level.Row(Kind)) }
+
+atlas_rows : Game.Lens(Atlas, List(Level.Row(Kind)), b, c)
+atlas_rows = |w, b, f| {
+	(rows, c) = f(w.rows, b)
+	({ rows: rows }, c)
+}
+
+read_rows : List(U8) -> Try(Level.Built(Kind), [Bad(Str)])
+read_rows = |bytes| match Save.read([Save.value("level", atlas_rows)], { rows: [] }, bytes) {
+	Ok(atlas) => Level.of_rows(atlas.rows)
+	Err(_) => Err(Bad("no save"))
+}
+
+write_rows : List(Level.Row(Kind)) -> List(U8)
+write_rows = |rows| Save.write([Save.value("level", atlas_rows)], { rows: rows })
+
+round_trip : List(Level.Row(Kind)) -> Bool
+round_trip = |rows| {
+	bytes = write_rows(rows)
+	match read_rows(bytes) {
+		Ok(level) => level.len() > 0 and Str.inspect(level.rows()) == Str.inspect(rows) and write_rows(level.rows()) == bytes
+		Err(_) => False
+	}
+}
+
+# Cut bytes and rows with a cycle of owners are errors.
+expect {
+	bytes = write_rows(Depot.depot.rows())
+	cycle = Depot.depot.rows().map(|row| { ..row, owner: Row(row.number) })
+	read_rows(bytes.take_first(bytes.len() - 1)).is_err() and read_rows(write_rows(cycle)).is_err()
+}
+
+# A handle of geometry that the world does not have is refused, and so is the largest one.
+expect {
+	config = { ..Phys.config(4), geometry_cap: 1 }
+	world = Sim.start(config, Inline.new([])) ?? crash "the world does not take this config"
+	[Phys.Geometry.make(0, 0), Phys.Geometry.make(0xFFFF_FFFF, 0xFFFF_FFFF)].all(
+		|g| {
+			hill : Phys.Spec
+			hill = { ..Phys.solid(Loaded(g), Phys.identity), kind: Static }
+			world.add(hill).1.is_err()
+		},
+	)
+}

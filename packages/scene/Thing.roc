@@ -17,17 +17,23 @@ import Ref
 ## The place of a thing is relative to its owner. The owner gives only the place at the start: a
 ## dynamic prop does not carry what it owns.
 ##
-## A prefab is a function that gives a thing. Start it with `Thing.new({})`, because `at` replaces
-## the place of the outer thing:
+## A prefab is a function that gives a thing:
 ##
-##     hut = |h| Thing.new({}).things([
-##         Thing.wall(2, h / 2, 2).at(0, h / 2, 0),
-##         Thing.spawn(Kind.Lamp).at(0, h, 0).named(names.lamp),
+##     hut = |h| Thing.wall(2, h / 2, 2).at(0, h / 2, 0).things([
+##         Thing.spawn(Kind.Lamp).at(0, h / 2, 0).named(names.lamp),
 ##     ])
 ##
-##     hut(4).at(12, 0, 0).edit(names.lamp, |t| t.at(0, 3, 0))
+##     hut(4).at(12, 0, 0).edit(names.lamp, |t| t.at(0, 1, 0))
+##
+## `at` moves the thing as it is, with the places and turns from before. So this hut stands at
+## (12, 2, 0), and `.at(1, 0, 0).at(2, 0, 0)` is a place of 3. Only the first `at` inside `edit`
+## replaces the place, because `edit` corrects a thing.
 Thing(k) :: {
+	# The last place and turn, around those from before in `inner`.
 	at : Phys.Pose,
+	inner : Phys.Pose,
+	# `at` replaces the last place (in `edit`).
+	corrects : Bool,
 	name : [NoName, Name(Str)],
 	line : U32,
 	kind : [Plain, Kind(k)],
@@ -38,7 +44,7 @@ Thing(k) :: {
 
 	## Nothing itself: a marker when it has a name, a group when it owns things.
 	new : {} -> Thing(k)
-	new = |_| { at: Phys.identity, name: NoName, line: 0, kind: Plain, body: NoBody, look: Auto, things: [] }
+	new = |_| { at: Phys.identity, inner: Phys.identity, corrects: False, name: NoName, line: 0, kind: Plain, body: NoBody, look: Auto, things: [] }
 
 	## An entity of the game with no body in the level.
 	spawn : k -> Thing(k)
@@ -60,11 +66,16 @@ Thing(k) :: {
 	body : Phys.Spec -> Thing(k)
 	body = |spec| { ..Thing.new({}), body: Body(spec) }
 
-	## The place, relative to the owner. The last call counts.
+	## A place relative to the owner. What the thing had before, a place or a turn, moves along.
 	at : Thing(k), F32, F32, F32 -> Thing(k)
-	at = |t, x, y, z| { ..t, at: { ..t.at, x, y, z } }
+	at = |t, x, y, z| if t.corrects {
+		{ ..t, at: { ..t.at, x, y, z }, corrects: False }
+	} else {
+		{ ..t, inner: total(t), at: { ..Phys.identity, x, y, z } }
+	}
 
-	## A turn in radians about an axis of the thing, after the turns before it.
+	## A turn in radians about an axis of the thing, at its last place and after the turns there.
+	## So `hut(3).at(12, 0, 0).turn(Y, 1)` turns the whole hut about (12, 0, 0).
 	turn : Thing(k), [X, Y, Z], F32 -> Thing(k)
 	turn = |t, axis, angle| {
 		unit = match axis {
@@ -177,6 +188,15 @@ Thing(k) :: {
 		if (t.line == 0) what else "${what} (line ${t.line.to_str()})"
 	}
 
+	## Engine: false for a body with a size of 0 or less.
+	is_solid : Phys.Shape -> Bool
+	is_solid = |shape| match shape {
+		Box({ hx, hy, hz }) => hx > 0 and hy > 0 and hz > 0
+		Sphere({ r }) => r > 0
+		Capsule({ r, half }) => r > 0 and half >= 0
+		_ => True
+	}
+
 	## Engine: the fields, for `Level.build`.
 	parts : Thing(k) -> { at : Phys.Pose, name : Str, line : U32, kind : [Plain, Kind(k)], body : [NoBody, Body(Phys.Spec)], look : [NoLook, Show(Look)], things : List(Thing(k)) }
 	parts = |t| {
@@ -194,9 +214,16 @@ Thing(k) :: {
 			NoBody => NoBody
 			Body(spec) => if (is_solid(spec.shape)) Body(spec) else crash "${t.text()}: the sizes of a body are above 0, not ${Str.inspect(spec.shape)}"
 		}
-		{ at: t.at, name, line: t.line, kind: t.kind, body: body_of, look: look_of, things: t.things }
+		{ at: total(t), name, line: t.line, kind: t.kind, body: body_of, look: look_of, things: t.things }
 	}
 }
+
+# The whole pose, relative to the owner.
+total : Thing(k) -> Phys.Pose
+total = |t| Pose.flat(Pose.compose(Pose.of_flat(t.at), Pose.of_flat(t.inner)))
+
+corrected : Thing(k), (Thing(k) -> Thing(k)) -> Thing(k)
+corrected = |t, f| { ..f({ ..t, corrects: True }), corrects: False }
 
 grey : U32
 grey = 0xFFB0_B0B0
@@ -216,14 +243,6 @@ shape_look = |body, colour| match body {
 	_ => NoLook
 }
 
-is_solid : Phys.Shape -> Bool
-is_solid = |shape| match shape {
-	Box({ hx, hy, hz }) => hx > 0 and hy > 0 and hz > 0
-	Sphere({ r }) => r > 0
-	Capsule({ r, half }) => r > 0 and half >= 0
-	_ => True
-}
-
 name_of : Thing(k) -> Str
 name_of = |t| match t.name {
 	Name(name) => name
@@ -241,7 +260,7 @@ edit_in = |t, path, f| {
 		([], 0),
 		|(out, n), c| {
 			(c2, more) = match path {
-				[name, .. as rest] if name_of(c) == name => if (rest.is_empty()) (f(c), 1) else edit_in(c, rest, f)
+				[name, .. as rest] if name_of(c) == name => if (rest.is_empty()) (corrected(c, f), 1) else edit_in(c, rest, f)
 				_ => edit_in(c, path, f)
 			}
 			(out.append(c2), n + more)
@@ -261,7 +280,12 @@ hut : F32 -> Thing(Kind)
 hut = |h| Thing.new({}).things([Thing.wall(2, h / 2, 2).at(0, h / 2, 0), Thing.spawn(Kind.Lamp).at(0, h, 0).named(lamp)])
 
 inside : Thing(Kind) -> List((Str, F32, F32, F32))
-inside = |t| t.things.map(|c| (name_of(c), c.at.x, c.at.y, c.at.z))
+inside = |t| t.things.map(
+	|c| {
+		at = total(c)
+		(name_of(c), at.x, at.y, at.z)
+	},
+)
 
 shape_of : Thing(Kind) -> [Bodiless, Shape(Phys.Shape, Phys.Kind)]
 shape_of = |t| match t.body {
@@ -291,16 +315,56 @@ expect {
 		and shape_of(Thing.spawn(Kind.Lamp)) == Bodiless
 }
 
-# `at` replaces the place and keeps the turn.
+near : Phys.Pose, (F32, F32, F32) -> Bool
+near = |at, (x, y, z)| (at.x - x).abs() < 0.001 and (at.y - y).abs() < 0.001 and (at.z - z).abs() < 0.001
+
+quarter : F32
+quarter = 1.5707964
+
+# A tower whose outer thing has a place and a turn, as a prefab can have.
+tower : Thing(Kind)
+tower = Thing.wall(1, 3, 1).at(0, 3, 2).turn(X, quarter)
+
+# A second `at` moves the thing as it is, so a prefab keeps its place and its turn.
 expect {
-	t : Thing(Kind)
-	t = Thing.new({}).at(1, 2, 3).turn(Y, 3.1415927).at(4, 5, 6)
-	(t.at.x, t.at.y, t.at.z) == (4, 5, 6) and t.at.qy > 0.99
+	moved = total(tower.at(10, 0, 0))
+	near(moved, (10, 3, 2)) and (moved.qx - total(tower).qx).abs() < 0.001 and near(total(tower.at(1, 0, 0).at(2, 0, 0)), (3, 3, 2))
+}
+
+# A turn after `at` turns the whole prefab about its new place: +z goes to +x.
+expect near(total(tower.at(10, 0, 0).turn(Y, quarter)), (12, 3, 0))
+
+# A turn before `at` turns the outer thing where it is.
+expect near(total(tower.turn(Y, quarter).at(10, 0, 0)), (10, 3, 2)) and near(total(Thing.wall(1, 1, 1).turn(Y, 1).at(4, 5, 6)), (4, 5, 6))
+
+# Each owner of nested prefabs adds its place.
+expect {
+	yard : Thing(Kind)
+	yard = Thing.new({}).at(0, 1, 0).things([tower.at(5, 0, 0)]).at(100, 0, 0)
+	street = Thing.new({}).things([yard.at(0, 0, 50)])
+	near(total(street.things.first() ?? tower), (100, 1, 50)) and near(total((street.things.first() ?? tower).things.first() ?? street), (5, 3, 2))
+}
+
+# Copies of a prefab step from its own place, along the axes of the owner.
+expect {
+	row = tower.turn(Y, quarter).copies(3, (4, 0, 0))
+	row.things.map_with_index(|c, i| near(total(c), (4 * i.to_f32(), 3, 2))) == [True, True, True]
+		and near(total((tower.at(10, 0, 0).copies(2, (0, 0, 7)).at(0, 0, 1).things.last() ?? tower)), (10, 3, 9))
+}
+
+# In `edit`, the first `at` replaces the last place. What the prefab had inside stays.
+expect {
+	west = Ref.of("west")
+	street = Thing.new({}).things([tower.at(10, 0, 0).turn(Y, quarter).named(west)])
+	place_after = |f| total(street.edit(west, f).things.first() ?? tower)
+	near(place_after(|t| t.at(20, 0, 0)), (22, 3, 0))
+		and near(place_after(|t| t.at(20, 0, 0).at(1, 0, 0)), (23, 3, 0))
+		and near(place_after(|t| t), (12, 3, 0))
+		and near(total((street.edit(west, |t| t).things.first() ?? tower).at(1, 0, 0)), (13, 3, 0))
 }
 
 # A second turn is about the axis that the first one turned: y, then z, sends +x to -z and then to +y.
 expect {
-	quarter = 1.5707964
 	t : Thing(Kind)
 	t = Thing.new({}).turn(Y, quarter).turn(Z, quarter)
 	x_axis = Quat.rotate({ x: 1, y: 0, z: 0 }, Pose.of_flat(t.at).rot)
@@ -359,6 +423,6 @@ expect {
 
 expect Thing.new({}).at(1, 0.5, 0).is(Kind.Lamp).text() == "the thing at (1, 0.5, 0)" and hut(1).named(lamp).on_line(7).text() == "`lamp` (line 7)"
 
-expect is_solid(Capsule({ r: 1, half: 0 })) and is_solid(Hull(0))
+expect Thing.is_solid(Capsule({ r: 1, half: 0 })) and Thing.is_solid(Hull(0))
 
-expect [Box({ hx: 0, hy: 1, hz: 1 }), Box({ hx: 1, hy: 0, hz: 1 }), Box({ hx: 1, hy: 1, hz: -1 }), Sphere({ r: 0 }), Capsule({ r: 0, half: 1 }), Capsule({ r: 1, half: -1 })].all(|s| !is_solid(s))
+expect [Box({ hx: 0, hy: 1, hz: 1 }), Box({ hx: 1, hy: 0, hz: 1 }), Box({ hx: 1, hy: 1, hz: -1 }), Sphere({ r: 0 }), Capsule({ r: 0, half: 1 }), Capsule({ r: 1, half: -1 })].all(|s| !Thing.is_solid(s))

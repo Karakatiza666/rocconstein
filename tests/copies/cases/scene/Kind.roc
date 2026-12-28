@@ -9,4 +9,7 @@ Kind := [
 	Crate({ hp : U32 }),
 	Coin,
 	Lamp,
-]
+].{
+	encoder_for : _
+	parser_for : _
+}

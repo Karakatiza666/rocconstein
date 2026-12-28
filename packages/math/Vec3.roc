@@ -1,5 +1,5 @@
 ## Ported from rocco `packages/linalg/Vec3.roc`.
-## Copyright (c) 2026 Braeden Foster, UPL-1.0 (see ../LICENSE and ../NOTICE).
+## Copyright (c) 2026 Braeden Foster, UPL-1.0 (see LICENSE and NOTICE).
 ##
 ## Arithmetic on 3D vectors. A vector is a plain record of `F32`, and the operations of each
 ## function have a fixed order, so the results are the same bits on every target.

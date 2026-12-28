@@ -28,7 +28,7 @@ The records are structural, so values pass between the two with no conversion.
 | --- | --- | --- |
 | `linalg` | `math` | same `Vec3`, `Quat` and `Pose` shapes. Adds `Vec2`, `Vec4`, `Mat3`, `Mat4`, std140 packers and `sin`, `cos`, `atan2`, `sqrt` with the same bits on every target |
 | `camera` | `math` (`Camera`, `Frustum`) | a perspective camera with culling planes; `look_at`, `orbit_step` and `project` follow the names of rocco |
-| `collide` | `phys`, `phys-cpu` | `phys` holds a port of code from `collide`; the CPU backend adds a 3D world of bodies with contacts |
+| `collide` | `phys`, `phys-cpu` | `phys` is a new implementation, not a port of `collide`; the CPU backend adds a 3D world of bodies with contacts |
 | `controller` | `phys-cpu` | characters in the physics world |
 | `mesh` | none | `assets` is not built |
 | `stream` | none | |

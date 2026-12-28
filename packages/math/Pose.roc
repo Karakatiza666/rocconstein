@@ -2,7 +2,7 @@ import Vec3
 import Quat
 
 ## Ported from rocco `packages/linalg/Pose.roc`.
-## Copyright (c) 2026 Braeden Foster, UPL-1.0 (see ../LICENSE and ../NOTICE).
+## Copyright (c) 2026 Braeden Foster, UPL-1.0 (see LICENSE and NOTICE).
 ##
 ## A position and a rotation.
 Pose := [].{

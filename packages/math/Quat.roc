@@ -2,7 +2,7 @@ import Math
 import Vec3
 
 ## Ported from rocco `packages/linalg/Quat.roc`.
-## Copyright (c) 2026 Braeden Foster, UPL-1.0 (see ../LICENSE and ../NOTICE).
+## Copyright (c) 2026 Braeden Foster, UPL-1.0 (see LICENSE and NOTICE).
 ##
 ## Rotations as unit quaternions. Angles are in radians. The trigonometry and the roots come
 ## from `Math`, so the results are the same bits on every target.

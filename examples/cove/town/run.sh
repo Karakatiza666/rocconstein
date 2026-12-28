@@ -26,4 +26,4 @@ for app in walls app; do
 done
 
 export BOINK=$boink PW="$boink/tools/playwright/node_modules/playwright/index.mjs" PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$boink/tools/ms-playwright}"
-timeout 900 "$node" examples/cove/town/web.mjs .tmp/town/walls .tmp/town/app .tmp/town
+timeout 1200 "$node" examples/cove/town/web.mjs .tmp/town/walls .tmp/town/app .tmp/town

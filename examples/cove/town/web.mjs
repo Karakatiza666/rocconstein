@@ -164,14 +164,15 @@ const around = (picture, x, y, z) => {
   check(allocs.length > 10 && Math.min(...allocs) >= 0 && Math.max(...allocs) <= 8, `town: at most 8 allocations in a turn (${Math.max(...allocs)})`);
 
   // Up the middle street for 3 seconds of the game, to where the guard passes. It calls once and
-  // follows. A frame takes at most 4 steps, so a slow adapter needs frames and not seconds.
+  // follows. A frame takes at most 4 steps, so a slow adapter needs frames and not seconds. It can
+  // miss the guard the first time, and the guard comes back after 40 seconds of the game.
   await app.page.focus('canvas');
   const first = await app.page.evaluate(() => window.probe.turns);
   await app.page.keyboard.down('KeyW');
   if (hw) await sleep(3000);
   else await until(async () => (await app.page.evaluate(() => window.probe.turns)) >= first + 45, 90000);
   await app.page.keyboard.up('KeyW');
-  check(await until(async () => (await app.text('halts')) === 'halted 1 times', 180000), `the guard sees the player and calls ("${await app.text('halts')}")`);
+  check(await until(async () => (await app.text('halts')) === 'halted 1 times', hw ? 60000 : 480000), `the guard sees the player and calls ("${await app.text('halts')}")`);
   await sleep(1500);
   await app.shot(path.join(shots, 'town-guard.png'));
   check(app.errors.length === 0, `town: no error (${app.errors.slice(0, 3).join('; ')})`);

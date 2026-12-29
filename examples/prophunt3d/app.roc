@@ -207,12 +207,11 @@ Sheet : Cloth(GpuDevice.Buffer, Encoder.Pipeline)
 Groups : { a : { positions : U64, normals : U64 }, b : { positions : U64, normals : U64 } }
 
 # `fixed` is in a box: a load writes it once, so a turn does not copy it into the new model.
-Hung : { left : Sheet, right : Sheet, fixed : Box(Drawn), placed : Bool }
-
-# What the draws of the curtains read.
+# `cloths` is the two curtains and a third cloth that stays as it was loaded. They are a list and
+# not the payload of a tag: a `match` holds a tag until its branch ends, so a write to a cloth of
+# it would copy the cloth's lists. `List.replace` gives a cloth up.
 Drawn : { left_groups : Groups, right_groups : Groups, streams : Streams.Handles, indices : U64, count : U32 }
-
-Drape : [Loading, On(Hung)]
+Drape : { fixed : [Loading, On(Box(Drawn))], cloths : List(Sheet), placed : Bool }
 
 # The draws of the debris from the body buffers of the GPU world. The bodies are in one of two
 # buffers: `a` and `b` are their handles.
@@ -913,19 +912,41 @@ burst = |s, score, dir, next, k|
 # The curtains: their first positions once, then one step each. Each mirrors the bodies of the
 # gameplay world near it.
 sway : Drape, Sim(Port), Encoder, List((Phys.Body, Phys.Shape)) -> (Drape, Encoder, List((Phys.Body, Phys.Shape)))
-sway = |drape, world, list, near|
-	match drape {
-		Loading => (Loading, list, near)
-		On({ left, right, fixed, placed }) => {
-			# `init` writes into the pen and keeps the cloth.
-			first = if (placed) list else left.init(right.init(list))
-			wind = wind_at(world.now())
-			near1 = gather(near, world, left_at)
-			(left1, list1) = left.mirror_all(world, near1).set_wind(wind).step(first, step_dt)
-			near2 = gather(near1, world, right_at)
-			(right1, list2) = right.mirror_all(world, near2).set_wind(wind).step(list1, step_dt)
-			(On({ left: left1, right: right1, fixed, placed: True }), list2, near2)
+sway = |{ fixed, cloths, placed }, world, list, near| {
+	if cloths.is_empty() {
+		return ({ fixed, cloths, placed }, list, near)
+	}
+	# `init` writes into the pen and keeps the cloth.
+	first =
+		if placed {
+			list
+		} else {
+			match (cloths.get(0), cloths.get(1)) {
+				(Ok(left), Ok(right)) => left.init(right.init(list))
+				_ => list
+			}
 		}
+	wind = wind_at(world.now())
+	near1 = gather(near, world, left_at)
+	(cloths1, list1) = blow(cloths, 0, world, near1, wind, first)
+	near2 = gather(near1, world, right_at)
+	(cloths2, list2) = blow(cloths1, 1, world, near2, wind, list1)
+	({ fixed, cloths: cloths2, placed: True }, list2, near2)
+}
+
+# One step of curtain `i`, out of the list while it changes: the third cloth holds its place.
+blow : List(Sheet), U64, Sim(Port), List((Phys.Body, Phys.Shape)), { x : F32, y : F32, z : F32 }, Encoder -> (List(Sheet), Encoder)
+blow = |cloths, i, world, near, wind, list|
+	match cloths.get(2) {
+		Ok(holder) =>
+			match cloths.replace(i, holder) {
+				Ok({ list: held, prev }) => {
+					(cloth, list1) = prev.mirror_all(world, near).set_wind(wind).step(list, step_dt)
+					(held.set(i, cloth) ?? [], list1)
+				}
+				Err(_) => ([], list)
+			}
+		Err(_) => (cloths, list)
 	}
 
 step_dt : F32
@@ -1024,7 +1045,7 @@ game = {
 
 curtains_on : Drape -> U64
 curtains_on = |d|
-	match d {
+	match d.fixed {
 		On(_) => 1
 		Loading => 0
 	}
@@ -1122,7 +1143,7 @@ start_world = |{}| {
 		marks: Store.with_capacity3(1).spawn3(marker).0,
 		room: spawn_range(Store.with_capacity3(Hunt3.room), 0, Hunt3.room, Hunt3.room),
 		bits: spawn_bits(Store.with_capacity3(debris_count), 0),
-		drape: Loading,
+		drape: { fixed: Loading, cloths: [], placed: False },
 		debris_gpu: NoDebris,
 		near: List.with_capacity(near_cap),
 	}
@@ -1210,17 +1231,17 @@ thirds = |layout| { ..layout, stride: 3 * layout.stride }
 # step of the curtains there is nothing to draw.
 draw_curtains : Show, Drape -> Show
 draw_curtains = |s, drape|
-	match drape {
-		Loading => s
-		On(h) =>
-			if h.placed {
+	match (drape.fixed, drape.cloths.get(0), drape.cloths.get(1)) {
+		(On(fixed), Ok(left), Ok(right)) =>
+			if drape.placed {
 				parts = s.parts()
-				d = Box.unbox(h.fixed)
-				one = draw_curtain(parts.stage, parts.art.models(), d, h.left, d.left_groups)
-				Show.make({ ..parts, stage: draw_curtain(one, parts.art.models(), d, h.right, d.right_groups) })
+				d = Box.unbox(fixed)
+				one = draw_curtain(parts.stage, parts.art.models(), d, left, d.left_groups)
+				Show.make({ ..parts, stage: draw_curtain(one, parts.art.models(), d, right, d.right_groups) })
 			} else {
 				s
 			}
+		_ => s
 	}
 
 draw_curtain : Stage, Models.Handles, Drawn, Sheet, Groups -> Stage
@@ -1259,7 +1280,7 @@ scene! = |io| {
 					left_groups = groups!(screen, config, l, ln.id)?
 					right_groups = groups!(screen, config, r, rn.id)?
 					fixed = Box.box({ left_groups, right_groups, streams, indices: indices.id, count: Cloth.index_count(cloth) })
-					hung = On({ left: l, right: r, fixed, placed: False })
+					hung = { fixed: On(fixed), cloths: [l, r, l], placed: False }
 					io.write!(|m| with_user(m, |w| { ..w, drape: hung }))
 				}
 				_ => io.write!(|m| { ..m, note: "curtains refused" })

@@ -7,7 +7,7 @@ Pack :: [].{
 	magic = 0x4B41_5052
 
 	version : U32
-	version = 1
+	version = 2
 
 	## The path of the index under the assets of the app.
 	index_path : Str
@@ -20,16 +20,23 @@ Pack :: [].{
 	no_sheet : U32
 	no_sheet = 0xFFFF_FFFF
 
-	## `Picture`: a PNG, JPEG or WebP that the host decodes.
-	Codec : [Raw, Deflate, Picture]
+	## `Picture`: a PNG, JPEG or WebP that the host decodes. `Packed`: the codecs of the engine.
+	## The first byte of the section tells which one.
+	Codec : [Raw, Deflate, Picture, Packed]
 
-	## A device loads the files of `Any` and of one texture variant.
+	## A device loads the files of `Any` and of one texture variant. A sheet of `Any` has a role
+	## as its format, and serves every device.
 	Variant : [Any, Plain, Bc, Astc]
 
 	## The fixed buffers of a `Library`. `stride` gives the bytes of one element.
 	Pool : [Vertices, Skinned, Indices, Materials, Joints, Keys]
 
 	Format : [Rgba8, Rgba8Srgb, Bc5, Bc7, Bc7Srgb, Astc4x4, Astc4x4Srgb]
+
+	## What the texels of a sheet are: a format of the GPU, or a role. For a role, the device
+	## chooses the format of the GPU and makes the mip levels. `Normal` has x and y in red and
+	## green. `Pixels` is pixel art, which no step may change.
+	SheetFormat : [Rgba8, Rgba8Srgb, Bc5, Bc7, Bc7Srgb, Astc4x4, Astc4x4Srgb, Colour, Normal, Mask, Pixels]
 
 	Mode : [Memory, Stream]
 
@@ -41,8 +48,10 @@ Pack :: [].{
 	## `count` elements that go to one pool.
 	Block : { pool : Pack.Pool, count : U32, section : Pack.Section }
 
-	## One texture array of one variant: a section per layer, each with all `levels`.
-	SheetVariant : { variant : Pack.Variant, format : Pack.Format, levels : U32, layers : List(Pack.Section) }
+	## One texture array of one variant: a section per layer, each with all `levels`. A sheet
+	## with a role can have two sections per layer: first one for each layer with the levels from
+	## `small_level` on, then one for each layer with all levels.
+	SheetVariant : { variant : Pack.Variant, format : Pack.SheetFormat, levels : U32, layers : List(Pack.Section) }
 
 	Sheet : { width : U32, height : U32, layers : U32, variants : List(Pack.SheetVariant) }
 
@@ -104,6 +113,18 @@ Pack :: [].{
 
 	## Entry `i` is pack number `i + 1`.
 	Index : { packs : List(Pack.Entry) }
+
+	## The first level whose sides have at most 64 texels.
+	small_level : U32, U32 -> U32
+	small_level = |width, height| {
+		var $side = if (width > height) width else height
+		var $level = 0.U32
+		while $side > 64 {
+			$side = $side // 2
+			$level = $level + 1
+		}
+		$level
+	}
 
 	stride : Pack.Pool -> U32
 	stride = |pool| match pool {
@@ -308,9 +329,10 @@ codec_code = |c| match c {
 	Raw => 0
 	Deflate => 1
 	Picture => 2
+	Packed => 3
 }
 
-format_code : Pack.Format -> U32
+format_code : Pack.SheetFormat -> U32
 format_code = |f| match f {
 	Rgba8 => 0
 	Rgba8Srgb => 1
@@ -319,6 +341,10 @@ format_code = |f| match f {
 	Bc7Srgb => 4
 	Astc4x4 => 5
 	Astc4x4Srgb => 6
+	Colour => 7
+	Normal => 8
+	Mask => 9
+	Pixels => 10
 }
 
 # Reading. Each reader gives the value and the cursor behind it.
@@ -441,6 +467,7 @@ section = |c| {
 		0 => Raw
 		1 => Deflate
 		2 => Picture
+		3 => Packed
 		_ => return Err(BadIndex("unknown codec ${codec_word.to_str()}"))
 	}
 	Ok(({ file: file_at, at, len, size, codec }, c5))
@@ -485,6 +512,10 @@ sheet_variant = |c| {
 		4 => Bc7Srgb
 		5 => Astc4x4
 		6 => Astc4x4Srgb
+		7 => Colour
+		8 => Normal
+		9 => Mask
+		10 => Pixels
 		_ => return Err(BadIndex("unknown format ${format_word.to_str()}"))
 	}
 	(levels, c3) = u32(c2)?
@@ -712,24 +743,61 @@ check_sheet = |files, s| {
 	require(s.layers >= 1 and s.layers <= 256, "a sheet needs 1 to 256 layers")?
 	require(s.variants.len() >= 1 and s.variants.len() <= 3, "a sheet needs 1 to 3 variants")?
 	for v in s.variants {
-		fits = match v.format {
-			Rgba8 => v.variant == Plain
-			Rgba8Srgb => v.variant == Plain
-			Bc5 => v.variant == Bc
-			Bc7 => v.variant == Bc
-			Bc7Srgb => v.variant == Bc
-			Astc4x4 => v.variant == Astc
-			Astc4x4Srgb => v.variant == Astc
+		wanted : Pack.Variant
+		wanted = match v.format {
+			Rgba8 | Rgba8Srgb => Plain
+			Bc5 | Bc7 | Bc7Srgb => Bc
+			Astc4x4 | Astc4x4Srgb => Astc
+			Colour | Normal | Mask | Pixels => Any
 		}
-		require(fits, "a format does not belong to its variant")?
+		require(v.variant == wanted, "a format does not belong to its variant")?
 		require(v.levels >= 1 and v.levels <= 14, "a sheet needs 1 to 14 mip levels")?
-		require(v.layers.len() == s.layers.to_u64(), "a variant needs one section per layer")?
-		for layer in v.layers {
-			require(layer.codec != Picture or v.variant == Plain, "only a plain layer can be a picture")?
-			check_section(files, layer, v.variant)?
+		if v.variant == Any {
+			check_role(files, s, v)?
+		} else {
+			require(v.layers.len() == s.layers.to_u64(), "a variant needs one section per layer")?
+			for layer in v.layers {
+				require(layer.codec != Picture or v.variant == Plain, "only a plain layer can be a picture")?
+				check_section(files, layer, v.variant)?
+			}
 		}
 	}
 	Ok({})
+}
+
+# The sections of a sheet with a role are `Packed`, and `size` counts 4 bytes a texel.
+check_role : List(Pack.File), Pack.Sheet, Pack.SheetVariant -> Try({}, [BadIndex(Str)])
+check_role = |files, s, v| {
+	layers = s.layers.to_u64()
+	small = Pack.small_level(s.width, s.height)
+	has_small = v.layers.len() == 2 * layers
+	require(v.layers.len() == layers or has_small, "a sheet with a role needs one or two sections per layer")?
+	require(!has_small or (small >= 1 and small < v.levels), "a sheet has small levels and does not need them")?
+	var $i = 0.U64
+	for layer in v.layers {
+		first = if (has_small and $i < layers) small else 0
+		require(layer.codec == Packed, "a layer of a sheet with a role is not packed")?
+		require(layer.size == texel_bytes(s, first, v.levels), "the size of a packed layer is not the size of its levels")?
+		check_section(files, layer, Any)?
+		$i = $i + 1
+	}
+	Ok({})
+}
+
+# 4 bytes for each texel of the levels from `first` up to `levels`, without it.
+texel_bytes : Pack.Sheet, U32, U32 -> U64
+texel_bytes = |s, first, levels| {
+	side = |full, level| {
+		smaller = full.shr_zf_wrap(level.to_u8_wrap())
+		if (smaller == 0) 1.U64 else smaller.to_u64()
+	}
+	var $bytes = 0.U64
+	var $level = first
+	while $level < levels {
+		$bytes = $bytes + side(s.width, $level) * side(s.height, $level) * 4
+		$level = $level + 1
+	}
+	$bytes
 }
 
 # Whether a host accepts `path`. Hosts separate fields of a request with TAB, and a path must
@@ -801,7 +869,7 @@ expect {
 
 expect Pack.read_index(test_index.take_first(test_index.len() - 4)) == Err(BadIndex("the index is cut or has extra bytes"))
 
-expect Pack.read_index(patch(test_index, 4, 2)) == Err(BadIndex("unknown index version 2"))
+expect Pack.read_index(patch(test_index, 4, 1)) == Err(BadIndex("unknown index version 1"))
 
 # Paths must stay in the assets folder.
 expect ["/a", "a/../b", "a\\b", "http://a", "a\tb", "", "a//b", "."].fold(True, |all, path| all and refused({ ..test_pack, files: test_pack.files.set(0, { variant: Any, path, size: 4096 }) ?? [] }))
@@ -852,3 +920,24 @@ expect {
 
 # The hash of the asset names tells names apart that only differ in where one ends.
 expect Pack.ids_hash(["ab", "c"]) != Pack.ids_hash(["a", "bc"]) and Pack.ids_hash([]) == 0x811C_9DC5
+
+# A sheet with a role: 128 x 64 with small levels from level 1, in a file for every device.
+role_pack : List(Pack.Section) -> Pack.Entry
+role_pack = |layers| { ..test_pack, sheets: [{ width: 128, height: 64, layers: 1, variants: [{ variant: Any, format: Normal, levels: 3, layers }] }] }
+
+role_part : U64 -> Pack.Section
+role_part = |size| { file: 0, at: 0, len: 9, size, codec: Packed }
+
+expect {
+	full = (128 * 64 + 64 * 32 + 32 * 16) * 4
+	small = (64 * 32 + 32 * 16) * 4
+	!refused(role_pack([role_part(full)]))
+		and !refused(role_pack([role_part(small), role_part(full)]))
+		and refused(role_pack([role_part(full), role_part(small)]))
+		and refused(role_pack([role_part(full - 4)]))
+		and refused(role_pack([]))
+		and refused(role_pack([{ ..role_part(full), codec: Deflate }]))
+		and refused(role_pack([{ ..role_part(full), file: 1 }]))
+}
+
+expect [Pack.small_level(64, 64), Pack.small_level(65, 1), Pack.small_level(1024, 512), Pack.small_level(1, 8192)] == [0, 1, 4, 7]

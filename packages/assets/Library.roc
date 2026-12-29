@@ -924,14 +924,14 @@ bytes_of = |entry, variant| {
 }
 
 # The texture memory of a sheet with all its mip levels.
-sheet_size : Pack.Sheet, Pack.SheetVariant -> U64
-sheet_size = |sheet, v| {
+sheet_size : Pack.Sheet, Pack.SheetVariant, Pack.Format -> U64
+sheet_size = |sheet, v, format| {
 	var $width = sheet.width.to_u64()
 	var $height = sheet.height.to_u64()
 	var $bytes = 0.U64
 	var $level = 0.U32
 	while $level < v.levels {
-		level_bytes = match v.format {
+		level_bytes = match format {
 			Rgba8 => $width * $height * 4
 			Rgba8Srgb => $width * $height * 4
 			_ => (($width + 3) // 4) * (($height + 3) // 4) * 16
@@ -944,26 +944,62 @@ sheet_size = |sheet, v| {
 	$bytes * sheet.layers.to_u64()
 }
 
-# The variant of each sheet for this device: the configured one, else the plain one.
-choose_variants : List(Pack.Sheet), [Plain, Bc, Astc] -> Try(List((Pack.Sheet, Pack.SheetVariant)), [Missing])
+# What this device does with a sheet: the variant that it loads, and the format of the texture.
+Chosen : { sheet : Pack.Sheet, v : Pack.SheetVariant, format : Pack.Format }
+
+# The format of the texture for the format or the role of a variant.
+gpu_format : Pack.SheetFormat, [Plain, Bc, Astc] -> Pack.Format
+gpu_format = |format, variant| match format {
+	Rgba8 => Rgba8
+	Rgba8Srgb => Rgba8Srgb
+	Bc5 => Bc5
+	Bc7 => Bc7
+	Bc7Srgb => Bc7Srgb
+	Astc4x4 => Astc4x4
+	Astc4x4Srgb => Astc4x4Srgb
+	Pixels => Rgba8Srgb
+	Colour => match variant {
+		Plain => Rgba8Srgb
+		Bc => Bc7Srgb
+		Astc => Astc4x4Srgb
+	}
+	Mask => match variant {
+		Plain => Rgba8
+		Bc => Bc7
+		Astc => Astc4x4
+	}
+	Normal => if (variant == Bc) Bc5 else Rgba8
+}
+
+# The variant `first` of a sheet, else `second`, else the one for every device.
+variant_of : Pack.Sheet, Pack.Variant, Pack.Variant -> Try(Pack.SheetVariant, [NotFound])
+variant_of = |sheet, first, second| {
+	var $found = Err(NotFound)
+	var $rank = 3.U32
+	for v in sheet.variants {
+		rank = if (v.variant == first) 0.U32 else if (v.variant == second) 1 else if (v.variant == Any) 2 else 3
+		if rank < $rank {
+			$found = Ok(v)
+			$rank = rank
+		}
+	}
+	$found
+}
+
+# The variant of each sheet for this device: the configured one, else the plain one, else the
+# one for every device.
+choose_variants : List(Pack.Sheet), [Plain, Bc, Astc] -> Try(List(Chosen), [Missing])
 choose_variants = |sheets, variant| {
 	var $chosen = []
 	for sheet in sheets {
-		of = |wanted| sheet.variants.keep_if(|v| v.variant == wanted).first()
 		found = match variant {
-			Plain => of(Plain)
-			Bc => match of(Bc) {
-				Ok(v) => Ok(v)
-				Err(_) => of(Plain)
-			}
-			Astc => match of(Astc) {
-				Ok(v) => Ok(v)
-				Err(_) => of(Plain)
-			}
+			Plain => variant_of(sheet, Plain, Any)
+			Bc => variant_of(sheet, Bc, Plain)
+			Astc => variant_of(sheet, Astc, Plain)
 		}
 		match found {
 			Ok(v) => {
-				$chosen = $chosen.append((sheet, v))
+				$chosen = $chosen.append({ sheet, v, format: gpu_format(v.format, variant) })
 			}
 			Err(_) => return Err(Missing)
 		}
@@ -1021,7 +1057,7 @@ job_for = |l, number| {
 	for b in s.entry.blocks {
 		$counts = $counts.set(Pack.pool_number(b.pool).to_u64(), b.count) ?? $counts
 	}
-	bytes = sheets.fold(0.U64, |sum, (sheet, v)| sum + sheet_size(sheet, v))
+	bytes = sheets.fold(0.U64, |sum, c| sum + sheet_size(c.sheet, c.v, c.format))
 
 	var $room = open(l).room
 	var $evicted = []
@@ -1073,7 +1109,7 @@ no_room = |space, counts, bytes, config| {
 }
 
 # Fill the loads of a job. Only the files that a slice reads are in `files`.
-describe : Library.Job, Pack.Entry, List((Pack.Sheet, Pack.SheetVariant)), List(U32) -> Library.Job
+describe : Library.Job, Pack.Entry, List(Chosen), List(U32) -> Library.Job
 describe = |job, entry, sheets, firsts| {
 	var $files = []
 	var $uploads = []
@@ -1088,10 +1124,12 @@ describe = |job, entry, sheets, firsts| {
 		$uploads = $uploads.append(Buffer({ pool: b.pool, offset, from }))
 	}
 	var $slot = nth(firsts, sheet_space)
-	for (sheet, v) in sheets {
-		$new = $new.append({ slot: $slot, width: sheet.width, height: sheet.height, layers: sheet.layers, levels: v.levels, format: v.format })
+	for { sheet, v, format } in sheets {
+		$new = $new.append({ slot: $slot, width: sheet.width, height: sheet.height, layers: sheet.layers, levels: v.levels, format })
 		var $layer = 0.U32
-		for section in v.layers {
+		# The sections with only small levels come first. The full ones hold those levels too.
+		full = v.layers.drop_first(v.layers.len().minus_wrap(sheet.layers.to_u64()))
+		for section in full {
 			(files, from) = slice($files, entry.files, section)
 			$files = files
 			$uploads = $uploads.append(Layer({ slot: $slot, layer: $layer, levels: v.levels, from }))
@@ -1388,3 +1426,21 @@ test_clip : Handle.Clip
 test_clip = { id: 65536, seconds: 1.5, loops: True }
 
 expect test_clip.seconds == 1.5 and test_clip.loops
+
+# One sheet with a role serves each device in its own format, with room for that format, and
+# the job loads the section with all levels.
+expect {
+	part = |at, size| { file: 0, at, len: 9, size, codec: Packed }
+	sheet = { width: 128, height: 128, layers: 1, variants: [{ variant: Any, format: Colour, levels: 2, layers: [part(100, 64 * 64 * 4), part(200, (128 * 128 + 64 * 64) * 4)] }] }
+	seen = |variant| match choose_variants([sheet], variant) {
+		Ok(chosen) => {
+			job = describe(empty_job(test_library(1), 1, { clips: [], sheets: [] }, { room: open(test_library(1)).room, taken: nothing_taken, evict: [], verdict: Load }), { ..test_entry("a", 1, []), blocks: [], sheets: [sheet] }, chosen, List.repeat(0, 7))
+			(job.sheets.map(|s| s.format), job.uploads.map(|u| match u {
+				Layer(x) => x.from.at
+				Buffer(_) => 0
+			}), chosen.map(|c| sheet_size(c.sheet, c.v, c.format)))
+		}
+		Err(Missing) => ([], [], [])
+	}
+	seen(Plain) == ([Rgba8Srgb], [200], [81920]) and seen(Bc) == ([Bc7Srgb], [200], [20480]) and seen(Astc) == ([Astc4x4Srgb], [200], [20480])
+}

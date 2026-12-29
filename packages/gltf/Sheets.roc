@@ -298,7 +298,7 @@ with_layers = |layers, runs| runs.fold(layers, |list, run| if (run.is_empty() or
 
 # A sheet with one picture for each layer. A layer without one gets that of another layer, which
 # takes no room in the file, or `other` when no layer has one.
-sheet_of : Files, List(Map), (U64, U64), Pack.Format, Picture -> (Files, List(Pack.Sheet))
+sheet_of : Files, List(Map), (U64, U64), Pack.SheetFormat, Picture -> (Files, List(Pack.Sheet))
 sheet_of = |files, maps, (w, h), format, other| {
 	(width, height) = if (w == 0) (1, 1) else (w, h)
 	pictures = maps.keep_oks(

@@ -79,7 +79,7 @@ The index refuses a path that is empty, has more than 1024 bytes, has a byte bel
 
 A host does not need to read the index. It opens files by the paths that a job names, and reads the ranges and codecs of the slices.
 
-## Pack index format, version 1
+## Pack index format, version 2
 
 All numbers are little-endian. The types are:
 
@@ -99,7 +99,7 @@ The file has no padding and no bytes after the last pack.
 | Field | Type | Value |
 | --- | --- | --- |
 | magic | `u32` | `0x4B415052`, the bytes `RPAK` |
-| version | `u32` | 1 |
+| version | `u32` | 2 |
 | length | `u32` | Bytes of the whole file, at most 16 MiB (16,777,216) |
 | packs | `u32` | Number of pack records, at most 65,535 |
 
@@ -138,7 +138,7 @@ The order of the kinds in the hash is models, images, sounds, fonts, clips, data
 | path | `string` | See "Files of an app" |
 | size | `u64` | Bytes of the file, below 4 GiB |
 
-A device loads the files of `Any` and of one texture variant. A sheet with no layers for that variant uses `Plain`.
+A device loads the files of `Any` and of one texture variant. A sheet with no layers for that variant uses `Plain`, and without that one `Any`.
 
 ### Section, 32 bytes
 
@@ -148,9 +148,21 @@ A device loads the files of `Any` and of one texture variant. A sheet with no la
 | at | `u64` | First byte in the file |
 | len | `u64` | Stored bytes. `at + len` is at most the file size |
 | size | `u64` | Bytes after decoding, below 4 GiB |
-| codec | `u32` | 0 `Raw` (`len` equals `size`), 1 `Deflate` (a raw DEFLATE stream), 2 `Picture` (PNG, JPEG, or WebP for the web) |
+| codec | `u32` | 0 `Raw` (`len` equals `size`), 1 `Deflate` (a raw DEFLATE stream), 2 `Picture` (PNG, JPEG, or WebP for the web), 3 `Packed` (a codec of the engine, see below) |
 
 Only a plain sheet layer can be a `Picture`. A section of a file of another variant than `Any` can only be a sheet layer of that variant.
+
+A `Packed` section starts with one byte for the kind of the coder and one byte for the version of that kind. The rest is for the decoder. A host refuses a pair that it does not know. A coder that changes gets a new version, and the hosts keep the decoder of the old one, so the version of the index does not change with a coder.
+
+| Kind | Content |
+| --- | --- |
+| 1 | any bytes |
+| 2 | tiles of a picture with loss: colour, normals, masks |
+| 3 | a picture without loss |
+| 4 | vertices and indices |
+| 5 | joints and keys |
+| 6 | sound |
+| 7 | heights of a terrain |
 
 ### Block, 40 bytes
 
@@ -184,12 +196,25 @@ SheetVariant:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| variant | `u32` | 1 `Plain`, 2 `Bc`, 3 `Astc` |
-| format | `u32` | 0 `Rgba8`, 1 `Rgba8Srgb` (both `Plain`), 2 `Bc5`, 3 `Bc7`, 4 `Bc7Srgb` (`Bc`), 5 `Astc4x4`, 6 `Astc4x4Srgb` (`Astc`) |
+| variant | `u32` | 0 `Any`, 1 `Plain`, 2 `Bc`, 3 `Astc` |
+| format | `u32` | 0 `Rgba8`, 1 `Rgba8Srgb` (both `Plain`), 2 `Bc5`, 3 `Bc7`, 4 `Bc7Srgb` (`Bc`), 5 `Astc4x4`, 6 `Astc4x4Srgb` (`Astc`), 7 `Colour`, 8 `Normal`, 9 `Mask`, 10 `Pixels` (roles, `Any`) |
 | levels | `u32` | Mip levels, 1 to 14 |
-| layers | list of Section | One per layer |
+| layers | list of Section | One per layer. For a role also two, see below |
 
 A layer section holds all levels, the largest first, with no padding between rows. A `Picture` holds level 0, and the host makes the other levels.
+
+A role says what the texels are, and the device chooses the format of the texture. The bake writes one `Any` variant for all devices.
+
+| Role | Channels | Format on a device with BC | with ASTC | with neither |
+| --- | --- | --- | --- | --- |
+| `Colour` | sRGB colour, with or without alpha | `Bc7Srgb` | `Astc4x4Srgb` | `Rgba8Srgb` |
+| `Normal` | x and y of the normal in red and green | `Bc5` | `Rgba8` | `Rgba8` |
+| `Mask` | linear values | `Bc7` | `Astc4x4` | `Rgba8` |
+| `Pixels` | pixel art, sRGB with alpha, exact | `Rgba8Srgb` | `Rgba8Srgb` | `Rgba8Srgb` |
+
+- Each layer of a role is `Packed`, and `size` is 4 bytes for each texel of its levels.
+- The list can have two sections per layer. The first half has one section for each layer with the small levels: from the first level whose sides have at most 64 texels to the last. The second half has all levels. So a loader can show each texture early.
+- The formats round in different ways, so the texels of a texture differ a little between devices. No rule of a game may depend on a texel that is read back from the GPU.
 
 ### Model, 60 bytes plus 12 per level of detail and 32 per socket
 

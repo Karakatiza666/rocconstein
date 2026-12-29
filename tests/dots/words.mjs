@@ -3,7 +3,7 @@
 // order and the baseline of the book are those of the browser.
 // It draws at the 48 pixels of the sheets, scaled to the size of the rows.
 //   node words.mjs <dist> [picture.png]
-import { check, failed, open, sleep, until } from './page.mjs';
+import { check, failed, open, until } from './page.mjs';
 
 // The texts of app.roc with the number in them. Pictures between braces are left out: `icons`.
 const ROWS = {
@@ -23,7 +23,7 @@ const WIDTH = 640;
 
 const t = await open(process.argv[2], { width: 1000, height: 700 });
 check(await until(async () => (await t.text('status')) === 'ready'), 'the book is built');
-await sleep(300);
+check(await until(() => t.page.evaluate(() => window.boinkFrames?.length > 0)), 'the book has its first picture');
 
 // The brightness of a row, from 40 pixels above the baseline to 11 below. The line on the baseline
 // has no part in it.

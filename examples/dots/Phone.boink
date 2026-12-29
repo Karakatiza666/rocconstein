@@ -13,23 +13,26 @@ Model : { kit : K }
 K : Kit(Dots.W, Dots.Act, Dots.Ev, Dots.Cue)
 
 init! : Str, Ctx(Model) => Model
-init! = |_, ctx| { kit: Kit.start!(ctx, Dots.spec, whole) }
-
-# A button of a language: the game keeps the language, and a task makes its texts again.
-speak! : Ctx(Model), Str => {}
-speak! = |ctx, code| {
-	Frame.tell!(ctx, code)
-	ctx.latest!("words", |io| translate!(io, Words.Language.of_code(code)))
+init! = |_, ctx| {
+	ctx.latest!("words", |io| translate!(io, English))
+	{ kit: Kit.start!(ctx, Dots.spec, whole) }
 }
 
+# Makes the texts again when the game has another language than `shown`.
 translate! : Io(Model), Words.Language => Try({}, [Canceled])
-translate! = |io, language| {
+translate! = |io, shown| {
+	it = io.when!(
+		|m| {
+			language = m.kit.world().language
+			if (m.kit.status == Ready and language != shown) Ok(language) else Err(Same)
+		},
+	)?
 	k = io.focus(whole)
-	match Kit.words!(k, Dots.spec, |key| language.text(key)) {
+	match Kit.words!(k, Dots.spec, |key| it.text(key)) {
 		Ok({}) => {}
 		Err(why) => k.write!(|x| { ..x, fault: why })
 	}
-	Ok({})
+	translate!(io, it)
 }
 
 status : K -> Str
@@ -62,9 +65,9 @@ whole = Lens.new(|m| m.kit, |m, f| { kit: f(m.kit) })
 			<text id="status">{status(kit)}</text>
 			{#if kit.status == Ready}
 				<button id="play" onclick={|_, ctx| Frame.tell!(ctx, "play")}>{play(kit)}</button>
-				<button variant={Text} onclick={|_, ctx| speak!(ctx, "en")}>English</button>
-				<button variant={Text} onclick={|_, ctx| speak!(ctx, "ar")}>العربية</button>
-				<button variant={Text} onclick={|_, ctx| speak!(ctx, "hi")}>हिन्दी</button>
+				<button variant={Text} onclick={|_, ctx| Frame.tell!(ctx, "en")}>English</button>
+				<button variant={Text} onclick={|_, ctx| Frame.tell!(ctx, "ar")}>العربية</button>
+				<button variant={Text} onclick={|_, ctx| Frame.tell!(ctx, "hi")}>हिन्दी</button>
 			{/if}
 		</row>
 	{/if}

@@ -15,8 +15,7 @@ K : Kit(Dots.W, Dots.Act, Dots.Ev, Dots.Cue)
 init! : Str, Ctx(Model) => Model
 init! = |_, ctx| { kit: Kit.start!(ctx, Dots.spec, whole) }
 
-# A button of a language: the game keeps the language, and a task makes its texts again. A frame does
-# not wake `when!`, so the task cannot wait for the change in the game.
+# A button of a language: the game keeps the language, and a task makes its texts again.
 speak! : Ctx(Model), Str => {}
 speak! = |ctx, code| {
 	Frame.tell!(ctx, code)

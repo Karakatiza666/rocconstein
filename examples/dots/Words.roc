@@ -74,14 +74,6 @@ Words :: [].{
 	Language := [English, Arabic, Hindi].{
 		is_eq : _
 
-		text : Language, Str -> Str
-		text = |language, key|
-			match language {
-				English => Words.english(key)
-				Arabic => arabic(key)
-				Hindi => hindi(key)
-			}
-	}
 		## The language with this BCP 47 code. The default is English.
 		of_code : Str -> Language
 		of_code = |code|
@@ -91,6 +83,14 @@ Words :: [].{
 				_ => English
 			}
 
+		text : Language, Str -> Str
+		text = |language, key|
+			match language {
+				English => Words.english(key)
+				Arabic => arabic(key)
+				Hindi => hindi(key)
+			}
+	}
 
 	english : Str -> Str
 	english = |key|

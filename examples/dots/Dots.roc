@@ -51,8 +51,8 @@ Dots :: [].{
 		wave : U64,
 		# The state of the random numbers.
 		dice : U32,
-	}
 		language : Words.Language,
+	}
 
 	Act := [Move, Fire, Start, Pause, Up, Down, Press].{
 		index : Act -> U64
@@ -138,8 +138,8 @@ Dots :: [].{
 			lives: 3,
 			wave: 0,
 			dice,
-		}
 			language,
+		}
 		if (part == Title) { ..w, rocks: rain(w.rocks, 0, 7, dice) } else w
 	}
 
@@ -229,18 +229,6 @@ control = |k, acts| {
 	k1.input(|m| m.turn_on(menu_layer, open))
 }
 
-# ------------------------------------------------------------ rules
-
-game : Game.Spec(Dots.W, Dots.In, Dots.Ev, Dots.Cue, RoccoFrame.Lent)
-game = {
-	step_ns: 16666667,
-	max_steps: 5,
-	events: 256,
-	cues: { room: 256, window: 0 },
-	stores: [
-		Game.store("ships", ships),
-		Game.store("shots", shots),
-		Game.store_gone("rocks", rocks, broken),
 # A button of the page: "play", or the code of a language.
 told : Kit(Dots.W, Dots.Act, Dots.Ev, Dots.Cue), Str -> Kit(Dots.W, Dots.Act, Dots.Ev, Dots.Cue)
 told = |k, text| {
@@ -256,6 +244,18 @@ told = |k, text| {
 	}
 }
 
+# ------------------------------------------------------------ rules
+
+game : Game.Spec(Dots.W, Dots.In, Dots.Ev, Dots.Cue, RoccoFrame.Lent)
+game = {
+	step_ns: 16666667,
+	max_steps: 5,
+	events: 256,
+	cues: { room: 256, window: 0 },
+	stores: [
+		Game.store("ships", ships),
+		Game.store("shots", shots),
+		Game.store_gone("rocks", rocks, broken),
 		Game.store("sparks", sparks),
 		Game.store("pops", pops),
 		Game.store("stars", stars),

@@ -27,7 +27,8 @@ const server = http.createServer((req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const url = `http://127.0.0.1:${server.address().port}/`;
 
-const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu'], env: browserEnv() });
+const launch = () => chromium.launch({ args: ['--enable-unsafe-webgpu'], env: browserEnv() });
+let browser = await launch();
 const errors = [];
 // `before`: a script of the page that runs before the hook, with its argument.
 async function open(who, before, arg) {
@@ -68,7 +69,9 @@ const hex = await recorder.evaluate(() => testTape.save());
 writeFileSync(tapeFile, Buffer.from(hex, 'hex'));
 recorder.removeAllListeners('console');
 recorder.removeAllListeners('pageerror');
-await recorder.close();
+// A software GPU can have minutes of frames of the recording left, so the replay gets a new browser.
+await browser.close();
+browser = await launch();
 
 const bytes = Buffer.from(hex, 'hex');
 const player = await open('play', (t) => (window.tapeToPlay = t), bytes.toString('base64'));

@@ -72,25 +72,37 @@ CoveSave :: [].{
 	budget : U64
 	budget = 250
 
-	## `Kit.turn`, and a piece of the save that is asked for.
+	## The turn of the loop for `Frame.loop`: `Kit.turn`, and a piece of the save that is asked
+	## for. A constant with a type, so that it is made once.
 	turn : CoveSave.Model, Frame.Input -> CoveSave.Model
-	turn = |{ kit, file, note, saved }, i|
-		match file {
-			Wanted => {
-				asked = { ..kit, game: Game.between(kit.game, |g| g.over(World.sim, |s| s.checkpoint())) }
-				started(Kit.turn(Cove.spec, asked, i), note, saved)
-			}
-			Waiting => started(Kit.turn(Cove.spec, kit, i), note, saved)
-			Writing(writer, seen) => {
-				next = Kit.turn(Cove.spec, kit, i)
-				match writer.more(budget) {
-					Busy(rest) => { kit: next, file: Writing(rest, seen), note, saved }
-					Done(bytes) => { kit: next, file: Written(bytes, seen), note, saved }
-				}
-			}
-			_ => { kit: Kit.turn(Cove.spec, kit, i), file, note, saved }
-		}
+	turn = turns(Cove.spec)
 }
+
+# As `Kit.loop` does: the turn holds the spec with no list of its `game`, so that no turn makes
+# the lists again.
+turns : Kit.Spec(World.W, Signals.Act, Signals.Ev, Signals.Cue) -> (CoveSave.Model, Frame.Input -> CoveSave.Model)
+turns = |spec| {
+	rest = { ..spec, game: { ..spec.game, stores: [], phases: [], huds: [] } }
+	|model, i| turned(rest, model, i)
+}
+
+turned : Kit.Spec(World.W, Signals.Act, Signals.Ev, Signals.Cue), CoveSave.Model, Frame.Input -> CoveSave.Model
+turned = |spec, { kit, file, note, saved }, i|
+	match file {
+		Wanted => {
+			asked = { ..kit, game: Game.between(kit.game, |g| g.over(World.sim, |s| s.checkpoint())) }
+			started(Kit.turn(spec, asked, i), note, saved)
+		}
+		Waiting => started(Kit.turn(spec, kit, i), note, saved)
+		Writing(writer, seen) => {
+			next = Kit.turn(spec, kit, i)
+			match writer.more(CoveSave.budget) {
+				Busy(rest) => { kit: next, file: Writing(rest, seen), note, saved }
+				Done(bytes) => { kit: next, file: Written(bytes, seen), note, saved }
+			}
+		}
+		_ => { kit: Kit.turn(spec, kit, i), file, note, saved }
+	}
 
 # Start the writer when the snapshot of the checkpoint is there, and let the game go on: the
 # writer keeps the world of that step.

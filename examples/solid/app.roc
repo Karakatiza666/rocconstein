@@ -257,7 +257,7 @@ init! = |_flags, ctx| {
 # The buffers of the stream and the flag. It waits for `Kit`, whose frame buffer the line uses.
 extra! : Io(Model) => Try({}, GpuDevice.Error)
 extra! = |io| {
-	parts = io.when!(|m| if (m.kit.status == Ready) Ok(m.kit.stage.installed()) else Err(Waits))?
+	parts = io.when!(|m| if (m.kit.status == Ready) Ok(m.kit.installed()) else Err(Waits))?
 	screen = RoccoGpu.open!(io, "board")?
 	{ device, render: _, surface: _ } = screen
 	config = Stage.fit(picture, screen.render.caps!()?)

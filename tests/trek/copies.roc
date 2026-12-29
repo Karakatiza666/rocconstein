@@ -60,7 +60,7 @@ init = |case, _| {
 	if case == 0 {
 		{ game: run.game, cells: run.cells, kit, turns: 0 }
 	} else {
-		{ game: Game.start(Trek.game, World.start({})), cells: RoccoFrame.no_cells({}), kit: { ..kit, game: run.game, cells: run.cells }, turns: 0 }
+		{ game: Game.start(Trek.game, World.start({})), cells: RoccoFrame.no_cells({}), kit: { ..kit, game: run.game, parts: kit.parts.edit(|p| { ..p, cells: run.cells }) }, turns: 0 }
 	}
 }
 
@@ -87,7 +87,7 @@ kit_turn = |m, fixed| {
 	if next.turns > 1 and Game.steps(next.kit.game) == 0 {
 		crash "trek: turn ${next.turns.to_str()} ran no step (held: ${if (Game.held(next.kit.game)) "yes" else "no"})"
 	}
-	if next.turns > 1 and next.kit.stage.stats().items == 0 {
+	if next.turns > 1 and next.kit.parts.get().stage.stats().items == 0 {
 		crash "trek: turn ${next.turns.to_str()} drew nothing"
 	}
 	{ ..next, turns: next.turns + 1 }

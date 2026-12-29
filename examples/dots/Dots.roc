@@ -231,7 +231,7 @@ menu_moves = [(Up, Up), (Down, Down), (Press, Press)]
 
 control : Kit(Dots.W, Dots.Act, Dots.Ev, Dots.Cue), Dots.In -> Kit(Dots.W, Dots.Act, Dots.Ev, Dots.Cue)
 control = |k, acts| {
-	lost_pad = k.mapper.pads_lost()
+	lost_pad = k.pads_lost()
 	k1 = if k.game.user.part == Play and (acts.pressed(Pause) or (lost_pad and !k.paused)) {
 		k.mode(if (k.paused) Run else Paused)
 	} else {

@@ -223,7 +223,7 @@ sparks! = |io| {
 	parts = io.when!(
 		|m|
 			match m.kit.status {
-				Ready => Ok(Stage.installed(m.kit.stage))
+				Ready => Ok(m.kit.installed())
 				_ => Err(NotYet)
 			},
 	)?

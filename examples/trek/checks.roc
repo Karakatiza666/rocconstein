@@ -161,6 +161,6 @@ expect {
 # not stop.
 expect {
 	k = Kit.new(Trek.spec)
-	turned = Kit.turn(Trek.spec, { ..k, status: Ready, cells: begin.cells }, Frame.decode({ fixed: List.repeat(0, 800), events: [], readbacks: [], mail: [1, 0, 0, 0] }))
-	turned.fault == "" and turned.stage.stats().items == 0
+	turned = Kit.turn(Trek.spec, { ..k, status: Ready, parts: k.parts.edit(|p| { ..p, cells: begin.cells }) }, Frame.decode({ fixed: List.repeat(0, 800), events: [], readbacks: [], mail: [1, 0, 0, 0] }))
+	turned.fault == "" and turned.parts.get().stage.stats().items == 0
 }

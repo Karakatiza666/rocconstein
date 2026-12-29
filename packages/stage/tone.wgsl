@@ -1,8 +1,10 @@
-// Neutral tone mapping of Khronos: colours below 0.76 keep their hue and contrast.
+// The curve of Khronos PBR Neutral on the largest channel. It scales the three channels alike,
+// so a dark colour keeps its hue: Khronos takes the same amount from each channel.
 fn tone(colour : vec3<f32>) -> vec3<f32> {
   let low = min(colour.r, min(colour.g, colour.b));
-  let c = colour - select(0.04, low - 6.25 * low * low, low < 0.08);
-  let peak = max(c.r, max(c.g, c.b));
+  let bright = max(colour.r, max(colour.g, colour.b));
+  let peak = bright - select(0.04, low - 6.25 * low * low, low < 0.08);
+  let c = colour * (max(peak, 0.0) / max(bright, 0.000001));
   if (peak < 0.76) {
     return c;
   }

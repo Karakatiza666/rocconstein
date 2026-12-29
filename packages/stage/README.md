@@ -187,7 +187,7 @@ Cascade `i` has the texels from `i * size` to `(i + 1) * size` in x of the atlas
 | `linear_of(colour : u32) -> vec4<f32>` | a colour of the API in linear light, straight alpha |
 | `paint_of(colour : u32) -> vec4<f32>` | a colour of the API as encoded colour, premultiplied alpha |
 | `turned(q, v)` | a vector turned by a quaternion |
-| `tone(rgb)` | the curve of `Config.tone`: `PbrNeutral` (default) or `Clamp`, which does nothing. `show_light` and `show_paint` call it where needed |
+| `tone(rgb)` | the curve of `Config.tone`: `KeepHue` (default), which rolls off bright light and takes the reflection of 0.04 from dark colours with no change of hue, or `Clamp`, which does nothing. `show_light` and `show_paint` call it where needed |
 | `struct Surface { at, normal, base, metal, rough, occlusion }` | the input of the light. `at` in the world, `normal` of length 1, `base` linear |
 | `light_surface(s) -> vec3<f32>` | the light of the sky, the lamps and the sun on a surface, with the shadow of the sun |
 | `light_lamps(s, to_eye) -> vec3<f32>` | the light of the lamps on a surface |

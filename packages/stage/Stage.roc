@@ -42,8 +42,8 @@ show_hdr = Gfx.wgsl(show_hdr_file)
 view_source : Str
 view_source = Gfx.wgsl(view_file)
 
-tone_neutral : Str
-tone_neutral = Gfx.wgsl(tone_file)
+tone_keep_hue : Str
+tone_keep_hue = Gfx.wgsl(tone_file)
 
 # No curve: `to_srgb` clamps.
 tone_clamp : Str
@@ -98,11 +98,11 @@ Stage :: {
 		## The size of the frame buffer. A room that does not fit is dropped.
 		frame_bytes : U64,
 
-		## How light above what a screen shows, and dark light, becomes a pixel. `PbrNeutral` is
-		## the tone mapping of Khronos: it rolls off bright light and takes the reflection of
-		## 0.04 away from dark colours, which makes them darker and more saturated. `Clamp` has
-		## no curve: each channel is cut off at 1.
-		tone : [PbrNeutral, Clamp],
+		## How light above what a screen shows, and dark light, becomes a pixel. `KeepHue` rolls
+		## off bright light and takes the reflection of 0.04 away from dark colours. It scales
+		## the three channels alike, so a colour keeps its hue. `Clamp` has no curve: each
+		## channel is cut off at 1.
+		tone : [KeepHue, Clamp],
 
 		## The colour behind everything, encoded as sRGB. `Hdr` maps its tone like that of all light.
 		clear : { r : F32, g : F32, b : F32, a : F32 },
@@ -204,7 +204,7 @@ Stage :: {
 		target: Surface,
 		samples: 1,
 		shadows: NoShadows,
-		tone: PbrNeutral,
+		tone: KeepHue,
 		frame_bytes: 4194304,
 		clear: { r: 0, g: 0, b: 0, a: 1 },
 		caps: { bc: Bool.False, astc: Bool.False, rg11b10: Bool.False, timestamps: Bool.False, texture_2d: 8192, layers: 256 },
@@ -656,7 +656,7 @@ bloom_group = |texture| { shape: 3, group: 1, entries: [Tex(texture), Samp(1)] }
 
 prelude_of : Stage.Config, Str -> Str
 prelude_of = |c, show| {
-	curve = if (c.tone == Clamp) tone_clamp else tone_neutral
+	curve = if (c.tone == Clamp) tone_clamp else tone_keep_hue
 	view_source |> Str.concat(curve) |> Str.concat(light_source) |> Str.concat(show)
 }
 
@@ -1552,7 +1552,7 @@ expect {
 expect {
 	holds = |c, curve| Stage.fit_of(c, Opaque, Replace).prelude.contains(curve)
 	clamp = { ..Stage.light_solid, tone: Clamp }
-	holds(Stage.light_solid, tone_neutral) and !holds(Stage.light_solid, tone_clamp) and holds(clamp, tone_clamp) and !holds(clamp, tone_neutral)
+	holds(Stage.light_solid, tone_keep_hue) and !holds(Stage.light_solid, tone_clamp) and holds(clamp, tone_clamp) and !holds(clamp, tone_keep_hue)
 }
 
 # `fit` lowers what the device or the picture cannot do.

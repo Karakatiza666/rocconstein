@@ -13,6 +13,11 @@ Handle :: [].{
 	Font := { id : U32 }
 	Data := { id : U32 }
 
+	## The ground of a large world, in files of its own that load cell by cell. `path` is that of
+	## the index of these files, `edge` the edge of a cell of level 0 in metres, and `levels` the
+	## number of levels of detail. A cell of level 0 is the cell of `stream` with the same number.
+	Land := { path : Str, edge : F32, levels : U32 }
+
 	## A step reads the length and the loop flag from the constant, never from `Library`,
 	## because a `Library` differs between machines while packs load. `pace` is the speed over the
 	## ground at which the feet of the clip do not slide, for `Anim.play_paced`. A clip that does

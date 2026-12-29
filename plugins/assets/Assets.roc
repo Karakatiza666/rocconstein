@@ -1,6 +1,7 @@
 import assets.Pack
 import gltf.Bake
 import gltf.Gltf
+import gltf.Land
 import gltf.Names
 import plugin.BoinkPlugin exposing [Batch, Config, Diag, Emitted, Env, Op, Plugin]
 
@@ -9,11 +10,13 @@ import plugin.BoinkPlugin exposing [Batch, Config, Diag, Emitted, Env, Op, Plugi
 Assets :: [].{
 
 	## `folder`: the folder with the packs, `art` without it. `files` and `page` are those of
-	## `Bake.Options`, with paths from the folder of the app. `needs`: packs that load together
+	## `Bake.Options`, with paths from the folder of the app. `lands`: the grounds of large worlds.
+	## `needs`: packs that load together
 	## with another one. `shorthand`: the name that the app gives the package `assets`.
 	Options : {
 		folder ?: Str,
 		files ?: List({ file : Str, how : Gltf.Options }),
+		lands ?: List(Land.Spec),
 		page ?: U32,
 		needs ?: List({ pack : Str, needs : List(Str) }),
 		shorthand ?: Str,
@@ -22,9 +25,9 @@ Assets :: [].{
 	plugin : Plugin(Assets.Options, Assets.Options)
 	plugin = {
 		name: "packs",
-		version: "2",
+		version: "3",
 		configure: configure,
-		needs: |options, batch| Ok(runs_of(options, batch)),
+		needs: runs_of,
 		emit: emit,
 		join: join,
 	}
@@ -48,12 +51,19 @@ batch_of = |folder, file| match file.drop_prefix("${folder}/").split_on("/") {
 }
 
 input_of : Assets.Options, Batch -> Bake.Input
-input_of = |options, batch| { name: Names.value(batch.name.split_on("/").last() ?? ""), folder: batch.name, files: batch.files, options: { files: options.?files ?? [], page: options.?page ?? 1024 } }
+input_of = |options, batch| { name: Names.value(batch.name.split_on("/").last() ?? ""), folder: batch.name, files: batch.files.drop_if(|f| lands_of(options, batch.name).any(|l| Land.owns(l, f.path))), options: { files: options.?files ?? [], page: options.?page ?? 1024 } }
 
-# The encoders of the plugin runner make the meshes and animations small. `emit` tells what is
-# wrong with a file.
-runs_of : Assets.Options, Batch -> List(Op)
-runs_of = |options, batch| Bake.runs(input_of(options, batch)).map(|{ args, input }| { tool: "boink-pack", args, input })
+# The lands whose heights are in a folder.
+lands_of : Assets.Options, Str -> List(Land.Spec)
+lands_of = |options, folder| (options.?lands ?? []).keep_if(|l| batch_of(folder_of(options), l.file) == folder)
+
+# The encoders of the plugin runner make the meshes and animations small and cut the lands into
+# cells. `emit` tells what is wrong with a file. The runs of the lands are the first ones.
+runs_of : Assets.Options, Batch -> Try(List(Op), List(Diag))
+runs_of = |options, batch| {
+	lands = lands_of(options, batch.name).map_try(|l| Land.run(l, batch.files)) ? |p| [diag(Error, p.file, p.text)]
+	Ok(lands.concat(Bake.runs(input_of(options, batch))).map(|{ args, input }| { tool: "boink-pack", args, input }))
+}
 
 emit : Assets.Options, Batch, List(List(U8)) -> Try(Emitted, List(Diag))
 emit = |options, batch, results| {
@@ -66,12 +76,14 @@ emit = |options, batch, results| {
 	if input.name == "" {
 		return Err([diag(Error, "", "The name of the folder `${batch.name}` has no letter or digit of ASCII.")])
 	}
-	match Bake.pack(input, results) {
+	named = lands_of(options, batch.name)
+	lands = named.map_with_index(|l, i| (l, results.get(i) ?? [])).map_try(|(l, output)| Land.baked({ pack: input.name, folder: batch.name }, l, batch.files, output)) ? |p| [diag(Error, p.file, p.text)]
+	match Bake.pack(input, results.drop_first(named.len())) {
 		Err(problems) => Err(problems.map(|p| diag(Error, p.file, p.text)))
 		Ok(packed) => Ok({
-			files: packed.files,
+			files: lands.fold(packed.files, |files, l| files.concat(l.files)),
 			modules: [],
-			facts: facts_of(batch.name, packed),
+			facts: facts_of(batch.name, packed, lands),
 			diags: packed.warnings.map(|w| diag(Warning, w.file, w.text)),
 		})
 	}
@@ -80,11 +92,14 @@ emit = |options, batch, results| {
 # The number of a pack is known when all packs are, so `join` writes the index and the modules.
 # The facts of a pack are lines with tabs: the batch, the record of the index in hexadecimal, and
 # a line for each constant. `#5#` stands for the id of asset 5.
-facts_of : Str, Bake.Packed -> Str
-facts_of = |batch, packed| {
+facts_of : Str, Bake.Packed, List(Land.Baked) -> Str
+facts_of = |batch, packed, lands| {
 	index = Pack.write_index({ packs: [packed.entry] }) ?? []
-	Str.join_with([batch, hex(index)].concat(packed.names.map(constant)), "\n")
+	Str.join_with([batch, hex(index)].concat(packed.names.map(constant)).concat(lands.map(land_constant)), "\n")
 }
+
+land_constant : Land.Baked -> Str
+land_constant = |{ name, from, path, edge, levels, .. }| "${name}\tLand\t{ path: \"${path}\", edge: ${number(edge)}, levels: ${levels.to_str()} }\t${plain(from)}"
 
 constant : Bake.Named -> Str
 constant = |{ name, from, value }| {
@@ -149,6 +164,10 @@ join = |options, list| {
 	fail = |text| Err([diag(Error, "", text)])
 	packs = list.keep_oks(|f| read_facts(f.facts))
 	names = packs.map(|p| p.entry.name)
+	match (options.?lands ?? []).find_first(|l| !packs.any(|p| p.batch == batch_of(folder_of(options), l.file))) {
+		Ok(l) => return fail("The option `lands` names `${l.file}`, which does not exist.")
+		Err(_) => {}
+	}
 	match (options.?files ?? []).find_first(|s| !packs.any(|p| p.batch == batch_of(folder_of(options), s.file))) {
 		Ok(s) => return fail("The option `files` names `${s.file}`, which does not exist.")
 		Err(_) => {}
@@ -240,6 +259,29 @@ expect {
 	}
 }
 
+# A land is no image of the pack. Its files are beside those of the pack, and its constant has the path of the index.
+expect {
+	heights = { path: "art/vale/vale.png", bytes: [1] }
+	options : Assets.Options
+	options = { lands: [{ file: heights.path, how: { low: 0, high: 9, spacing: 1 } }] }
+	batch = { name: "art/vale", files: [heights] }
+	index = "LAND".to_utf8().concat([1, 0, 0, 0, 0, 0, 0, 66, 1, 0, 0, 0]).concat(List.repeat(0, 16 + 24))
+	output = List.repeat(0, 8).concat([56, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0]).concat(index).concat([7, 7])
+	runs = match runs_of(options, batch) {
+		Ok(list) => list.map(|r| r.args)
+		Err(_) => []
+	}
+	match emit(options, batch, [output]) {
+		Ok(out) => {
+			paths = out.files.map(|f| f.path)
+			facts = out.?facts ?? ""
+			runs == [["land"]] and paths.len() == 2 and paths.contains("vale/0000000000000000.cells")
+				and facts.contains("vale\tLand\t{ path: \"vale/") and facts.contains(", edge: F32.from_bits(1107296256), levels: 1 }\tart/vale/vale.png")
+		}
+		Err(_) => Bool.False
+	}
+}
+
 # The files beside the folders are a pack with the name of the folder.
 expect batch_of("art", "art/coin.png") == "art" and batch_of("art", "art/yard/a/b.png") == "art/yard" and batch_of("data/art", "data/art/yard/a.png") == "data/art/yard"
 
@@ -250,6 +292,7 @@ expect {
 	first_text(broken) == "art/yard/x.glb: This is not a .glb file."
 		and first_text(emit({ files: [{ file: "art/yard/no.glb", how: {} }] }, yard, [])).contains("`art/yard/no.glb`, which does not exist")
 		and first_text(join({ files: [{ file: "art/hall/no.glb", how: {} }] }, list)).contains("`art/hall/no.glb`, which does not exist")
+		and first_text(join({ lands: [{ file: "art/hall/no.png", how: { low: 0, high: 1, spacing: 1 } }] }, list)).contains("`art/hall/no.png`, which does not exist")
 		and first_text(join({ needs: [{ pack: "yard", needs: ["cellar"] }] }, list)).contains("`cellar`")
 		and first_text(join({}, [facts_for(yard), { ..facts_for(yard), facts: facts_for(yard).facts.replace_first("art/yard", "art/Yard") }])).contains("Two folders")
 		and first_text(emit({}, test_batch("art/--", []), [])).contains("no letter")

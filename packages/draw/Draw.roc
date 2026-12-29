@@ -1,6 +1,7 @@
 import Key
 import Pen
 import gpu.Gfx
+import math.Camera
 import rb.Store
 import stage.Stage
 import text.Book
@@ -114,6 +115,30 @@ Draw :: [].{
 	batch3 = |stage, art, phase, store, alpha|
 		write(stage, art, phase, |pen| store.fold_drawn3(alpha, pen, |p, _, item, at| item.draw3(p, at)))
 
+	## Which names of `labels3` show. The distances are in units from the eye. A name is solid up
+	## to `solid`, fades from there and is gone at `gone`. At most `most` names show, the nearest.
+	Labels : { solid : F32, gone : F32, most : U64 }
+
+	## `batch3` for names over heads, in a `Deep` picture. Far names fade out, only the nearest
+	## show, and a nearer name lies over a farther one. A wall that is nearer hides a name. The
+	## names behind the camera do not count. A turn makes no allocation.
+	labels3 : Stage, Draw.Handles, Store(e), F32, Draw.Labels -> Stage where [e.pose3 : e -> Store.Pose3, e.draw3 : e, Pen, Store.Pose3 -> Pen]
+	labels3 = |stage, art, store, alpha, labels| {
+		{ eye, forward, .. } = stage.eye_of()
+		reach = reach_of(store, alpha, eye, forward, labels)
+		store.fold_drawn3(alpha, stage, |s, _, item, at| {
+			far = ahead(eye, forward, at)
+			if far < 0 or far > reach or far >= labels.gone * labels.gone {
+				s
+			} else {
+				distance = far.sqrt()
+				part = if (distance <= labels.solid) 1 else (labels.gone - distance) / (labels.gone - labels.solid)
+				# Each name is a draw of its own at its distance, which the stage sorts.
+				write(s, art, Blend(distance), |pen| item.draw3(pen.faded(part), at))
+			}
+		})
+	}
+
 	## Drawing that belongs to no store, such as a score. Pass the values as `c`: a function that
 	## captures nothing makes no allocation.
 	paint : Stage, Draw.Handles, Stage.Phase, c, (Pen, c -> Pen) -> Stage
@@ -153,6 +178,43 @@ write = |stage, art, phase, f| {
 			quads = { vertices: 4, instances: (room.bytes // 32).to_u32_wrap(), first_vertex: 0, first_instance: (room.offset // 32).to_u32_wrap() }
 			s1.draw(phase, |d| d.pipeline(pipeline).group(1, art.group).group(2, art.records).draw(quads))
 		}
+	}
+}
+
+# The square of the distance from the eye, or -1 behind the camera.
+ahead : { x : F32, y : F32, z : F32 }, { x : F32, y : F32, z : F32 }, Store.Pose3 -> F32
+ahead = |eye, forward, at| {
+	(x, y, z) = (at.x - eye.x, at.y - eye.y, at.z - eye.z)
+	if (x * forward.x + y * forward.y + z * forward.z <= 0) -1 else x * x + y * y + z * z
+}
+
+# How many entities are in front of the camera and not farther than the root of `limit`.
+within_of = |store, alpha, eye, forward, limit|
+	store.fold_drawn3(alpha, 0.U64, |n, _, _, at| {
+		far = ahead(eye, forward, at)
+		if (far < 0 or far > limit) n else n + 1
+	})
+
+# The square of the distance up to which `labels3` shows: not above `gone`, and with at most
+# `most` entities in it. A bisection counts the entities again and again, so it needs no list.
+reach_of = |store, alpha, eye, forward, labels| {
+	all = labels.gone * labels.gone
+	if within_of(store, alpha, eye, forward, all) <= labels.most {
+		all
+	} else {
+		var $low = 0.F32
+		var $high = all
+		var $i = 0.U8
+		while $i < 20 {
+			middle = ($low + $high) / 2
+			if within_of(store, alpha, eye, forward, middle) <= labels.most {
+				$low = middle
+			} else {
+				$high = middle
+			}
+			$i = $i + 1
+		}
+		$low
 	}
 }
 
@@ -442,4 +504,52 @@ expect {
 		NoDepth => True
 	}
 	!writes and over.depth == NoDepth and world.groups.len() == 3 and world.source != over.source
+}
+
+# Names over heads (`labels3`). The camera is at the origin and looks along +z.
+
+Head := { z : F32 }.{
+	alive : Head -> Bool
+	alive = |_| True
+
+	pose3 : Head -> Store.Pose3
+	pose3 = |h| { x: 0, y: 0, z: h.z, qx: 0, qy: 0, qz: 0, qw: 1 }
+
+	draw3 : Head, Pen, Store.Pose3 -> Pen
+	draw3 = |_, pen, at| pen.sprite3(white(1, 1), at)
+}
+
+heads : List(F32) -> Store(Head)
+heads = |list| list.fold(Store.with_capacity3(list.len()), |all, z| all.spawn3(Head.({ z: z })).0)
+
+ahead_of : Stage
+ahead_of = Stage.new({ ..Stage.solid, frame_bytes: 8192 }).install(Stage.no_parts).turn().begin(Deep(Camera.look_at({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 })), { width: 100, height: 100, scale: 1 })
+
+# The distance and the alpha of each name, draw after draw.
+names_of : Stage -> List((F32, U32))
+names_of = |stage| draws_of(stage).map(|d| d.map(|r| (F32.from_bits(word_of(r, 2)), word_of(r, 6).shr_zf_wrap(24)))).fold([], |all, d| all.concat(d))
+
+labelled : List(F32), Draw.Labels -> List((F32, U32))
+labelled = |list, labels| names_of(Draw.labels3(ahead_of, shown, heads(list), 1, labels))
+
+# The nearest two of four, the farther one first. A name behind the camera does not count.
+expect labelled([2, 9, -3, 5, 7], { solid: 50, gone: 100, most: 2 }) == [(5, 255), (2, 255)]
+
+# Solid up to `solid`, half at the middle of the fade, nothing from `gone` on.
+expect labelled([2, 6, 8, 9], { solid: 4, gone: 8, most: 10 }) == [(6, 127), (2, 255)]
+
+# No name with a limit of 0, and no draw for an empty store.
+expect labelled([2, 6], { solid: 4, gone: 8, most: 0 }).is_empty() and labelled([], { solid: 4, gone: 8, most: 4 }).is_empty()
+
+# Names of two stores are in the order of their distances.
+expect {
+	all = { solid: 50, gone: 100, most: 10 }
+	two = Draw.labels3(Draw.labels3(ahead_of, shown, heads([3, 9]), 1, all), shown, heads([6, 1]), 1, all)
+	names_of(two).map(|(z, _)| z) == [9, 6, 3, 1]
+}
+
+# A faded pen fades what it draws, and fading it again multiplies.
+expect {
+	alphas = |f| painted(f).map(|r| word_of(r, 6).shr_zf_wrap(24))
+	alphas(|pen| pen.faded(0.5).sprite(white(1, 1), here)) == [127] and alphas(|pen| pen.faded(0.5).faded(0.5).sprite(white(1, 1), here)) == [63] and alphas(|pen| pen.faded(2).text(Book.word(spec, "go"), style, origin)) == [128, 128]
 }

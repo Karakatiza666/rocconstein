@@ -31,6 +31,8 @@ s2 = s1
 - Pass the values for `paint` as its argument. A function that captures values allocates.
 - Pixel art (`Book.pixels`) and images of asset packs (`Book.packed`) go into the same batch as all others.
 - `Draw.show_as` changes the picture of an image at run time, for example the button icons for another gamepad.
+- `Draw.labels3` draws the `draw3` of a store as names over heads: far ones fade, at most a number of the nearest show, and a nearer one lies over a farther one. Each name is a draw of its own. `batch3` draws them all in one draw, in the order of the store.
+- `Pen.faded` draws with a part of the strength of each colour.
 
 ### Formats
 

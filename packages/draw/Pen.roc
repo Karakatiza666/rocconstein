@@ -9,7 +9,7 @@ import text.Book
 ##
 ## A size has the unit of the phase: a unit of the world, or a CSS pixel in `Screen`. Colours
 ## are sRGB with straight alpha, r in the low byte.
-Pen :: { out : Stage.Bytes, left : U32, book : Book }.{
+Pen :: { out : Stage.Bytes, left : U32, book : Book, shade : U32 }.{
 
 	## `w` and `h` are the size of the image, and `tint` multiplies its colour.
 	Sprite : { image : Book.Image, w : F32, h : F32, tint : U32 }
@@ -44,55 +44,55 @@ Pen :: { out : Stage.Bytes, left : U32, book : Book }.{
 	## buffer is left out whole.
 	text : Pen, Book.Word, Pen.Style, Pen.At -> Pen
 	text = |pen, word, style, at| {
-		{ out, left, book } = pen
+		{ out, left, book, shade } = pen
 		run = book.run(word)
 		if run.count > left {
-			{ out, left, book }
+			{ out, left, book, shade }
 		} else {
-			line = { at, look: look_of(style), size: style.size, colour: style.colour }
+			line = { at, look: look_of(style), size: style.size, colour: shaded(style.colour, shade) }
 			x = aligned(style.align, run.width)
-			{ out: entries(out, book, line, x, run.first, run.first + run.count), left: left - run.count, book }
+			{ out: entries(out, book, line, x, run.first, run.first + run.count), left: left - run.count, book, shade }
 		}
 	}
 
 	## A number in the font of the ink. All digits are as wide as the widest one.
 	number : Pen, Pen.Figure, Pen.Style, Pen.At -> Pen
 	number = |pen, figure, style, at| {
-		{ out, left, book } = pen
+		{ out, left, book, shade } = pen
 		digits = shape_of(book, style.ink.font(), figure)
 		if digits.count > left {
-			{ out, left, book }
+			{ out, left, book, shade }
 		} else {
-			line = { at, look: look_of(style), size: style.size, colour: style.colour }
+			line = { at, look: look_of(style), size: style.size, colour: shaded(style.colour, shade) }
 			end = aligned(style.align, digits.width) + digits.width
-			{ out: put_figure(out, book, line, end, digits, 0, digits.value), left: left - digits.count, book }
+			{ out: put_figure(out, book, line, end, digits, 0, digits.value), left: left - digits.count, book, shade }
 		}
 	}
 
 	## A text of the book with a number in the place of its `{n}`, in the font of the text.
 	count : Pen, Book.Word, Pen.Figure, Pen.Style, Pen.At -> Pen
 	count = |pen, word, figure, style, at| {
-		{ out, left, book } = pen
+		{ out, left, book, shade } = pen
 		run = book.run(word)
 		digits = shape_of(book, run.font, figure)
 		if run.count + digits.count > left {
-			{ out, left, book }
+			{ out, left, book, shade }
 		} else {
-			line = { at, look: look_of(style), size: style.size, colour: style.colour }
+			line = { at, look: look_of(style), size: style.size, colour: shaded(style.colour, shade) }
 			x = aligned(style.align, run.width + digits.width)
 			split = run.first + run.before
 			before = entries(out, book, line, x, run.first, split)
 			middle = put_figure(before, book, line, x + run.at + digits.width, digits, 0, digits.value)
-			{ out: entries(middle, book, line, x + digits.width, split, run.first + run.count), left: left - run.count - digits.count, book }
+			{ out: entries(middle, book, line, x + digits.width, split, run.first + run.count), left: left - run.count - digits.count, book, shade }
 		}
 	}
 
 	## The text in a label slot of the book.
 	label : Pen, Book.Image, Pen.Style, Pen.At -> Pen
 	label = |pen, slot, style, at| {
-		{ out, left, book } = pen
+		{ out, left, book, shade } = pen
 		if left == 0 {
-			{ out, left, book }
+			{ out, left, book, shade }
 		} else {
 			# The shader knows the width of a label, so it moves the box.
 			shift = match style.align {
@@ -100,7 +100,7 @@ Pen :: { out : Stage.Bytes, left : U32, book : Book }.{
 				Middle => flag_middle
 				End => flag_end
 			}
-			{ out: put(out, at, look_of(style) + shift + slot.cell(), 0, style.size, style.colour, 0), left: left - 1, book }
+			{ out: put(out, at, look_of(style) + shift + slot.cell(), 0, style.size, shaded(style.colour, shade), 0), left: left - 1, book, shade }
 		}
 	}
 
@@ -108,19 +108,24 @@ Pen :: { out : Stage.Bytes, left : U32, book : Book }.{
 	## each call and allocates. A character without a glyph is left out.
 	dangerous_str : Pen, Str, Pen.Style, Pen.At -> Pen
 	dangerous_str = |pen, string, style, at| {
-		{ out, left, book } = pen
+		{ out, left, book, shade } = pen
 		font = style.ink.font()
 		glyphs = string.to_utf8().map(|b| book.ascii(font, b.to_u32()))
 		inked = glyphs.count_if(|g| cell_of(g) != 0).to_u32_wrap()
 		if inked > left {
-			{ out, left, book }
+			{ out, left, book, shade }
 		} else {
-			line = { at, look: look_of(style), size: style.size, colour: style.colour }
+			line = { at, look: look_of(style), size: style.size, colour: shaded(style.colour, shade) }
 			start = aligned(style.align, glyphs.fold(0, |w, g| w + way(g)))
 			(written, _) = glyphs.fold((out, start), |(b, x), g| (glyph(b, line, g, x), x + way(g)))
-			{ out: written, left: left - inked, book }
+			{ out: written, left: left - inked, book, shade }
 		}
 	}
+
+	## The pen for what is drawn with a part of its strength: 1 is all of it and 0 none. The
+	## part multiplies the alpha of each colour, also of a pen that is faded already.
+	faded : Pen, F32 -> Pen
+	faded = |{ out, left, book, shade }, part| { out, left, book, shade: (shade.to_f32() * part.max(0).min(1)).to_i64_wrap().to_u32_wrap() }
 
 	## How many more records fit.
 	room : Pen -> U32
@@ -129,11 +134,20 @@ Pen :: { out : Stage.Bytes, left : U32, book : Book }.{
 	# For `Draw`. Only this package can make a `Key`.
 
 	over : Key, Stage.Bytes, U32, Book -> Pen
-	over = |_, out, left, book| { out, left, book }
+	over = |_, out, left, book| { out, left, book, shade: solid }
 
 	done : Pen, Key -> Stage.Bytes
 	done = |pen, _| pen.out
 }
+
+# `Pen.shade` of a pen that is not faded.
+solid : U32
+solid = 256
+
+# The colour with its alpha times `shade` / 256.
+shaded : U32, U32 -> U32
+shaded = |colour, shade|
+	colour.bitwise_and(0x00FF_FFFF) + (colour.shr_zf_wrap(24) * shade // 256).shl_wrap(24)
 
 # Word 3 of a record: the cell in 16 bits, the ink in 8 bits, then these flags. `flag_world`:
 # the size is in units of the phase and not in CSS pixels. `flag_glyph`: the box is the one of
@@ -165,13 +179,13 @@ put = |out, at, look, place, height, colour, turn|
 
 quad : Pen, Pen.Sprite, Pen.At, F32, U32 -> Pen
 quad = |pen, s, at, angle, flags| {
-	{ out, left, book } = pen
+	{ out, left, book, shade } = pen
 	if left == 0 {
-		{ out, left, book }
+		{ out, left, book, shade }
 	} else {
 		# 65536 is a full turn.
 		turn = (angle * 10430.378).to_i64_wrap().to_u32_wrap().bitwise_and(0xFFFF)
-		{ out: put(out, at, flags + s.image.cell(), s.w.to_bits(), s.h, s.tint, turn), left: left - 1, book }
+		{ out: put(out, at, flags + s.image.cell(), s.w.to_bits(), s.h, shaded(s.tint, shade), turn), left: left - 1, book, shade }
 	}
 }
 

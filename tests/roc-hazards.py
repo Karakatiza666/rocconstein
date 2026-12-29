@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
-"""Two code shapes that the pinned compiler mishandles and that `roc test` does not show.
+"""A code shape that crashes the pinned compiler and that `roc test` does not show.
 
-1. A function captures a `var`. On nightly 12-16 `--specialize=yes` (the default of
-   `--opt=speed`) can miscompile it, and later nightlies reject it. Bind the value to a
-   constant before the function, or pass it as an argument.
-2. A parameter of a `:=` or `::` type that its definition does not use. `--opt=speed` can
-   crash on it (roc-lang/roc#14731). Add a field that uses it, such as `of : [Any, One(a)]`.
+A parameter of a `:=` or `::` type that its definition does not use: `--opt=speed` can crash on
+it (roc-lang/roc#14731). Add a field that uses it, such as `of : [Any, One(a)]`.
 
 Usage: roc-hazards.py [PATH ..] | --self-test. Without a path, the .roc files and the scripts
 of the .boink files that git lists here. Exit 1 if there is a finding.
@@ -130,31 +127,6 @@ def lambdas(toks):
     return found
 
 
-def check(text):
-    """(line, name) for each use of a `var` in a function that does not declare it."""
-    toks = lex(text)
-    spans = lambdas(toks)
-    owner = [None] * len(toks)
-    # Outer functions come first, so the innermost one is written last.
-    for n, (first, last) in enumerate(spans):
-        owner[first:last + 1] = [n] * (last + 1 - first)
-    declared = {}
-    for i, (t, _, _) in enumerate(toks[:-1]):
-        if t == "var":
-            declared.setdefault(toks[i + 1][0], set()).add(owner[i])
-    findings = []
-    for i, (t, line, _) in enumerate(toks):
-        fn = owner[i]
-        if fn is None or t not in declared and not t.startswith("$"):
-            continue
-        # A record field or a method of the same name is not the var.
-        if i and toks[i - 1][0] == "." or i + 1 < len(toks) and toks[i + 1][0] == ":":
-            continue
-        if fn not in declared.get(t, set()):
-            findings.append((line, t))
-    return sorted(set(findings))
-
-
 def declarations(toks):
     """(name, parameters, operator, body, line) of each type declaration with parameters."""
     first_of_line = {}
@@ -233,23 +205,6 @@ def unused_parameters(files):
 
 
 def self_test():
-    bad = [
-        "a = |n| {\n\tvar x = n\n\tf = |i| i + x\n\tf(1)\n}\n",
-        "b = |xs| {\n\tvar $s = 1\n\txs.fold(0, |a, v| a + v + $s)\n}\n",
-        'c = |n| {\n\tvar $x = n\n\tg = |p| "${p} ${$x.to_str()}"\n\tg("")\n}\n',
-        "d = |xs| {\n\tvar $q = 1\n\txs.map(\n\t\t|v| {\n\t\t\th = |w| w + $q\n\t\t\th(v)\n\t\t},\n\t)\n}\n",
-        "expect {\n\tvar $z = 1\n\tf = || $z\n\tf() == 1\n}\n",
-        "e = |xs| {\n\tvar $k = 1\n\txs.map(|v|\n\t\tif v > 0 {\n\t\t\tv\n\t\t} else {\n\t\t\t$k\n\t\t})\n}\n",
-        "f = |xs| {\n\tvar $k = 1\n\tg = |v|\n\t\tv\n\t\t\t+ $k\n\tg(1)\n}\n",
-    ]
-    good = [
-        "a = |n| {\n\tvar $x = n\n\t$x = $x + 1\n\t$x\n}\n",
-        "b = |xs| {\n\tvar $s = 1\n\ts = $s\n\tys = xs.map(|v| v + s)\n\t$s = 2\n\tys\n}\n",
-        "c = |m| {\n\tvar $s = 1\n\tmatch m {\n\t\tA | B => $s\n\t\tC\n\t\t| D => $s\n\t\t_ => $s\n\t}\n}\n",
-        "d = |xs| xs.map(|v| {\n\tvar $t = v\n\t$t\n})\n",
-        'e = |xs| {\n\tvar $s = "|x| $s"\n\tf = |v| v # $s\n\t$s = f($s)\n\t$s\n}\n',
-    ]
-    wrong = [s for s in bad if not check(s)] + [s for s in good if check(s)]
     types = [
         ("Phantom(a) :: { n : U64 }\n", 1),
         ("Buffer(a) := { n : U64 }.{\n\tnone : Buffer(a)\n}\n", 1),
@@ -259,12 +214,11 @@ def self_test():
         ("P(w) := [One(w -> U64), Two]\nT(a) := [Leaf, Node(T(a), a)]\n", 0),
         ("Alias(a) : { n : U64 }\n", 0),
     ]
-    wrong_types = [s for s, n in types if len(unused_parameters([("m.roc", lex(s))])) != n]
-    for s in wrong + wrong_types:
+    wrong = [s for s, n in types if len(unused_parameters([("m.roc", lex(s))])) != n]
+    for s in wrong:
         print("self-test failed:\n" + s)
-    total = len(bad) + len(good) + len(types)
-    print(f"self-test: {total - len(wrong) - len(wrong_types)} of {total} right")
-    return 1 if wrong or wrong_types else 0
+    print(f"self-test: {len(types) - len(wrong)} of {len(types)} right")
+    return 1 if wrong else 0
 
 
 def main(args):
@@ -289,9 +243,6 @@ def main(args):
             text = "".join(c if c == "\n" or any(a <= i < b for a, b in keep) else " "
                            for i, c in enumerate(text))
         files.append((path, lex(text)))
-        for line, name in check(text):
-            print(f"{path}:{line}: a function captures the var {name}")
-            count += 1
     for path, line, name, param in unused_parameters(files):
         print(f"{path}:{line}: the type {name} does not use its parameter {param}")
         count += 1

@@ -50,8 +50,8 @@ Store(e) :: {
 	}
 
 	## Engine: a value that is read (`r`) and a value that goes on (`q`), for `each_with`.
-	## `pad` is an empty list. A design probe with nightly-2026-12-16 copied `q` without it when
-	## `r` held only numbers. The cases of tests/copies pass without it too.
+	## `pad` is an empty list. Without it nightly-2026-12-28 copies a list that `q` holds in each
+	## turn (tests/copies, case `game-bodies`).
 	Both(r, a) : { r : r, q : a, pad : List(U8) }
 
 	## Engine: what a look into a store through a lens gives (`Game.store`).

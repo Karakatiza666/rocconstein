@@ -33,7 +33,7 @@ No trap is checked by two tools.
 
 | Trap | Tool |
 | --- | --- |
-| a function captures a `var`, which `--specialize=yes` can miscompile | `tests/roc-hazards.py` |
+| a function captures a `var` | `roc check`, which refuses it |
 | a type parameter that its type does not use, which can crash `--opt=speed` | `tests/roc-hazards.py` |
 | the rules L1 to L8 | `lint.py`, which reads the files with the lexer of `roc-hazards.py` |
 | a copy that neither text shows | `tests/copies`, and the allocation table of the package `debug` |

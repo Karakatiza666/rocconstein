@@ -242,8 +242,11 @@ colour1 = 0xFFFF_DC28
 layout : Streams.Layout
 layout = { ..Steer.layout(config), position: Xy(0) }
 
-Crowd : {
-	store : Rg.Store(GpuDevice.Buffer),
+# `store` changes in each turn. A turn does not write the rest, which is in a box, so that it
+# does not copy it into the new model.
+Crowd : { store : Rg.Store(GpuDevice.Buffer), set : Box(Gear) }
+
+Gear : {
 	full : Rg.Compiled(Encoder.Pipeline),
 	steer : Rg.Compiled(Encoder.Pipeline),
 	agents_at : U32,
@@ -451,7 +454,8 @@ frame_step = |play, i| {
 	match gpu {
 		Loading => { clock, stage: begun.finish(), models, library, list: empty, boxes, cells, boot, settle, gpu: Loading, dirty, restarts, settled, changed: 0 }
 		On(on) => {
-			{ store, full, steer, agents_at, handles, streams, first, group_a, group_b } = on
+			{ store, set } = on
+			{ full, steer, agents_at, handles, streams, first, group_a, group_b } = Box.unbox(set)
 			(cells2, edited) = apply(cells, edit_of(i.controls, i.surface))
 			ticked = Frame.advance(clock, i.now_ns)
 			taken = store.turn(Vsync).take(i.readbacks)
@@ -492,7 +496,7 @@ frame_step = |play, i| {
 				cells: cells2,
 				boot: [],
 				settle: ran.settle,
-				gpu: On({ store: ran.store, full, steer, agents_at, handles, streams, first, group_a, group_b }),
+				gpu: On({ store: ran.store, set }),
 				dirty: False,
 				restarts: restarts2,
 				settled: now_settled,
@@ -545,8 +549,7 @@ load! = |io| {
 		Err(NoStream) => return Err(Invalid("crowd has no agent buffers"))
 	}
 	group = |made| made.groups.get(0) ?? 0
-	crowd = {
-		store,
+	gear = {
 		full,
 		steer,
 		agents_at: Steer.agents_stream(config),
@@ -556,6 +559,7 @@ load! = |io| {
 		group_a: group(RoccoGpu.make!(screen, Streams.stream_group(stage_config, pair.a))?),
 		group_b: group(RoccoGpu.make!(screen, Streams.stream_group(stage_config, pair.b))?),
 	}
+	crowd = { store, set: Box.box(gear) }
 	io.write!(|m| { ..m, play: { ..m.play, stage: Stage.new(stage_config).install(parts), gpu: On(crowd) } })
 	Ok({})
 }

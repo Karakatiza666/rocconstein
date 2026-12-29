@@ -51,9 +51,49 @@ const until = async (probe, ms = 30000) => {
 };
 
 // An init script: for each turn of the loop, its allocations, and the draws and posts of its
-// command list (ops 0x0107 and 0x0601).
-function probe() {
+// command list (ops 0x0107 and 0x0601). With more than 1 step a frame, a counted turn has the
+// time of a display of 60 Hz and not the real time (words 4 and 5 of the turn's `fixed` list),
+// so that a loaded machine does not change the steps of a turn: a vsync turn is 1/60 s after
+// the one before, an arrival turn (word 13 is not 0) is at the same time. The next frame also
+// waits until every post to the Worker is answered (at most 1 s), so that a slow Worker does
+// not hold a step.
+function probe(steps) {
   const p = (window.probe = { turns: 0, list: [], places: new Set(), on: false });
+  let now = 0n;
+  let shift = 0n;
+  const clock = (memory, v) => {
+    const fixed = new DataView(memory.buffer, new Uint32Array(memory.buffer, v, 1)[0], 56);
+    const real = fixed.getBigUint64(16, true);
+    if (!p.on) {
+      if (real + shift > now) now = real + shift;
+    } else if (fixed.getUint32(52, true) === 0) {
+      now += 16666667n;
+      shift = now - real;
+    }
+    fixed.setBigUint64(16, now, true);
+  };
+  // Steps that the page sent to the service Worker and that have no answer yet: each
+  // `{ step }` gets one `{ bytes }` or `{ error }`.
+  let owed = 0;
+  if (steps > 1) {
+    const heard = new WeakSet();
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (data, ...rest) {
+      if (data?.step) {
+        owed++;
+        if (!heard.has(this)) this.addEventListener('message', (e) => (e.data?.bytes || e.data?.error !== undefined) && owed--);
+        heard.add(this);
+      }
+      return post.call(this, data, ...rest);
+    };
+    const raf = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (f) => {
+      const end = performance.now() + 1000;
+      const next = () => (p.on && owed > 0 && performance.now() < end ? setTimeout(next, 1) : raf(f));
+      next();
+      return 0;
+    };
+  }
   const real = WebAssembly.instantiate;
   WebAssembly.instantiate = async (m, imports) => {
     const r = await real(m, imports);
@@ -62,6 +102,7 @@ function probe() {
     window.probeStats = (k) => x.stat_all(k);
     const frame = (v) => {
       if (v <= 1) return x.frame(v);
+      if (steps > 1) clock(x.memory, v);
       const out = x.frame(v);
       p.turns++;
       if (!p.on) return out;
@@ -95,7 +136,7 @@ page.on('pageerror', (e) => errors.push(e.message));
 page.on('console', (m) => (m.type() === 'error' || /CommandInvalid|ServiceLost/.test(m.text())) && errors.push(m.text()));
 page.on('worker', () => workers++);
 await page.addInitScript(present);
-await page.addInitScript(probe);
+await page.addInitScript(probe, STEPS);
 await page.addInitScript(copyProbe);
 await page.goto(url);
 const text = (id) => page.evaluate((id) => document.getElementById(id)?.textContent ?? '', id);

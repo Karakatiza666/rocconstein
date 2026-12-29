@@ -64,10 +64,10 @@ The same inputs in each step give the same world at each step, for every order a
 Trees, houses and spawn points of a level come into the game with the event `Enter` of their cell, and leave with `Leave`. The step in which they come is equal on all peers.
 
 ```roc
-Ground(Enter(cell)) => places.keep_if(|p| Grid.cell_at(edge, 0, p) == cell).fold(g, |g1, p| g1.spawn3(houses, House.new(p)))
+Ground(Enter(cell)) => places.keep_if(|p| Grid.cell_at(edge, 0, { ..p, y: 0 }) == cell).fold(g, |g1, p| g1.spawn3(houses, House.new(p)))
 ```
 
-`places` is a constant, or a file of the first pack. The game keeps the places of the whole world in memory, but only the entities of the live cells.
+`places` is a constant, or a file of the first pack. The game keeps the places of the whole world in memory, but only the entities of the live cells. The cells of a `Flat` world have `y` 0, so the example leaves out the height of the place.
 
 ## The bytes of a cell
 

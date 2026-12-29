@@ -15,6 +15,7 @@ import Png
 import Sheets
 import Sounds
 import Space
+import Texture
 
 ## A pack from its source files: the record for the pack index, the files with the bytes, and the
 ## names of the assets.
@@ -57,7 +58,8 @@ Bake :: [].{
 	runs : Bake.Input -> List(Encode.Run)
 	runs = |{ folder, files, options, name: _ }| {
 		settings = options.?files ?? []
-		read = sources_of(folder, files).keep_if(|s| s.kind == Glb).map_try(|s| read_source(s, 0, settings).map_ok(|asset| { path: s.path, asset })) ?? []
+		page = page_of(options) ?? 0
+		read = sources_of(folder, files).keep_if(|s| s.kind == Glb or s.kind == Picture).map_try(|s| read_source(s, page, settings).map_ok(|asset| { path: s.path, asset })) ?? []
 		(pools, shapes, clips) = read.fold(
 			(no_pools, [], []),
 			|acc, { path, asset }| match asset {
@@ -82,19 +84,16 @@ Bake :: [].{
 				Meshes => Encode.mesh({ vertices: pools.vertices, skinned: pools.skinned, indices: pools.indices }, models)
 				Motions => Encode.motion({ keys: pools.keys, joints: pools.joints, skinned: pools.skinned }, models, motions ?? [])
 			},
-		)
+		).concat(textures_of(read, page).map(Texture.run))
 	}
 
 	## Bake the files of the folder `folder` into the pack `name`. `encoded` has the outputs of
-	## `runs` for the same input. Without them the pack is larger. The same input gives the same
-	## bytes. The name of an asset is the path of its file in the folder.
+	## `runs` for the same input. An empty output for a mesh or an animation leaves it as it is, and
+	## a picture needs its output. The same input gives the same bytes. The name of an asset is the path of its file in the folder.
 	pack : Bake.Input, List(List(U8)) -> Try(Bake.Packed, List(Bake.Problem))
 	pack = |{ name, folder, files, options }, encoded| {
 		settings = options.?files ?? []
-		page = options.?page ?? 1024
-		if page < 1 or page > 8192 {
-			return Err([{ file: "", text: "The option `page` is not from 1 to 8192." }])
-		}
+		page = page_of(options) ? |BadPage| [{ file: "", text: "The option `page` is not from 1 to 8192." }]
 		read = sources_of(folder, files).map(|s| (s.path, read_source(s, page, settings)))
 		problems = read.keep_oks(
 			|(path, r)| match r {
@@ -120,7 +119,7 @@ Bake :: [].{
 # What one file gives.
 Asset : [
 	Scene(Gltf.Made),
-	Picture({ name : Str, pixels : Png.Pixels }),
+	Picture({ name : Str, image : Atlas.Image }),
 	Sound({ name : Str, bytes : List(U8), ns : U64 }),
 	Font({ name : Str, bytes : List(U8) }),
 	Data({ name : Str, bytes : List(U8) }),
@@ -169,16 +168,23 @@ read_source = |{ path, bytes, kind, name }, page, settings| {
 			Ok(Scene(Gltf.read(bytes, name, options)?))
 		}
 		Picture => {
-			pixels = Png.decode(bytes)?
-			if pixels.width > page.to_u64() or pixels.height > page.to_u64() {
-				return Err(Refused("the image has ${pixels.width.to_str()} x ${pixels.height.to_str()} pixels. The limit for a sprite is ${page.to_str()} x ${page.to_str()}, the option `page`"))
+			{ width, height, .. } = Png.size(bytes)?
+			Png.check(bytes)?
+			if width > page.to_u64() or height > page.to_u64() {
+				return Err(Refused("the image has ${width.to_str()} x ${height.to_str()} pixels. The limit for a sprite is ${page.to_str()} x ${page.to_str()}, the option `page`"))
 			}
-			Ok(Picture({ name, pixels }))
+			Ok(Picture({ name, image: { width, height, id: Files.id_of(bytes), bytes } }))
 		}
 		Sound => Ok(Sound({ name, bytes, ns: Sounds.length_ns(bytes)? }))
 		Font => Ok(Font({ name, bytes }))
 		Data => Ok(Data({ name, bytes }))
 	}
+}
+
+page_of : Bake.Options -> Try(U32, [BadPage])
+page_of = |options| {
+	page = options.?page ?? 1024
+	if (page < 1 or page > 8192) Err(BadPage) else Ok(page)
 }
 
 # Byte order, so the order does not depend on a language.
@@ -234,11 +240,10 @@ assembled = |name, read, page, encoded| {
 		match asset {
 			Scene(made) => {
 				$warnings = $warnings.concat(made.notes.map(|n| { file: path, text: sentence(n) }))
-				images = made.images.map(|i| { number: i.number, bytes: i.bytes, id: Files.id_of(i.bytes) })
+				images = images_of(made)
 				for m in made.models {
 					added = $sheets.add(m.materials.map(|c| c.coat), images) ? |Refused(why)| [{ file: path, text: sentence("the model `${m.name}`: ${why}") }]
 					$sheets = added.sheets
-					$warnings = $warnings.concat(added.notes.map(|n| { file: path, text: sentence(n) }))
 					(pools, row) = add_model($pools, m, added.maps, mask_names)
 					$pools = pools
 					$models = $models.append({ path, name: Names.value(m.name), row, group: added.group, sockets: m.sockets })
@@ -253,7 +258,7 @@ assembled = |name, read, page, encoded| {
 	(pools, models, clips, sheets) = ($pools, $models, $clips, $sheets)
 	pictures = read.keep_oks(
 		|{ path, asset }| match asset {
-			Picture(p) => Ok({ path, name: p.name, pixels: p.pixels })
+			Picture(p) => Ok({ path, name: p.name, image: p.image })
 			_ => Err({})
 		},
 	)
@@ -276,7 +281,7 @@ assembled = |name, read, page, encoded| {
 		},
 	)
 	kinds = encoded_kinds(pools, motions_of(clips.map(|c| { path: c.path, row: c.row }), models.map(|m| { path: m.path, row: m.row })))
-	(f1, blocks) = blocks_of(pools, kinds.map2(encoded, |kind, output| (kind, output)), Files.new(0))
+	(f1, blocks) = blocks_of(pools, kinds.map2(encoded, |kind, output| (kind, output)).keep_if(|(_, output)| !output.is_empty()), Files.new(0))
 	(f2, sound_rows) = sounds.fold(
 		(f1, []),
 		|(f, list), s| {
@@ -287,8 +292,15 @@ assembled = |name, read, page, encoded| {
 	(f3, font_rows) = stored(f2, fonts.map(|f| f.bytes))
 	(f4, data_rows) = stored(f3, data.map(|d| d.bytes))
 	mesh_bytes = f4.bytes()
-	textures = sheets.finish(Files.new(if (mesh_bytes.is_empty()) 0 else 1))
-	atlas = Atlas.build(pictures.map(|p| p.pixels), page.to_u64(), textures.sheets.len().to_u32_wrap(), textures.files)
+	texture_count = Sheets.textures(sheets).len()
+	outputs = encoded.drop_first(kinds.len())
+	broken = |Damaged(id)| [{ file: file_with(read, id), text: "A picture of the file is damaged, or has a form that the encoder does not read." }]
+	textures = sheets.finish(outputs.take_first(texture_count), Files.new(if (mesh_bytes.is_empty()) 0 else 1)) ? broken
+	pages = Atlas.pages(pictures.map(|p| p.image), page.to_u64(), textures.sheets.len().to_u32_wrap())
+	if outputs.len() != texture_count + pages.textures.len() {
+		return Err([{ file: "", text: "The encoder has not run for each picture of the pack ${name}." }])
+	}
+	atlas = Atlas.finish(pages.textures, outputs.drop_first(texture_count), textures.files) ? broken
 	model_rows = models.map(
 		|m| match m.group {
 			Ok(g) => { ..m.row, sheet: textures.firsts.get(g) ?? Pack.no_sheet }
@@ -308,7 +320,7 @@ assembled = |name, read, page, encoded| {
 	check_names(names)?
 	picture_bytes = atlas.files.bytes()
 	file_of = |bytes, ending_, variant| { path: "${name}.${Files.id_of(bytes)}.${ending_}", bytes, variant }
-	files = [file_of(mesh_bytes, "pack", Any), file_of(picture_bytes, "tex", Plain)].keep_if(|f| !f.bytes.is_empty())
+	files = [file_of(mesh_bytes, "pack", Any), file_of(picture_bytes, "tex", Any)].keep_if(|f| !f.bytes.is_empty())
 	asset_names = models.join_map(|m| [m.name].concat(m.sockets.map(Names.value)))
 		.concat(pictures.map(|p| p.name))
 		.concat(sounds.map(|s| s.name))
@@ -323,7 +335,7 @@ assembled = |name, read, page, encoded| {
 		blocks,
 		sheets: textures.sheets.concat(atlas.sheets),
 		models: model_rows,
-		images: atlas.places,
+		images: pages.places,
 		sounds: sound_rows,
 		fonts: font_rows,
 		clips: clips.map(|c| c.row),
@@ -347,6 +359,44 @@ stored = |files, parts| parts.fold(
 		(next, list.append(section))
 	},
 )
+
+images_of : Gltf.Made -> List(Sheets.Image)
+images_of = |made| made.images.map(|i| { number: i.number, bytes: i.bytes, id: Files.id_of(i.bytes) })
+
+# The textures of the models, then the pages of the sprites. None for models that `pack` refuses.
+textures_of : List(Read), U32 -> List(Texture.Spec)
+textures_of = |read, page| {
+	sheets = read.fold(
+		Ok(Sheets.new),
+		|sum, { asset, .. }| match asset {
+			Scene(made) => {
+				images = images_of(made)
+				made.models.fold(sum, |before, m| before?.add(m.materials.map(|c| c.coat), images).map_ok(|added| added.sheets))
+			}
+			_ => sum
+		},
+	)
+	images = read.keep_oks(
+		|{ asset, .. }| match asset {
+			Picture(p) => Ok(p.image)
+			_ => Err({})
+		},
+	)
+	match sheets {
+		Ok(s) => Sheets.textures(s).concat(Atlas.pages(images, page.to_u64(), 0).textures)
+		Err(Refused(_)) => []
+	}
+}
+
+# The file that has the picture `id`.
+file_with : List(Read), Str -> Str
+file_with = |read, id| read.find_first(
+	|{ asset, .. }| match asset {
+		Scene(made) => made.images.any(|i| Files.id_of(i.bytes) == id)
+		Picture(p) => p.image.id == id
+		_ => Bool.False
+	},
+).map_ok(|r| r.path) ?? ""
 
 add_model : Pools, Gltf.Model, List(U32), List(Str) -> (Pools, Pack.Model)
 add_model = |{ vertices, skinned, indices, materials, joints, keys }, m, maps, mask_names| {
@@ -405,10 +455,12 @@ motions_of = |clips, models| clips.map_try(
 	|c| {
 		fitting = models.keep_if(|m| m.row.skinned and m.row.joints == c.row.joints)
 		own = fitting.find_first(|m| m.path == c.path)
-		model = (match own {
-			Ok(m) => Ok(m)
-			Err(_) => fitting.first()
-		}) ? |_| NoSkeleton
+		model = (
+			match own {
+				Ok(m) => Ok(m)
+				Err(_) => fitting.first()
+			}
+		) ? |_| NoSkeleton
 		Ok({ row: c.row, first_joint: model.row.first_joint })
 	},
 )
@@ -587,7 +639,11 @@ changed = |old, new| {
 }
 
 bake_one : List(U8), Gltf.Options -> Try(Bake.Packed, List(Bake.Problem))
-bake_one = |bytes, how| Bake.pack({ name: "yard", folder: "art/yard", files: [{ path: "art/yard/hero.glb", bytes }], options: { files: [{ file: "art/yard/hero.glb", how }] } }, [])
+bake_one = |bytes, how| bake_plain({ name: "yard", folder: "art/yard", files: [{ path: "art/yard/hero.glb", bytes }], options: { files: [{ file: "art/yard/hero.glb", how }] } })
+
+# Only the pictures have an output, a slice with their number.
+bake_plain : Bake.Input -> Try(Bake.Packed, List(Bake.Problem))
+bake_plain = |input| Bake.pack(input, Bake.runs(input).map_with_index(|r, i| if (r.args.first() == Ok("picture")) [0, 0, 0, 0, i.to_u8_wrap()] else []))
 
 upto : U64 -> List(U64)
 upto = |n| List.repeat({}, n).map_with_index(|_, i| i)
@@ -633,14 +689,29 @@ expect {
 		and m.lods == [{ first_index: 0, index_count: 6, error: 0 }]
 		and m.sockets == [{ joint: 1, x: 0.5, y: 1, z: 0, qx: 0, qy: 0, qz: 0, qw: 1 }]
 		and p.entry.sheets.map(|s| (s.width, s.height, s.layers)) == [(4, 4, 1), (4, 4, 1)]
-		and p.entry.sheets.join_map(|s| s.variants.map(|v| v.format)) == [Rgba8Srgb, Rgba8]
+		and p.entry.sheets.join_map(|s| s.variants.map(|v| v.format)) == [Colour, Normal]
 }
 
-# The bytes of the pictures are those of the file.
+# Each picture is a run with the bytes of its file, and its slice is in the pack.
 expect {
-	p = bake_one(hero, {})?
-	layers = p.entry.sheets.join_map(|s| s.variants.join_map(|v| v.layers.map(|l| body_of(p, l))))
-	layers == [test_png(200), test_png(90)]
+	input : Bake.Input
+	input = { name: "yard", folder: "art/yard", files: [{ path: "art/yard/hero.glb", bytes: hero }, { path: "art/yard/coin.png", bytes: test_png(7) }], options: {} }
+	p = bake_plain(input)?
+	pictures = Bake.runs(input).drop_first(2)
+	pictures.map(|r| r.args) == [["picture", "colour"], ["picture", "normal"], ["picture", "pixels"]]
+		and pictures.map2([200, 90, 7], |r, shade| r.input.take_last(test_png(shade).len()) == test_png(shade)).all(|ok| ok)
+		and p.entry.sheets.join_map(|s| s.variants.join_map(|v| v.layers.map(|l| (body_of(p, l), l.codec, l.size)))) == [([2], Packed, 84), ([3], Packed, 84), ([4], Packed, 64)]
+}
+
+# A damaged picture names its file, and a picture without an output is no pack.
+expect {
+	input : Bake.Input
+	input = { name: "yard", folder: "art/yard", files: [{ path: "art/yard/hero.glb", bytes: hero }, { path: "art/yard/coin.png", bytes: test_png(7) }], options: {} }
+	good : List(U8)
+	good = [0, 0, 0, 0, 1]
+	said : List(List(U8)) -> Str
+	said = |outputs| problem_of(Bake.pack(input, [[], []].concat(outputs)))
+	said([good, [0, 0, 0, 0], good]).starts_with("art/yard/hero.glb: A picture") and said([good, good, [0, 0, 0, 0]]).starts_with("art/yard/coin.png: A picture") and said([good, good]).contains("has not run") and said([]).contains("has not run")
 }
 
 # The runs of the encoders: the model with its 4 vertices and 6 indices, steps of 4 for its positions, 10 bits
@@ -650,7 +721,7 @@ expect {
 	number = |list, k| U32.from_le_bytes(list, 4 * k) ?? 0
 	p = bake_one(hero, {})?
 	match runs {
-		[mesh, motion] => mesh.args == ["mesh"] and motion.args == ["motion"]
+		[mesh, motion, _, _] => mesh.args == ["mesh"] and motion.args == ["motion"]
 			and upto(12).map(|k| number(mesh.input, k)) == [1, 0, 112, 24, 4, 6, 1, 2, 10, 8, 8, 256]
 			and mesh.input.drop_first(48) == pool_of(p, Skinned).concat(pool_of(p, Indices))
 			and upto(9).map(|k| number(motion.input, k)) == [1, 3, 186 * 16, 128, 112, 0, 4, 0, (3.9998779296875.F32).to_bits()]
@@ -666,8 +737,9 @@ expect {
 	mesh = [0, 6, 6, 9, 8, 7].join_map(le32).concat(slice(5).concat(slice(6)))
 	input : Bake.Input
 	input = { name: "yard", folder: "art/yard", files: [{ path: "art/yard/hero.glb", bytes: hero }], options: {} }
-	p = Bake.pack(input, [mesh, slice(7)])?
-	plain = Bake.pack(input, [])?
+	picture = [0, 0, 0, 0, 1]
+	p = Bake.pack(input, [mesh, slice(7), picture, picture])?
+	plain = Bake.pack(input, [[], [], picture, picture])?
 	packed = p.entry.blocks.keep_if(|b| b.section.codec == Packed).map(|b| (b.pool, body_of(p, b.section), b.section.size, b.count))
 	packed == [(Skinned, List.repeat(5, 4).concat(List.repeat(6, 5)), 112, 4), (Indices, [5, 5].concat(List.repeat(6, 5)), 24, 6), (Keys, slice(7), 2976, 186)]
 		and pool_of(p, Joints) == pool_of(plain, Joints) and pool_of(p, Materials) == pool_of(plain, Materials)
@@ -936,7 +1008,7 @@ expect {
 # Two bakes give equal bytes, and the order of the files does not matter.
 expect {
 	files = [{ path: "art/yard/b.png", bytes: test_png(1) }, { path: "art/yard/hero.glb", bytes: hero }, { path: "art/yard/a.png", bytes: test_png(2) }]
-	bake = |list| Bake.pack({ name: "yard", folder: "art/yard", files: list, options: {} }, [])
+	bake = |list| bake_plain({ name: "yard", folder: "art/yard", files: list, options: {} })
 	one = bake(files)?
 	other = bake([files.get(2)?, files.get(0)?, files.get(1)?])?
 	one.files == other.files and one.entry == other.entry and name_list(one) == name_list(other) and one.entry.images.map(|i| i.sheet) == [2, 2]
@@ -1027,14 +1099,14 @@ expect {
 # Equal names are refused with both files.
 expect {
 	files = [{ path: "art/yard/Hero.png", bytes: test_png(0) }, { path: "art/yard/hero.glb", bytes: hero }]
-	text = problem_of(Bake.pack({ name: "yard", folder: "art/yard", files, options: {} }, []))
+	text = problem_of(bake_plain({ name: "yard", folder: "art/yard", files, options: {} }))
 	text.contains("`art/yard/Hero.png`") and text.contains("`art/yard/hero.glb`") and text.contains("`hero`")
 }
 
 # A folder with other files only: the names have the folders below the pack, and there is no
 # file without bytes.
 expect {
-	bake = |files| Bake.pack({ name: "ui", folder: "art", files, options: { page: 4 } }, [])
+	bake = |files| bake_plain({ name: "ui", folder: "art", files, options: { page: 4 } })
 	p = bake([{ path: "art/maps/Level 1.json", bytes: ['{', '}'] }, { path: "art/Title.TTF", bytes: [1, 2, 3, 4, 5] }])?
 	sprites = bake([{ path: "art/coin.png", bytes: test_png(7) }])?
 	name_list(p) == ["title", "maps_level_1"] and p.entry.data.map(|s| body_of(p, s)) == [['{', '}']] and p.entry.fonts.map(|s| body_of(p, s)) == [[1, 2, 3, 4, 5]] and p.files.len() == 1

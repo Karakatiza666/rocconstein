@@ -76,4 +76,6 @@ MUTANTS = [
     ("a flag is two units", "Script.roc", "is_flag_half(first) and is_flag_half(point(at + 1))", "Bool.False"),
     ("a joiner at the end takes a character", "Script.roc", "point($end) == joiner and $end + 1 < points.len()", "point($end) == joiner"),
     ("the first character decides the direction", "Script.roc", "within(right_to_left, p) or is_left_letter(p)", "True"),
+    ("a page has its small levels first", "Book.roc", "texels.layers.drop_first(texels.layers.len().minus_saturated(sheet.layers.to_u64()))", "texels.layers"),
+    ("only a plain sheet is a page", "Book.roc", "v.variant == Plain or v.variant == Any", "v.variant == Plain"),
 ]

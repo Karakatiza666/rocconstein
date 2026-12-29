@@ -671,8 +671,10 @@ in_pack = |index, number, id| {
 	entry = index.packs.get(pack.to_u64().minus_wrap(1)).map_err(|_| "the index has no pack ${pack.to_str()}")?
 	image = entry.images.get(id.bitwise_and(0xFFFF).to_u64()).map_err(|_| "the pack ${entry.name} has no such image")?
 	sheet = entry.sheets.get(image.sheet.to_u64()).map_err(|_| "the pack ${entry.name} has no such sheet")?
-	plain = sheet.variants.find_first(|v| v.variant == Plain).map_err(|_| "its sheet has no plain variant")?
-	section = plain.layers.get(image.layer.to_u64()).map_err(|_| "its sheet has no such layer")?
+	texels = sheet.variants.find_first(|v| v.variant == Plain or v.variant == Any).map_err(|_| "its sheet has only the blocks of a GPU")?
+	# The sections with all levels are the last ones.
+	whole = texels.layers.drop_first(texels.layers.len().minus_saturated(sheet.layers.to_u64()))
+	section = whole.get(image.layer.to_u64()).map_err(|_| "its sheet has no such layer")?
 	file = entry.files.get(section.file.to_u64()).map_err(|_| "the pack ${entry.name} has no such file")?
 	# The host uploads a section as one rectangle, so it cannot have more levels behind it.
 	if section.codec != Picture and section.size != 4 * sheet.width.to_u64() * sheet.height.to_u64() {
@@ -1353,8 +1355,8 @@ two_packs = {
 				..empty,
 				name: "props",
 				files: [file("a"), file("b")],
-				sheets: [sheet(Rgba8, Plain, [stored(0, Raw), stored(100, Picture)]), sheet(Rgba8Srgb, Plain, [{ ..stored(200, Deflate), size: 9999 }]), sheet(Bc7, Bc, [])],
-				images: [image(0, 0, 0), image(0, 1, 20), image(0, 0, 40), image(1, 0, 0), image(2, 0, 0), image(0, 2, 0)],
+				sheets: [sheet(Rgba8, Plain, [stored(0, Raw), stored(100, Picture)]), sheet(Rgba8Srgb, Plain, [{ ..stored(200, Deflate), size: 9999 }]), sheet(Bc7, Bc, []), sheet(Pixels, Any, [stored(300, Packed), stored(310, Packed), stored(320, Packed), stored(400, Packed)])],
+				images: [image(0, 0, 0), image(0, 1, 20), image(0, 0, 40), image(1, 0, 0), image(2, 0, 0), image(0, 2, 0), image(3, 1, 0)],
 			},
 		],
 	}
@@ -1392,8 +1394,11 @@ expect {
 
 expect {
 	problem = |index| failure(build_packed({ ..Book.tiny, images: [in_props("a", index)] }, []))
-	problem(3) == "pack a: its sheet has more than one mip level" and problem(4) == "pack a: its sheet has no plain variant" and problem(5) == "pack a: its sheet has no such layer" and problem(6) == "pack a: the pack props has no such image"
+	problem(3) == "pack a: its sheet has more than one mip level" and problem(4) == "pack a: its sheet has only the blocks of a GPU" and problem(5) == "pack a: its sheet has no such layer" and problem(7) == "pack a: the pack props has no such image"
 }
+
+# The page of a pack for every device, whose sheet has the small levels first.
+expect build_packed({ ..Book.tiny, images: [in_props("a", 6)] }, []).map_ok(|b| b.packed.map(|p| (p.from.at, p.from.codec))).ok_or([]) == [(400, Packed)]
 
 expect failure(build_with({ ..Book.tiny, images: [in_props("a", 0)] }, |_| "", [])) == "pack a: the index has no pack 2" and failure(build_packed({ ..Book.tiny, images: [Book.packed("a", { id: 0 })] }, [])) == "pack a: the index has no pack 0"
 

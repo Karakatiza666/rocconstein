@@ -78,17 +78,28 @@ An encoder rounds meshes and animations by less than a player sees, so there is 
 
 The encoder sorts the vertices and triangles of a model. Those of glass keep their order.
 
+The textures of models lose what a player does not see. The device then makes the blocks of its GPU from them, so a texture needs 1 byte of GPU memory for each texel and not 4.
+
+| Picture | What it keeps |
+| --- | --- |
+| Base colour, emitted light | Colour with alpha. Dark and flat parts keep more than parts with much detail |
+| Normal map | Red and green. The shader makes blue from them, so blue in the file does not matter |
+| Occlusion, roughness, metal | Each channel for itself |
+| Image for sprites (`.png`) | Each pixel, with no loss |
+
+A photo is large as an image for sprites. Put it on a model instead.
+
 ## Limits
 
-A file that needs one of these is refused, and the message says what to do: compressed meshes, sparse accessors, data in other files, `.gltf` files, a scale that differs along the axes of a joint, Opus sounds, interlaced PNG files that the bake must change.
+A file that needs one of these is refused, and the message says what to do: compressed meshes, sparse accessors, data in other files, `.gltf` files, a scale that differs along the axes of a joint, Opus sounds.
 
 These parts are left out with a warning: blend shapes, more than 4 joints for a vertex, a second set of texture coordinates in one material, points and lines.
 
 - A clip plays only on models with the same joints in the same order. Keep the clips of a character in the file of its mesh.
 - Each model has one level of detail.
-- Textures are stored as PNG or JPEG, as the file has them. The textures of a model with one role get the size of the largest one, and only PNG files can be changed for that.
-- Occlusion belongs into the red channel of the roughness map. The bake puts it there if both are PNG files. If one of them is a JPEG, the occlusion is left out with a warning.
-- A texture for emitted light takes one more layer of the base colour sheet. It gets the size of the base colours. A JPEG of another size is left out with a warning.
+- The textures of a model with one role get the size of the largest one.
+- The bake puts occlusion into the red channel of the roughness map. Save it there yourself for a shorter bake.
+- A texture for emitted light takes one more layer of the base colour sheet. It gets the size of the base colours.
 
 | Limit of one file | Value |
 | --- | --- |
@@ -99,7 +110,6 @@ These parts are left out with a warning: blend shapes, more than 4 joints for a 
 | Keys: poses times joints of all clips | 2,097,152 |
 | Length of a clip | 1 hour |
 | Side of a texture | 8,192 pixels |
-| Pixels of textures that the bake changes for a model | 67,108,864 |
 
 A file over a limit gives a message, so a small broken file cannot take all memory.
 
@@ -109,4 +119,4 @@ The same files and options give the same bytes. The order of the files does not 
 
 ## Speed
 
-Measured on one x64 machine with `--opt=speed`: a 20 MB mesh with 360,000 vertices takes 0.2 to 0.35 s, and 22 MB of textures that the bake does not change take 0.3 s. A texture that the bake must change takes about 0.25 s for each million pixels.
+Measured on one x64 machine with `--opt=speed`: a 20 MB mesh with 360,000 vertices takes 0.2 to 0.35 s. The times of the encoders come on top: 0.2 to 0.3 s for a texture of 1024 x 1024, and 0.05 to 0.1 s in `boink dev`.

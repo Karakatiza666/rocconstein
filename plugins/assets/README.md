@@ -40,7 +40,7 @@ Import the module (`import Hero`) and give `Hero.pack` to `Library`. The module 
 | `needs` | Packs that load together with another one |
 | `shorthand` | The name of the package `assets` in the header of the app, `assets` without it |
 
-The encoders in the runner of the plugins make meshes and animations small. They take less time in `boink dev`, and the files are then a tenth larger. boink keeps their output until a model changes.
+The encoders in the runner of the plugins make meshes, animations and textures small. They take less time in `boink dev`. The files are then larger: animations and photos by a tenth, and textures with few colours by several times. boink keeps their output until the source changes.
 
 The build writes `packs.index` and the pack files into the assets of the app. A folder is baked again only when one of its files, the options or the plugin changed. Put files that change often into small folders. All files of a folder must fit into the memory of the plugin, which is 1 GiB.
 

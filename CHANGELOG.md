@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `gltf`, `plugins/assets`, `text`: the textures of a pack are `Packed` too, and the device makes the blocks of its GPU from them (BC7, BC5, ASTC, EAC). The textures of examples/cove have 79,192 bytes and had 208,200. Images for sprites have no loss. The bake reads JPEG and interlaced PNG files also where it scales textures or joins channels. `Bake.pack` needs the output of a run for each picture.
 - `gltf`, `plugins/assets`: the vertices, indices and keys of a pack are `Packed` sections, made by the encoders in the plugin runner of roc-boink. The packs of examples/cove with meshes and animations have 22,948 bytes and had 117,316. `Bake.pack` takes the outputs of the encoders for `Bake.runs` as its second argument. The `extent` of a model is 32,767 steps of a power of two.
 - `tests/mutants`: the cloth and fluid mutants that the dispatch changes left stale make the same kinds of fault in the new code. All 55 and 116 apply and are killed. In `Sph`, `side` is always `A`, so its mutant names the other buffer (perf-010).
 - examples/prophunt: the effects world is gated before the mirrors are placed, and a step where it holds (a late GPU result) places no mirror. Before, the places of each held step stayed in its batch, and a long hold grew the batch past its 4 KB room: the local and lockstep browser checks failed in some runs with a turn of 3 allocations and a request of 9,220 bytes (perf-010).

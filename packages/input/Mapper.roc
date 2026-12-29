@@ -541,10 +541,11 @@ see_devices = |c, seat, before| {
 	}
 	if !$by_pad {
 		typed = c.more_word(8) != 0 or c.more_word(9) != 0 or c.more_word(10) != 0 or c.more_word(11) != 0 or c.more_word(21) != 0 or c.more_word(18) != 0 or c.more_word(19) != 0
-		if seat.keyboard and typed {
-			$used = KeyboardMouse
-		} else if seat.touch and touched(c) {
+		# The first finger is also the pointer and the primary button, so a touch comes first.
+		if seat.touch and touching(c) {
 			$used = Touch
+		} else if seat.keyboard and typed {
+			$used = KeyboardMouse
 		}
 	}
 	match $used {
@@ -555,12 +556,13 @@ see_devices = |c, seat, before| {
 	{ pads: $pads, family: $family, device: $used }
 }
 
-touched : c -> Bool where [c.more_word : c, U64 -> U32]
-touched = |c| {
+# Whether a finger is on the surface, or left it in this frame.
+touching : c -> Bool where [c.more_word : c, U64 -> U32]
+touching = |c| {
 	var $found = False
 	var $i = 0.U64
 	while $i < 10 and !$found {
-		$found = c.more_word(72 + 8 * $i).bitwise_and(2) != 0
+		$found = c.more_word(72 + 8 * $i) != 0
 		$i = $i + 1
 	}
 	$found
@@ -623,6 +625,11 @@ stick = |c, seat, side| {
 	$best
 }
 
+# Whether the mouse counts. The first finger moves the pointer and holds the primary button, and with
+# areas it does what its area says instead.
+by_mouse : c, List(Touch.Area) -> Bool where [c.more_word : c, U64 -> U32]
+by_mouse = |c, areas| areas.is_empty() or !touching(c)
+
 # `prior`: the source was held in the last frame.
 sample : c, U64, Seat, List(Touch.Area), Bool -> Sample where [c.more_word : c, U64 -> U32]
 sample = |c, code, seat, areas, prior|
@@ -633,9 +640,11 @@ sample = |c, code, seat, areas, prior|
 			word = code // 32
 			i = code % 32
 			{ ..nothing, level: bit_at(c, word, i), edge: bit_at(c, 8 + word, i), up: bit_at(c, 23 + word, i), x: 1 }
-		} else {
+		} else if by_mouse(c, areas) {
 			i = code - 128
 			{ ..nothing, level: bit_at(c, 20, i), edge: bit_at(c, 21, i), up: bit_at(c, 27, i), x: 1 }
+		} else {
+			nothing
 		}
 	} else if code >= 160 and code < 182 {
 		pad_button(c, seat, code - 160)
@@ -654,7 +663,7 @@ sample = |c, code, seat, areas, prior|
 		level = along > (if (prior) 0.4 else 0.5)
 		{ ..nothing, level, edge: level and !prior, up: prior and !level, x: 1 }
 	} else if code == 240 {
-		if (seat.keyboard) { ..nothing, x: real(c, 18), y: 0 - real(c, 19), kind: 2 } else nothing
+		if (seat.keyboard and by_mouse(c, areas)) { ..nothing, x: real(c, 18), y: 0 - real(c, 19), kind: 2 } else nothing
 	} else if code == 241 {
 		if (seat.keyboard) { ..nothing, x: real(c, 28), y: 0 - real(c, 29), kind: 2 } else nothing
 	} else if code == 242 {
@@ -1239,6 +1248,23 @@ expect {
 expect {
 	b = touch(surface(idle), 0, 2, 100, 450, 100, 400)
 	Touch.view(pads_map.area_list(), 1, b) == Held({ base_x: 100, base_y: 400, knob_x: 100, knob_y: 450 }) and Touch.view(pads_map.area_list(), 0, b) == Idle
+}
+
+# The first finger also moves the pointer and holds the primary button. With areas only the area counts,
+# and the device is the touch screen.
+expect {
+	finger = |b| real_word(flag(flag(touch(b, 0, 2, 600, 100, 600, 100), 20, 0), 21, 0), 18, 30)
+	mouse = [Binding.on(Fire, Button(Primary)), Binding.on(Look, MouseDelta)]
+	plain = run(keys_of(mouse), [finger(surface(idle))])
+	with_areas = run(keys_of(mouse).with_areas([{ x: 0, y: 0, width: 1, height: 1, kind: Press }]), [finger(surface(idle))])
+	plain.first.down(Act.Fire) and plain.first.axis2(Act.Look) == { x: 30, y: 0 } and plain.mapper.device() == Touch and !with_areas.first.down(Act.Fire) and with_areas.first.axis2(Act.Look) == { x: 0, y: 0 }
+}
+
+# A mouse counts when no finger is there.
+expect {
+	click = flag(flag(surface(idle), 20, 0), 21, 0)
+	a = run(keys_of([Binding.on(Fire, Button(Primary))]).with_areas([{ x: 0, y: 0, width: 1, height: 1, kind: Press }]), [touch(surface(idle), 0, 4, 600, 100, 600, 100), click])
+	a.first.pressed(Act.Fire) and a.mapper.device() == KeyboardMouse
 }
 
 # Triggers.

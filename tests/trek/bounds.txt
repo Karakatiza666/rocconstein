@@ -1,0 +1,4 @@
+# The most Roc allocations, requested bytes and largest request of one turn of the cases of
+# copies.roc, as tests/copies/run.sh counts them. A turn of a game on `Kit` has at most 8 allocations.
+step 0 0 0
+kit 2 1232 1160

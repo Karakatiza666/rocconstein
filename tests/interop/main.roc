@@ -8,6 +8,6 @@ package
 		camera: "https://github.com/Pixelsprout/rocco-engine/releases/download/v0.18.0/camera-HLS76Hv8JbDs36cekdTAA8jgx3qmQi7nPtxFuaAo1Yim.tar.zst",
 		linalg: "https://github.com/Pixelsprout/rocco-engine/releases/download/v0.18.0/linalg-AUvBrZDyCmb8ytBYHDnUKaQKydkHYEDSpC7V91He1vg9.tar.zst",
 		math: "../../packages/math/main.roc",
-		roc: "nightly-2026-12-16-0107675",
+		roc: "nightly-2026-12-28-23ebd0a",
 		stage: "../../packages/stage/main.roc",
 	}

@@ -20,7 +20,7 @@ export XDG_CACHE_HOME=$root/.tmp/cache
 # crashes at random: one retry then.
 for attempt in 1 2; do
 	status=0
-	"$roc" test -j1 --specialize=yes --no-cache tests/gpu/main.roc > .tmp/gpu/dump.txt 2>&1 || status=$?
+	scripts/roc-ok.sh "$roc" test -j1 --specialize=yes --no-cache tests/gpu/main.roc > .tmp/gpu/dump.txt 2>&1 || status=$?
 	[ "$attempt" = 1 ] && grep -q 'in the Roc compiler' .tmp/gpu/dump.txt || break
 done
 # A case that crashes, or a module that does not compile, must not pass as fewer cases.

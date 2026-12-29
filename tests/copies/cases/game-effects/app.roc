@@ -5,14 +5,13 @@ app [Model, main] {
 	hunt: "../../../../examples/prophunt/hunt/main.roc",
 	pf: platform "../../platform/main.roc",
 	phys: "../../../../packages/phys/main.roc",
-	roc: "nightly-2026-12-16-0107675",
+	roc: "nightly-2026-12-28-23ebd0a",
 }
 
 import pf.App
 import core.Game
 import core.Store
 import cpu.Inline
-import game.Bodies
 import game.Link
 import game.Loop
 import game.Mirror
@@ -21,8 +20,6 @@ import phys.Phys
 import phys.Sim
 
 # The copy check of `game` (cases/game has the overview): a cosmetic world with bursts.
-#
-# The import of `Bodies` is not used. Without it, nightly-2026-12-16 crashed in this build.
 #
 # | Case | Name | What a turn runs |
 # | --- | --- | --- |

@@ -8,6 +8,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
+. tests/built.sh
 mkdir -p .tmp/cove .tmp/cache
 . tests/checkout.sh
 checkout "${1:-.tmp/roc-boink}" cove
@@ -19,11 +20,11 @@ export XDG_CACHE_HOME=${XDG_CACHE_HOME:-$root/.tmp/cache}
 "$tool" test --roc="$roc" -j1 --no-cache examples/cove/checks.roc
 
 # -j1: nightly-2026-12-16 can segfault when its threads lower with --specialize=yes.
-built() { grep -q '^0 errors and 0 warnings' <<< "$1" || { echo "$1" >&2; echo "cove: $2 did not build" >&2; exit 1; }; }
+must_build() { built "$1" || { echo "$1" >&2; echo "cove: $2 did not build" >&2; exit 1; }; }
 out=$(cd .tmp && "$roc" build -j1 --specialize=yes --opt=speed --target=wasm32 --wasm-stack-size=1048576 --no-cache --output="$root/.tmp/cove/scene.wasm" ../tests/cove/app.roc 2>&1) || true
-built "$out" tests/cove/app.roc
+must_build "$out" tests/cove/app.roc
 out=$("$tool" build --roc="$roc" -j1 --opt=speed --target=wasm32 examples/cove/app.roc 2>&1) || true
-built "$out" examples/cove
+must_build "$out" examples/cove
 
 export PW="$boink/tools/playwright/node_modules/playwright/index.mjs" PLAYWRIGHT_BROWSERS_PATH="$boink/tools/ms-playwright"
 timeout 500 "$node" tests/cove/web.mjs "$boink" .tmp/cove/scene.wasm examples/cove/dist

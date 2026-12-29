@@ -2,7 +2,7 @@ app [Model, main] {
 	fluid: "../../../../packages/fluid/main.roc",
 	gpu: "../../../../packages/gpu/main.roc",
 	pf: platform "../../platform/main.roc",
-	roc: "nightly-2026-12-16-0107675",
+	roc: "nightly-2026-12-28-23ebd0a",
 	stage: "../../../../packages/stage/main.roc",
 }
 

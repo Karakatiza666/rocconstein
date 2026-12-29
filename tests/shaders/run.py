@@ -20,7 +20,7 @@ def code(text):
 
 def modules(roc):
     """The printed modules, {source: first name}."""
-    run = subprocess.run([roc, "test", "--no-cache", "tests/shaders/main.roc"], cwd=ROOT, capture_output=True, text=True, timeout=900)
+    run = subprocess.run([ROOT / "scripts/roc-ok.sh", roc, "test", "--no-cache", "tests/shaders/main.roc"], cwd=ROOT, capture_output=True, text=True, timeout=900)
     out = run.stdout + run.stderr
     # A module that does not compile or an `expect` that crashes must not pass as fewer shaders.
     if run.returncode != 0:

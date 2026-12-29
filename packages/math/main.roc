@@ -6,5 +6,5 @@
 package
 	[Camera, Frustum, Golden, Mat3, Mat4, Math, Pose, Quat, Std140, Vec2, Vec3, Vec4]
 	{
-		roc: "nightly-2026-12-16-0107675",
+		roc: "nightly-2026-12-28-23ebd0a",
 	}

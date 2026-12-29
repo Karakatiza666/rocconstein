@@ -10,6 +10,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
+. tests/built.sh
 boink=${1:-.tmp/roc-boink}
 frames=${2:-300}
 mkdir -p .tmp/fluid .tmp/cache
@@ -27,6 +28,6 @@ grep -q '^scale = 1$' "$app" || { echo "fluid: a size line of the app changed" >
 grep -q 'nx: 8, ny: 12, nz: 11,' "$app" || { echo "fluid: a size line of the app changed" >&2; exit 1; }
 grep -q '^count = 1056$' "$app" || { echo "fluid: a size line of the app changed" >&2; exit 1; }
 out=$(cd .tmp && "$roc" build -j1 --specialize=yes --opt=speed --target=wasm32 --wasm-stack-size=1048576 --no-cache --output="$root/.tmp/fluid/fluid.wasm" "../$app" 2>&1) || true
-grep -q '^0 errors and 0 warnings' <<< "$out" || { echo "$out" >&2; echo "fluid: the example did not build" >&2; exit 1; }
+built "$out" || { echo "$out" >&2; echo "fluid: the example did not build" >&2; exit 1; }
 export PW="$boink/tools/playwright/node_modules/playwright/index.mjs" PLAYWRIGHT_BROWSERS_PATH="$boink/tools/ms-playwright"
 "$node" tests/fluid/fluid_web.mjs "$boink" .tmp/fluid/fluid.wasm "$frames"

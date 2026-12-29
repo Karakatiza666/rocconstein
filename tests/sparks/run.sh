@@ -9,6 +9,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
+. tests/built.sh
 boink=${1:-.tmp/roc-boink}
 frames=${2:-600}
 mkdir -p .tmp/sparks .tmp/cache
@@ -26,7 +27,7 @@ build() {
 	grep -q "max_steps: $1,\$" examples/sparks/ci.roc || { echo "sparks: the copy has no max_steps: $1" >&2; exit 1; }
 	# -j1: nightly-2026-12-16 can segfault when its threads lower with --specialize=yes.
 	out=$(cd .tmp && "$roc" build -j1 --specialize=yes --opt=speed --target=wasm32 --wasm-stack-size=1048576 --no-cache --output="$root/.tmp/sparks/$2.wasm" ../examples/sparks/ci.roc 2>&1) || true
-	grep -q '^0 errors and 0 warnings' <<< "$out" || { echo "$out" >&2; echo "sparks: the example did not build" >&2; exit 1; }
+	built "$out" || { echo "$out" >&2; echo "sparks: the example did not build" >&2; exit 1; }
 }
 build 5 steps
 build 4 sparks

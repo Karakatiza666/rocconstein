@@ -37,9 +37,6 @@ import core.View
 import cpu.Inline
 import draw.Models
 import draw.Streams
-# Unused. Without this import the compiler of the pin ends with SIGSEGV in a build with
-# --opt=speed.
-import game.Bodies
 import game.Link
 import game.Mirror
 import gpu.GpuBack

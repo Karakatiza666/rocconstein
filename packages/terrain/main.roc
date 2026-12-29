@@ -12,5 +12,5 @@ package
 		phys_cpu: "../phys-cpu/main.roc",
 		stage: "../stage/main.roc",
 		stream: "../stream/main.roc",
-		roc: "nightly-2026-12-16-0107675",
+		roc: "nightly-2026-12-28-23ebd0a",
 	}

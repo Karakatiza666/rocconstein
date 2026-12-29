@@ -1,25 +1,27 @@
-# The bounds of the cases of app.roc (see ../core/bounds.txt for the columns). A case that the
-# lint reports is "known": it copies, and the run fails when a compiler no longer copies it.
+# The bounds of the cases of app.roc (see ../core/bounds.txt for the columns). A row with
+# "known" copies, and the run fails when a compiler does not copy it. The lint also reports other
+# rows, marked `finds` in app.roc: nightly-2026-12-28 updates them in place, and another nightly
+# can copy them.
 fold_world_same 1 170000 170000 known: lint L1
-fold_world_other 1 170000 170000 known: lint L1
-fold_world_changes_b 1 170000 170000 known: lint L1
+fold_world_other 0 0 0
+fold_world_changes_b 0 0 0
 fold_world_update 1 170000 170000 known: lint L1
 fold_world_helper 1 170000 170000 known: lint L1
-fold_world_list 1 170000 170000 known: lint L1
-fold_kept 1 170000 170000 known: lint L1
-for_world_list 1 170000 170000 known: lint L1
-kept_then_changed 1 170000 170000 known: lint L2
-kept_then_updated 1 170000 170000 known: lint L2
-kept_then_edited 1 170000 170000 known: lint L2
-kept_list 1 170000 170000 known: lint L2
+fold_world_list 0 0 0
+fold_kept 0 0 0
+for_world_list 0 0 0
+kept_then_changed 0 0 0
+kept_then_updated 0 0 0
+kept_then_edited 0 0 0
+kept_list 0 0 0
 kept_in_change 1 170000 170000 known: lint L2
-kept_record 1 170000 170000 known: lint L2
-kept_pair 1 170000 170000 known: lint L2
+kept_record 0 0 0
+kept_pair 0 0 0
 kept_into_field 1 170000 170000 known: lint L2
 second_reference 1 170000 170000 known: lint L2
 over_with_same 1 170000 170000 known: lint L2
 read_in_change 1 170000 170000 known: lint L2
-empty_concat 1 170000 170000 known: lint L4
+empty_concat 0 0 0
 room_concat 2 170000 170000 known: lint L4
 headed_concat 0 0 0
 other_in_change 0 0 0
@@ -33,5 +35,5 @@ fold_scalars 0 0 0
 fold_literal 0 0 0
 spawn_loop 0 0 0
 get_then_update 0 0 0
-reread_in_chain 1 170000 170000 known: lint L6
+reread_in_chain 0 0 0
 read_before_chain 0 0 0

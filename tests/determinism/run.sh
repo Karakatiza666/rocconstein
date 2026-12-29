@@ -31,8 +31,9 @@ host() { # <zig kind> <zig triple> <output> [flags]
 
 # -j1: nightly-2026-12-16 can segfault when its threads lower with --specialize=yes.
 build() { # <roc target> <output>
-	"$ROC" build -j1 --opt=speed --target="$1" --output="$2" "$here/app.roc" >"$work/build.log" 2>&1 ||
-		{ cat "$work/build.log" >&2; return 1; }
+	# roc exits with a non-zero code on warnings, so the error count decides.
+	"$ROC" build -j1 --opt=speed --target="$1" --output="$2" "$here/app.roc" >"$work/build.log" 2>&1 || true
+	grep -q '^0 errors' "$work/build.log" || { cat "$work/build.log" >&2; return 1; }
 }
 
 status=0

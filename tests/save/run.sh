@@ -9,6 +9,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
+. tests/built.sh
 mkdir -p .tmp/save .tmp/cache
 . tests/checkout.sh
 checkout "${1:-.tmp/roc-boink}" save
@@ -24,7 +25,7 @@ export XDG_CACHE_HOME=${XDG_CACHE_HOME:-$root/.tmp/cache}
 build() {
 	local out
 	out=$("$tool" build --roc="$roc" -j1 --opt=speed --target=wasm32 "$1" 2>&1) || true
-	grep -q '^0 errors and 0 warnings' <<< "$out" || { echo "$out" >&2; echo "save: $1 did not build" >&2; exit 1; }
+	built "$out" || { echo "$out" >&2; echo "save: $1 did not build" >&2; exit 1; }
 	rm -rf ".tmp/save/$2"
 	cp -r "$(dirname "$1")/dist" ".tmp/save/$2"
 }

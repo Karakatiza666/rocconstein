@@ -7,5 +7,5 @@ package
 		core: "../core/main.roc",
 		phys: "../phys/main.roc",
 		msgpack: "https://github.com/Karakatiza666/roc-msgpack/releases/download/0.1.0/76GhcDHxkgvpuyZfUwZzjWCoGgL22CQnPznu7HTVx1k8.tar.zst",
-		roc: "nightly-2026-12-16-0107675",
+		roc: "nightly-2026-12-28-23ebd0a",
 	}

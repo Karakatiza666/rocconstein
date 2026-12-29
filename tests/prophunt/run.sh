@@ -11,6 +11,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
+. tests/built.sh
 boink=${1:-.tmp/roc-boink}
 turns=${2:-1200}
 shift $(( $# > 2 ? 2 : $# ))
@@ -23,7 +24,7 @@ roc=${ROC:-$root/tools/roc/roc}
 export XDG_CACHE_HOME=$root/.tmp/cache
 # -j1: nightly-2026-12-16 can segfault when its threads lower with --specialize=yes.
 out=$(cd .tmp && "$roc" build -j1 --specialize=yes --opt=speed --target=wasm32 --wasm-stack-size=1048576 --no-cache --output="$root/.tmp/prophunt/prophunt.wasm" ../examples/prophunt/app.roc 2>&1) || true
-grep -q '^0 errors and 0 warnings' <<< "$out" || { echo "$out" >&2; echo "prophunt: the example did not build" >&2; exit 1; }
+built "$out" || { echo "$out" >&2; echo "prophunt: the example did not build" >&2; exit 1; }
 export PW="$boink/tools/playwright/node_modules/playwright/index.mjs" PLAYWRIGHT_BROWSERS_PATH="$boink/tools/ms-playwright"
 fails=0
 for run in $runs; do

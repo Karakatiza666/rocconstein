@@ -5,5 +5,5 @@ package
 		draw: "../../../packages/draw/main.roc",
 		rb: "../../../packages/core/main.roc",
 		stage: "../../../packages/stage/main.roc",
-		roc: "nightly-2026-12-16-0107675",
+		roc: "nightly-2026-12-28-23ebd0a",
 	}

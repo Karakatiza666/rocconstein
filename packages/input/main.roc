@@ -9,7 +9,7 @@ package
 	[Actions, Binding, Bindings, Buffer, Context, Labels, Mapper, Menu, Prompt, Rebind, Rumble, Seat, Source, Touch]
 	{
 		core: "../core/main.roc",
-		roc: "nightly-2026-12-16-0107675",
+		roc: "nightly-2026-12-28-23ebd0a",
 	}
 description = "Input actions with bindings, contexts, gamepads, touch and rebinding, for any engine"
 tags = ["game", "input", "keyboard", "mouse", "gamepad", "touch"]

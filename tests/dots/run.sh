@@ -9,6 +9,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
+. tests/built.sh
 seconds=${2:-60}
 mkdir -p .tmp/cache .tmp/dots
 . tests/checkout.sh
@@ -18,7 +19,7 @@ export XDG_CACHE_HOME=$root/.tmp/cache
 export PW="$boink/tools/playwright/node_modules/playwright/index.mjs" PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$boink/tools/ms-playwright}"
 for app in tests/dots/words tests/dots/sounds examples/dots; do
 	out=$(cd "$app" && "$boink/zig-out/bin/boink" build --roc="$ROC" 2>&1) || true
-	grep -q '^0 errors and 0 warnings' <<< "$out" || { echo "$out" >&2; echo "dots: $app did not build" >&2; exit 1; }
+	built "$out" || { echo "$out" >&2; echo "dots: $app did not build" >&2; exit 1; }
 	wasm=$(echo "$app"/dist/_boink/app.*.wasm)
 	echo "dots: $app has $(wc -c < "$wasm") bytes of wasm, $(gzip -9c "$wasm" | wc -c) with gzip"
 done
@@ -26,7 +27,8 @@ status=0
 # The host of the copy check comes with a run of one of its cases.
 tests/copies/run.sh wasm32 input > .tmp/dots/copies.log 2>&1 || { cat .tmp/dots/copies.log >&2; exit 1; }
 cp tests/dots/copies.roc examples/dots/.boink/app/copies.roc
-"$ROC" build -j1 --opt=speed --specialize=yes --target=wasm32 --output=.tmp/dots/copies.wasm examples/dots/.boink/app/copies.roc > .tmp/dots/copies.log 2>&1 || { cat .tmp/dots/copies.log >&2; exit 1; }
+"$ROC" build -j1 --opt=speed --specialize=yes --target=wasm32 --output=.tmp/dots/copies.wasm examples/dots/.boink/app/copies.roc > .tmp/dots/copies.log 2>&1 || true
+built "$(cat .tmp/dots/copies.log)" || { cat .tmp/dots/copies.log >&2; exit 1; }
 "$node" tests/copies/run.mjs .tmp/dots/copies.wasm > .tmp/dots/copies.txt
 python3 -I tests/copies/compare.py "dots wasm32" tests/dots/bounds.txt .tmp/dots/copies.txt || status=1
 "$node" tests/dots/words.mjs tests/dots/words/dist || status=1

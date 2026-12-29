@@ -4,7 +4,7 @@ platform ""
 	}
 	exposes [App]
 	packages {
-		roc: "nightly-2026-12-16-0107675",
+		roc: "nightly-2026-12-28-23ebd0a",
 	}
 	provides {
 		"roc_copies_cases": cases_for_host,

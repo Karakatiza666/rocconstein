@@ -1,7 +1,7 @@
 app [Model, main] {
 	core: "../../../../packages/core/main.roc",
 	pf: platform "../../platform/main.roc",
-	roc: "nightly-2026-12-16-0107675",
+	roc: "nightly-2026-12-28-23ebd0a",
 }
 
 import pf.App
@@ -23,7 +23,7 @@ import Forms
 # | 12 | solid | stores in 3D |
 # | 13 | near | `Near.fill`, `fill3` and `fold` |
 # | 14 | storm | an event that answers itself for ever |
-# | 15, 16 | worldfold, worldfold2 | the forms that copy (the control of this check) |
+# | 15, 16 | worldfold, worldfold2 | a fold with the world as the start value: worldfold copies (the control of this check), worldfold2 does not with nightly-2026-12-28 |
 
 Model : { field : Field.Model, forms : Forms.Model }
 

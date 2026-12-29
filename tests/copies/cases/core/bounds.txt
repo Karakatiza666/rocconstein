@@ -21,4 +21,4 @@ near 0 0 0
 storm 0 0 0
 # One copy of the items of the store: 16 bytes for each of 10,000 entities.
 worldfold 1 170000 170000 known: a fold with the world as the start value
-worldfold2 1 170000 170000 known: a fold with the world as the start value
+worldfold2 0 0 0

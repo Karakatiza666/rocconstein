@@ -1356,8 +1356,6 @@ rejoin = |hot, cold, joints, slot, made| {
 }
 
 ## The handle names a live body.
-## An edit of this file can make nightly-2026-12-16 crash on examples/cloth. Build that example
-## after each edit (reports/E7.md of the design folder).
 is_here : Bodies.Hot, Bodies.Cold, Phys.Body -> Bool
 is_here = |hot, cold, b| is_live(hot.flags, b.slot().to_u64()) and (cold.gen.get(b.slot().to_u64()) ?? 0) == b.gen()
 

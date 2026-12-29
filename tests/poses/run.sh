@@ -7,6 +7,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
+. tests/built.sh
 mkdir -p .tmp/cache
 . tests/checkout.sh
 checkout "${1:-.tmp/roc-boink}" poses
@@ -15,6 +16,6 @@ tool=$boink/zig-out/bin/boink
 [ -d "$boink/platforms/web/targets/wasm32" ] && [ -x "$tool" ] || { echo "poses: $boink has no built web host and boink (zig build host)" >&2; exit 2; }
 export XDG_CACHE_HOME=${XDG_CACHE_HOME:-$root/.tmp/cache}
 out=$("$tool" build --roc="$roc" -j1 --opt=speed --target=wasm32 tests/poses/app.roc 2>&1) || true
-grep -q '^0 errors and 0 warnings' <<< "$out" || { echo "$out" >&2; echo "poses: tests/poses/app.roc did not build" >&2; exit 1; }
+built "$out" || { echo "$out" >&2; echo "poses: tests/poses/app.roc did not build" >&2; exit 1; }
 export PW="$boink/tools/playwright/node_modules/playwright/index.mjs" PLAYWRIGHT_BROWSERS_PATH="$boink/tools/ms-playwright"
 timeout 500 "$node" tests/poses/web.mjs "$boink" tests/poses/dist

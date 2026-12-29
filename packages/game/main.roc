@@ -14,5 +14,5 @@ package
 		math: "../math/main.roc",
 		phys: "../phys/main.roc",
 		rb: "../core/main.roc",
-		roc: "nightly-2026-12-16-0107675",
+		roc: "nightly-2026-12-28-23ebd0a",
 	}

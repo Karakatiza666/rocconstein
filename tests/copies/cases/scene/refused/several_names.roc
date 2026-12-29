@@ -3,7 +3,7 @@ app [main] {
 	assets: "../../../../../packages/assets/main.roc",
 	pf: platform "../../../platform/main.roc",
 	phys: "../../../../../packages/phys/main.roc",
-	roc: "nightly-2026-12-16-0107675",
+	roc: "nightly-2026-12-28-23ebd0a",
 	scene: "../../../../../packages/scene/main.roc",
 }
 

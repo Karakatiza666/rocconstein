@@ -925,7 +925,7 @@ library = |first_ns| {
 	}
 	wanted = lib.want({ owner: 1, pack: { id: 1, ids: 0 }, priority: 1 })
 	match wanted.next() {
-		Ok(job) => wanted.begin(job).finish(job, Ok({ clips: [7, 8], data: [] }))
+		Ok(job) => wanted.begin(job).finish(job, Ok({ clips: [7, 8], data: [], textures: job.sheets.map(|_| 9) }))
 		Err(Nothing) => {
 			crash "nothing to load"
 		}

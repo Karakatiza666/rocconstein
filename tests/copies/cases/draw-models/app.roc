@@ -149,7 +149,7 @@ loaded = |{}| {
 		}
 	}
 	match library.next() {
-		Ok(job) => library.begin(job).finish(job, Ok({ clips: [], data: [] }))
+		Ok(job) => library.begin(job).finish(job, Ok({ clips: [], data: [], textures: job.sheets.map(|_| 9) }))
 		Err(Nothing) => {
 			crash "no job"
 		}

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `assets`: a pack is ready with the small levels of its textures. `Library.next_detail` gives the large levels after that, a set of maps at a time, with `begin_detail`, `finish_detail` and `retry_detail`. A loader now gives the textures to `finish` (`Loaded.textures`), `Freed` has textures in place of sheet slots, and `NewSheet` and `Upload.Layer` have the `first` level. `Library.restart` starts a new library in which jobs of the old one end in the trash.
+- `draw`: `Models.sheet_kit` takes a `blur`, and `Models.sheet_group` gives the group of a slot. `gpu`: `Gfx.Sampler` has an optional `lod_min`.
 - `gltf`, `plugins/assets`, `text`: the textures of a pack are `Packed` too, and the device makes the blocks of its GPU from them (BC7, BC5, ASTC, EAC). The textures of examples/cove have 79,192 bytes and had 208,200. Images for sprites have no loss. The bake reads JPEG and interlaced PNG files also where it scales textures or joins channels. `Bake.pack` needs the output of a run for each picture.
 - `gltf`, `plugins/assets`: the vertices, indices and keys of a pack are `Packed` sections, made by the encoders in the plugin runner of roc-boink. The packs of examples/cove with meshes and animations have 22,948 bytes and had 117,316. `Bake.pack` takes the outputs of the encoders for `Bake.runs` as its second argument. The `extent` of a model is 32,767 steps of a power of two.
 - Roc pin: nightly-2026-12-28-23ebd0a (was nightly-2026-12-16-0107675). A lambda cannot read a `var` of the function around it, and `x->f()` only updates a `var`: write `x |> f()`. `roc check` gives a warning `type shadowed` for each type with the name of its module (`Vec3.Vec3`); it changes nothing, and `boink` does not show it.

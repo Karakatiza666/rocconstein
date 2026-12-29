@@ -77,7 +77,8 @@ Gfx := [].{
 		data : List(U8),
 	}
 
-	Sampler : { filter : [Nearest, Linear], wrap : [Clamp, Repeat, Mirror], compare : [NoCompare, LessEqual, GreaterEqual], anisotropy : U8 }
+	## `lod_min` is the finest mip level that the sampler reads, 0 when absent.
+	Sampler : { filter : [Nearest, Linear], wrap : [Clamp, Repeat, Mirror], compare : [NoCompare, LessEqual, GreaterEqual], anisotropy : U8, lod_min ?: F32 }
 
 	## One entry of a bind group. `Buf`, `Tex` and `Samp` take an index into the lists of the same
 	## kit, and the `Old` tags take a handle that another kit made. `Buf(b)` is the whole buffer,

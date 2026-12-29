@@ -67,6 +67,8 @@ s1 = Models.fill(stage, handles)
 
 The loader makes the array textures of a job, then the groups of `Models.sheet_kit`, and stores them with `Models.with_sheets`. The sheets of a pack are in this order: a base colour sheet with an sRGB format, its normal map, its map of occlusion, roughness and metal. Both maps have a linear format, and both can be missing.
 
+A sheet can start with its small levels (`first` is not 0). `Models.sheet_kit(stage, handles, sheets, 1)` gives groups that read no other level. When the large levels are there, groups with a `blur` from 1 down to 0, one in each frame, bring them in with no jump.
+
 A model whose pack is not loaded is a box with the sizes of the look. A model of the kind `Blend` has one draw for each instance, sorted by distance.
 
 ### Formats

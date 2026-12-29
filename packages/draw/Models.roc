@@ -239,21 +239,45 @@ Models :: {
 	## list. `texture` is the handle of the array texture that the loader made. A sheet in an
 	## sRGB format has base colours. The sheet after it is its normal map and the next one its
 	## map of occlusion, roughness and metal, if they have a linear format.
-	sheet_kit : Stage.Config, Models.Handles, List({ sheet : Library.NewSheet, texture : U64 }) -> Gfx.Kit
-	sheet_kit = |stage, set, sheets|
+	##
+	## `blur` 1 keeps the samplers off the levels below `first` of the sheets, which have no texels
+	## yet. With all levels loaded, groups with a smaller `blur` in each frame show them with no jump,
+	## and 0 is the group without a limit.
+	sheet_kit : Stage.Config, Models.Handles, List({ sheet : Library.NewSheet, texture : U64 }), F32 -> Gfx.Kit
+	sheet_kit = |stage, set, sheets, blur|
 		if stage.picture == Flat or sheets.is_empty() {
 			Gfx.no_kit
 		} else {
+			is_map = |i| match sheets.get(i) {
+				Ok(s) => !is_srgb(s.sheet.format)
+				Err(_) => Bool.False
+			}
+			first_of = |i| match sheets.get(i) {
+				Ok(s) => s.sheet.first
+				Err(_) => 0
+			}
 			map_at = |i| match sheets.get(i) {
-				Ok(s) if !is_srgb(s.sheet.format) => OldTex(s.texture)
+				Ok(s) if is_map(i) => OldTex(s.texture)
 				_ => OldTex(set.blank)
 			}
+			# The sampler is for all maps of a group, so it takes the coarsest limit of them.
+			limit = |i| {
+				normal = if (is_map(i + 1)) first_of(i + 1) else 0
+				orm = if (is_map(i + 1) and is_map(i + 2)) first_of(i + 2) else 0
+				first_of(i).max(normal).max(orm)
+			}
+			limits = sheets.map_with_index(|_, i| limit(i)).fold([], |list, n| if (n == 0 or blur <= 0 or list.contains(n)) list else list.append(n))
 			group = |s, i| {
 				normal = map_at(i + 1)
-				orm = if (normal == OldTex(set.blank)) normal else map_at(i + 2)
-				{ shape: 0, group: 1, entries: [OldBuf(set.materials), OldSamp(set.sampler), OldTex(s.texture), normal, orm] }
+				orm = if (is_map(i + 1)) map_at(i + 2) else normal
+				sampler = match limits.find_first_index(|n| n == limit(i)) {
+					Ok(at) => Samp(at)
+					Err(_) => OldSamp(set.sampler)
+				}
+				{ shape: 0, group: 1, entries: [OldBuf(set.materials), sampler, OldTex(s.texture), normal, orm] }
 			}
-			{ ..Gfx.no_kit, shapes: shapes_of(stage, 20).take_first(1), groups: sheets.map_with_index(group) }
+			samplers = limits.map(|n| { filter: Linear, wrap: Repeat, compare: NoCompare, anisotropy: 4, lod_min: n.to_f32() * blur })
+			{ ..Gfx.no_kit, shapes: shapes_of(stage, 20).take_first(1), samplers, groups: sheets.map_with_index(group) }
 		}
 
 	## The handles with the groups that the adapter made of `sheet_kit` for the same list.
@@ -264,6 +288,10 @@ Models :: {
 		groups = sheets.map_with_index(|s, i| (s.sheet.slot.to_u64(), made.groups.get(i) ?? 0))
 		{ ..set, sheets: groups.fold(room, |list, (slot, group)| list.set(slot, group) ?? list) }
 	}
+
+	## The group of the sheet in `slot`, 0 for none.
+	sheet_group : Models.Handles, U32 -> U64
+	sheet_group = |set, slot| set.sheets.get(slot.to_u64()) ?? 0
 
 	## Start the instances of a frame, for the camera of `Stage.eye_of`.
 	begin : Models, Library, Stage.View -> Models
@@ -1037,7 +1065,7 @@ test_library = |{}| {
 	bytes = Pack.write_index({ packs: [pack, { ..pack, name: "test2" }] }) ?? []
 	start = Library.new(Library.defaults).builtin(Models.built_in({}))
 	library = (start.indexed(bytes) ?? start).want({ owner: 1, pack: { id: 1, ids: 0 }, priority: 1 })
-	library.next().map_ok(|job| library.begin(job).finish(job, Ok({ clips: [], data: [] }))).ok_or(library)
+	library.next().map_ok(|job| library.begin(job).finish(job, Ok({ clips: [], data: [], textures: job.sheets.map(|_| 9) }))).ok_or(library)
 }
 
 test_handles : Models.Handles
@@ -1306,9 +1334,9 @@ expect {
 # A base sheet takes the linear sheets after it as normal and roughness maps, and a list of
 # slots grows as needed.
 expect {
-	sheet = |slot, format| { sheet: { slot, width: 4, height: 4, layers: 1, levels: 1, format }, texture: 900 + slot.to_u64() }
+	sheet = |slot, format| { sheet: { slot, width: 4, height: 4, layers: 1, levels: 1, first: 0, format }, texture: 900 + slot.to_u64() }
 	sheets = [sheet(3, Rgba8Srgb), sheet(4, Rgba8), sheet(5, Rgba8), sheet(6, Bc7Srgb), sheet(7, Astc4x4Srgb), sheet(8, Bc5)]
-	kit = Models.sheet_kit(test_config, test_handles, sheets)
+	kit = Models.sheet_kit(test_config, test_handles, sheets, 1)
 	maps = kit.groups.map(|g| g.entries.drop_first(2))
 	blank = OldTex(25)
 	set = Models.with_sheets(test_handles, sheets, { pipelines: [1], buffers: [], textures: [], samplers: [], groups: [60, 61, 62, 63, 64, 65] })
@@ -1321,6 +1349,20 @@ expect {
 		[OldTex(908), blank, blank],
 	]
 		and set.sheets == [51, 0, 0, 60, 61, 62, 63, 64, 65]
+}
+
+# Sheets with small levels only get a sampler that stays off the levels that are missing in any of
+# their maps. With `blur` the limit comes down, and 0 takes the sampler of all levels.
+expect {
+	sheet = |first, format| { sheet: { slot: 0, width: 256, height: 256, layers: 1, levels: 9, first, format }, texture: 900 }
+	sheets = [sheet(2, Rgba8Srgb), sheet(3, Rgba8), sheet(0, Rgba8Srgb), sheet(3, Rgba8Srgb), sheet(0, Rgba8Srgb), sheet(0, Rgba8), sheet(2, Rgba8)]
+	seen = |blur| {
+		kit = Models.sheet_kit(test_config, test_handles, sheets, blur)
+		(kit.groups.map(|g| g.entries.get(1) ?? Buf(0)), kit.samplers.map(|s| (4 * (s.?lod_min ?? 0)).to_u32_wrap()))
+	}
+	all = OldSamp(test_handles.sampler)
+	seen(1) == ([Samp(0), Samp(0), all, Samp(0), Samp(1), Samp(1), Samp(1)], [12, 8])
+		and seen(0.5) == ([Samp(0), Samp(0), all, Samp(0), Samp(1), Samp(1), Samp(1)], [6, 4]) and seen(0) == (List.repeat(all, 7), [])
 }
 
 # The built-in meshes go to the start of the buffers, also in a turn without a picture.

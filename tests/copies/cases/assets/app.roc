@@ -44,7 +44,7 @@ entry = |name, n| {
 load : Library -> Library
 load = |lib|
 	match lib.next() {
-		Ok(job) => lib.begin(job).finish(job, Ok({ clips: job.sounds.map(|_| 7), data: [] }))
+		Ok(job) => lib.begin(job).finish(job, Ok({ clips: job.sounds.map(|_| 7), data: [], textures: job.sheets.map(|_| 9) }))
 		Err(Nothing) => lib
 	}
 

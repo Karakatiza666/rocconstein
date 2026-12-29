@@ -84,6 +84,9 @@ const hearts = (px) => Math.round(find(px, HEART, HEARTS).n / 171);
 // ---- the menu, with the gamepad
 
 check(await reach(async () => (await page.$('#play')) && (await focus()) === 'play'), 'the title: Play has the focus');
+// The page can be ready before the first picture is.
+const drawn = () => page.evaluate(() => window.boinkFrames?.length > 0);
+check(await reach(drawn, 30000), 'the title has its first picture');
 const sky = find(await t.pixels(), SKY, [0, 0, 960, 540]).n;
 check(sky > 480000, `the clear colour comes back equal in ${sky} pixels`);
 await picture('title');

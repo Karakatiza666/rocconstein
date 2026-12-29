@@ -144,6 +144,7 @@ for (flags of ['', 'light']) {
     const { page, errors } = await open(scenes.url, 640);
     check(await until(async () => (await textIn(page, 'status')) === 'ready'), `${name}: the scene starts`);
     await wait(page, 5);
+    check(await until(() => page.evaluate(() => window.boinkFrames?.length > 0)), `${name}: the first picture`);
     judge(name, await look(page));
     const size = () => page.evaluate(() => (({ width, height }) => [width, height])(document.querySelector('canvas')));
     const [before] = await size();

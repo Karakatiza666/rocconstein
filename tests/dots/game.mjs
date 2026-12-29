@@ -1,10 +1,16 @@
 // examples/dots in a browser, played with a keyboard and a simulated gamepad, and judged by its
 // pixels, its page and the motors of the gamepad.
+// The clock of the test drives the game (clock of roc-boink's tests/e2e/game_page.mjs): a picture that
+// takes seconds on a busy machine passes no game time.
 //   node game.mjs <dist> [seconds of the long run] [folder for pictures]
-import { check, failed, open, sleep, until } from './page.mjs';
+import path from 'node:path';
+import { check, failed, open, until } from './page.mjs';
+
+const { clock } = await import(path.join(process.env.BOINK, 'tests/e2e/game_page.mjs'));
 
 const [dist, seconds = '60', pictures] = process.argv.slice(2);
 const init = [
+  clock,
   () => {
     window.pads = [];
     window.rumbles = [];
@@ -36,12 +42,21 @@ const init = [
 ];
 const t = await open(dist, { width: 960, height: 540, init });
 const { page } = t;
+// `ms` of game time. A picture after each 10 frames waits for the GPU, so frames do not pile up.
+async function run(ms) {
+  for (let left = Math.ceil((ms * 60) / 1000); left > 0; left -= 10) {
+    await page.evaluate((n) => window.testFrames(n), Math.min(left, 10));
+    await page.evaluate(() => window.boinkFrames && window.boinkPresented([[0, 0]]));
+  }
+}
+// `probe` within `ms` of real time, with frames between its tries.
+const reach = (probe, ms) => until(async () => (await run(100), probe()), ms);
 const [CROSS, START, UP, DOWN] = [0, 9, 12, 13];
 const press = async (b) => {
   await page.evaluate((b) => button(b, true), b);
-  await sleep(100);
+  await run(100);
   await page.evaluate((b) => button(b, false), b);
-  await sleep(100);
+  await run(100);
 };
 const title = () => page.evaluate(() => document.querySelector('h1')?.textContent ?? '');
 const focus = () => page.evaluate(() => document.activeElement.id || document.activeElement.lang || document.activeElement.tagName);
@@ -68,22 +83,22 @@ const hearts = (px) => Math.round(find(px, HEART, HEARTS).n / 171);
 
 // ---- the menu, with the gamepad
 
-check(await until(async () => (await page.$('#play')) && (await focus()) === 'play'), 'the title: Play has the focus');
+check(await reach(async () => (await page.$('#play')) && (await focus()) === 'play'), 'the title: Play has the focus');
 const sky = find(await t.pixels(), SKY, [0, 0, 960, 540]).n;
 check(sky > 480000, `the clear colour comes back equal in ${sky} pixels`);
 await picture('title');
 await page.evaluate(() => connect());
-await sleep(200);
+await run(200);
 await press(DOWN);
 check((await focus()) === 'ar' || (await focus()) === 'en', `the gamepad moves the focus down to the languages (${await focus()})`);
 await page.focus('button[lang=ar]');
 await press(CROSS);
-check(await until(async () => (await t.text('play')) === 'ابدأ'), 'the gamepad presses a button: the menu is in Arabic');
+check(await reach(async () => (await t.text('play')) === 'ابدأ'), 'the gamepad presses a button: the menu is in Arabic');
 await press(UP);
 check((await focus()) === 'play', 'the gamepad moves the focus up to Play');
 await press(CROSS);
-check(await until(async () => (await title()) === ''), 'and starts the game');
-await sleep(300);
+check(await reach(async () => (await title()) === ''), 'and starts the game');
+await run(300);
 
 // ---- the game
 
@@ -96,21 +111,21 @@ check(find(arabic, [255, 255, 255], HELP).n > 300, 'the help line has ink');
 await picture('arabic');
 const start = await ship();
 await page.evaluate(() => (pads[0].axes = [1, 0, 0, 0]));
-await sleep(400);
+await run(400);
 await page.evaluate(() => (pads[0].axes = [0, 0, 0, 0]));
-await sleep(100);
+await run(100);
 const right = await ship();
 check(start.n > 50 && right.x > start.x + 50, `the stick moves the ship (${start.x.toFixed()} to ${right.x.toFixed()})`);
 await page.keyboard.down('ArrowLeft');
-await sleep(400);
+await run(400);
 await page.keyboard.up('ArrowLeft');
-await sleep(100);
+await run(100);
 const left = await ship();
 check(left.x < right.x - 50, `an arrow key moves it back (${left.x.toFixed()})`);
 check(changed(arabic, await t.pixels(), HELP) > 300, 'the help line is that of the keyboard after a key');
 const BOLT = [44, 232, 245];
 await page.evaluate((b) => button(b, true), CROSS);
-check(await until(async () => find(await t.pixels(), BOLT, [0, 60, 960, 400]).n > 10, 5000), 'the button shoots');
+check(await reach(async () => find(await t.pixels(), BOLT, [0, 60, 960, 400]).n > 10, 5000), 'the button shoots');
 await page.evaluate((b) => button(b, false), CROSS);
 
 // ---- a pause
@@ -118,41 +133,54 @@ await page.evaluate((b) => button(b, false), CROSS);
 await press(START);
 check((await title()) === 'متوقف', 'Start pauses the game');
 const still = await t.pixels();
-await sleep(300);
+await run(300);
 check(changed(still, await t.pixels(), [0, 0, 960, 540]) === 0, 'nothing moves in a pause');
 await page.click('button[lang=en]');
-check(await until(async () => (await title()) === 'Paused' && changed(still, await t.pixels(), [0, 0, 300, 50]) > 100), 'the page and the picture change the language in a pause');
+check(await reach(async () => (await title()) === 'Paused' && changed(still, await t.pixels(), [0, 0, 300, 50]) > 100), 'the page and the picture change the language in a pause');
 await picture('pause');
 await page.keyboard.press('Escape');
-check(await until(async () => (await title()) === ''), 'Escape goes on');
-await sleep(200);
+check(await reach(async () => (await title()) === ''), 'Escape goes on');
+await run(200);
 check(changed(still, await t.pixels(), [0, 60, 960, 480]) > 1000, 'and the game moves');
 await page.evaluate(() => (pads = []));
-check(await until(async () => (await title()) === 'Paused'), 'a gamepad that is gone pauses the game');
+check(await reach(async () => (await title()) === 'Paused'), 'a gamepad that is gone pauses the game');
 await page.evaluate(() => connect());
-await sleep(200);
+await run(200);
 await press(CROSS);
 check((await focus()) === 'play' && (await title()) === 'Paused', `the first press shows the focus (${await focus()})`);
 await press(CROSS);
-check(await until(async () => (await title()) === ''), 'the second one resumes');
+check(await reach(async () => (await title()) === ''), 'the second one resumes');
 
 // ---- a long run with 1,000 stars, the rocks and the shots
 
 await page.keyboard.down('Space');
-await sleep(5000);
+await run(5000);
 await picture('play');
 const cdp = await page.context().newCDPSession(page);
 const heap = async () => {
   await cdp.send('HeapProfiler.collectGarbage');
   return (await cdp.send('Runtime.getHeapUsage')).usedSize;
 };
-const measured = async () => ({ ...(await page.evaluate(() => ({ at: performance.now(), frames: boinkFrames.length, memory: appMemory.buffer.byteLength }))), heap: await heap() });
+const measured = async () => ({ ...(await page.evaluate(() => ({ at: Date.now(), frames: boinkFrames.length, memory: appMemory.buffer.byteLength }))), heap: await heap() });
+// One second of the game. On the GPU of the machine it runs at the rate of the screen, which is
+// then the rate that counts.
+const second = () =>
+  process.env.GPU === 'hw'
+    ? page.evaluate(
+        () =>
+          new Promise((done) => {
+            const end = Date.now() + 1000;
+            const next = () => (Date.now() < end ? window.testRaf(() => window.testFrames(1).then(next)) : done());
+            next();
+          }),
+      )
+    : run(1000);
 const a = await measured();
 let restarts = 0;
 for (let i = 0; i < Number(seconds); i++) {
   const key = i % 2 ? 'ArrowLeft' : 'ArrowRight';
   await page.keyboard.down(key);
-  await sleep(1000);
+  await second();
   await page.keyboard.up(key);
   if ((await title()) === 'Game over') (restarts++, await press(START));
 }
@@ -171,11 +199,11 @@ check((await page.evaluate(() => rumbles.length)) > 0, 'the gamepad shook');
 await page.evaluate(() => (rumbles.length = 0));
 // The ship goes from side to side in the path of the rocks.
 let side = false;
-const lost = await until(async () => {
+const lost = await reach(async () => {
   await page.keyboard.up(side ? 'ArrowRight' : 'ArrowLeft');
   side = !side;
   await page.keyboard.down(side ? 'ArrowRight' : 'ArrowLeft');
-  await sleep(1500);
+  await run(1500);
   return (await title()) === 'Game over';
 }, 240000);
 await page.keyboard.up('ArrowRight');
@@ -184,7 +212,7 @@ check(lost, 'without shots the game ends');
 check((await page.evaluate(() => rumbles.filter((o) => o.strongMagnitude === 1).length)) > 0, 'a hit shakes the gamepad with full force');
 await picture('over');
 await press(START);
-check((await until(async () => (await title()) === '')) && hearts(await t.pixels()) === 3, 'Start begins a new game with three hearts');
+check((await reach(async () => (await title()) === '')) && hearts(await t.pixels()) === 3, 'Start begins a new game with three hearts');
 check(t.errors.length === 0 && t.missing.size === 0, `no error (${[...t.errors, ...t.missing].join('; ')})`);
 await t.close();
 process.exit(failed() ? 1 : 0);

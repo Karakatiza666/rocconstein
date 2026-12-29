@@ -1,4 +1,4 @@
-description = "Streamed worlds: cells that enter the simulation at the same step on every peer, whenever their bytes arrive"
+description = "Streamed worlds: cells enter the simulation at the same step on every peer"
 tags = ["game", "streaming", "open-world", "determinism"]
 license = "UPL-1.0"
 docs = "https://github.com/Karakatiza666/rocconstein/tree/main/packages/stream"

@@ -1,4 +1,4 @@
-description = "Height field terrain: tiles with levels of detail, streamed cells, one draw, and a matching collider"
+description = "Height field terrain: tiles with levels of detail, one draw, and a matching collider"
 tags = ["game", "terrain", "render", "open-world"]
 license = "UPL-1.0"
 docs = "https://github.com/Karakatiza666/rocconstein/tree/main/packages/terrain"

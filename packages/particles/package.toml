@@ -1,4 +1,4 @@
-description = "Visual-only particles on the GPU in 2D and 3D, with styles, walls, body mirrors and contacts"
+description = "Visual-only GPU particles in 2D and 3D: styles, walls, body mirrors and contacts"
 tags = ["game", "gpu", "particles"]
 license = "UPL-1.0"
 docs = "https://github.com/Karakatiza666/rocconstein/tree/main/packages/particles"

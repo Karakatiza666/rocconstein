@@ -71,7 +71,7 @@ jobs:
         run: |
           set -euo pipefail
           pin=$(cat .roc-version)
-          for f in packages/*/main.roc examples/prophunt/hunt/main.roc examples/prophunt3d/hunt3/main.roc examples/rays/field/main.roc tests/gpu/main.roc tests/shaders/main.roc tests/interop/main.roc tests/determinism/platform/main.roc tests/determinism/app.roc tests/copies/platform/main.roc tests/copies/app.roc; do
+          for f in packages/*/main.roc examples/prophunt/hunt/main.roc examples/prophunt3d/hunt3/main.roc examples/rays/field/main.roc tests/gpu/main.roc tests/shaders/main.roc tests/interop/main.roc tests/determinism/platform/main.roc tests/determinism/app.roc tests/copies/platform/main.roc tests/copies/cases/*/app.roc; do
             grep -qF "roc: \"$pin\"" "$f" || { echo "$f does not pin $pin" >&2; exit 1; }
           done
       - name: Fetch roc-boink at its pin

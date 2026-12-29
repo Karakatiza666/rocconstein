@@ -677,20 +677,25 @@ place = |{ config, room, packs, spans, wants, models, sounds, images, clips, tra
 	var $sounds = sounds
 	var $images = images
 	var $clips = clips
-	match (packs.get(number.to_u64()), spans.get(number.to_u64())) {
-		(Ok(s), Ok(span)) => {
-			is_ready = s.status == Ready
-			shown = |list_len| if (is_ready) list_len.to_u32_wrap() else 0
-			$spans = $spans.set(number.to_u64(), { ..span, models: shown(s.entry.models.len()), sounds: shown(s.entry.sounds.len()), images: shown(s.entry.images.len()), clips: shown(s.entry.clips.len()) }) ?? $spans
-			$models = place_models($models, span.model0.to_u64(), s, 0)
-			$sounds = place_sounds($sounds, span.sound0.to_u64(), s, 0)
-			# The rows of images and clips are read only through a span that counts them.
-			if is_ready {
-				$images = place_images($images, span.image0.to_u64(), s, 0)
-				$clips = place_clips($clips, span.clip0.to_u64(), s, 0)
+	# Two matches and not one on a pair: a pair that holds `s` makes nightly-2026-12-28 copy the
+	# lists that the branch writes.
+	match packs.get(number.to_u64()) {
+		Ok(s) => match spans.get(number.to_u64()) {
+			Ok(span) => {
+				is_ready = s.status == Ready
+				shown = |list_len| if (is_ready) list_len.to_u32_wrap() else 0
+				$spans = $spans.set(number.to_u64(), { ..span, models: shown(s.entry.models.len()), sounds: shown(s.entry.sounds.len()), images: shown(s.entry.images.len()), clips: shown(s.entry.clips.len()) }) ?? $spans
+				$models = place_models($models, span.model0.to_u64(), s, 0)
+				$sounds = place_sounds($sounds, span.sound0.to_u64(), s, 0)
+				# The rows of images and clips are read only through a span that counts them.
+				if is_ready {
+					$images = place_images($images, span.image0.to_u64(), s, 0)
+					$clips = place_clips($clips, span.clip0.to_u64(), s, 0)
+				}
 			}
+			Err(_) => {}
 		}
-		_ => {}
+		Err(_) => {}
 	}
 	{ config, room, packs, spans: $spans, wants, models: $models, sounds: $sounds, images: $images, clips: $clips, trash, rev, releases, index_hash, has_index }
 }
@@ -840,17 +845,20 @@ set_state = |{ config, room, packs, spans, wants, models, sounds, images, clips,
 # Raise the priority of pack `number` and of the packs that it needs to `priority`.
 visit : List(I64), List(Library.State), U64, I64 -> List(I64)
 visit = |priorities, packs, number, priority|
-	match (priorities.get(number), packs.get(number)) {
-		(Ok(old), Ok(s)) => if number == 0 or old >= priority {
-			priorities
-		} else {
-			var $out = priorities.set(number, priority) ?? priorities
-			for need in s.entry.needs {
-				$out = visit($out, packs, need.to_u64(), priority)
+	match priorities.get(number) {
+		Ok(old) => match packs.get(number) {
+			Ok(s) => if number == 0 or old >= priority {
+				priorities
+			} else {
+				var $out = priorities.set(number, priority) ?? priorities
+				for need in s.entry.needs {
+					$out = visit($out, packs, need.to_u64(), priority)
+				}
+				$out
 			}
-			$out
+			Err(_) => priorities
 		}
-		_ => priorities
+		Err(_) => priorities
 	}
 
 # Set the priority of each pack from the wants, and note the packs that lost their last owner.

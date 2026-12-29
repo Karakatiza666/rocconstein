@@ -12,6 +12,13 @@ The things of a level, prefabs and scripted actions as constants. A `.rocl` file
 ## A level
 
 ```roc
+Kind := [Start, Crate({ hp : U32 })].{
+	encoder_for : _
+	parser_for : _
+}
+```
+
+```roc
 yard : Level.Built(Kind)
 yard = Level.new({}).things([
 	Thing.wall(12, 0.5, 12).at(0, -0.5, 0),
@@ -24,6 +31,7 @@ yard = Level.new({}).things([
 | Rule | Reason |
 | --- | --- |
 | Write a tag with its type, `Kind.Crate(..)` | a wrong tag is then an error at its own line |
+| Give the kind `encoder_for : _` and `parser_for : _` | an IDE reads the rows of a level as data, and a save of the rows does too. Both need the codec of the kind |
 | Make the level a top-level constant | a wrong name or size is then a compile error |
 | In a chain, write `at` before the `turn` that belongs to it | `hut(3).at(12, 0, 0).turn(Y, 1)` turns the whole hut about its new place. A `turn` before `at` turns the outer thing of the prefab about its own place |
 | Change a place with `edit`, not with a second `at` | a second `at` moves the thing further, as an owner would |

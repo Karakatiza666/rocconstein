@@ -315,7 +315,10 @@ found_from = |built, known, row, r| {
 
 # ------------------------------------------------------------ tests
 
-Kind := [Lamp, Guard({ to : Ref })]
+Kind := [Lamp, Guard({ to : Ref })].{
+	encoder_for : _
+	parser_for : _
+}
 
 lamp : Ref
 lamp = Ref.of("lamp")
@@ -493,4 +496,15 @@ expect {
 	places = |built| built.scenery([], |l, look, at| l.append((look.sx, at.x)))
 	fits_to = |found, wanted| found.len() == wanted.len() and List.map2(found, wanted, |(a, x), (b, y)| near(a, b) and near(x, y)).all(|ok| ok)
 	fits_to(places(street), [(9, 0), (1, -5), (1, 7)]) and fits_to(places(street.placed({ ..Phys.identity, x: 100 })), [(9, 100), (1, 95), (1, 107)])
+}
+
+# The rows of a kind with a codec go to text and come back.
+expect {
+	back : Try(List(Level.Row(Kind)), [InvalidJson(Str)])
+	back = Json.parse(Json.to_str_try(street.rows()) ?? crash "the rows have no text")
+	read = Level.of_rows(back ?? [])
+	match read {
+		Ok(built) => built.len() == street.len() and built.pose(east).x == street.pose(east).x
+		Err(_) => False
+	}
 }

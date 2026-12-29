@@ -56,7 +56,7 @@ play = |state, n, stick|
 	} else {
 		moved : Actions(Signals.Act)
 		moved = Actions.of_masks({ down: 0, pressed: 0, released: 0 }).set_value(0, { x: stick.x, y: stick.y, mx: 0, my: 0 })
-		(next, _) = Game.one(Town.spec.game, state, moved, Loop.lend(Encoder.new({}), Frame.Arrivals.empty({}), Vsync, RoccoFrame.no_cells({}), []))
+		(next, _) = Game.one(Town.spec.game, state, moved, Loop.lend(Encoder.new({}), Frame.Arrivals.empty({}), Vsync, { cells: RoccoFrame.no_cells({}), readbacks: Frame.Arrivals.empty({}) }, []))
 		play(next, n - 1, stick)
 	}
 

@@ -17,9 +17,9 @@ Library :: {
 	# The two lists that a frame reads for each instance.
 	spans : List(Library.Span),
 	models : List(Library.Model),
-	# The rest changes only when packs load. It is in a box, so that a turn of a game does not
-	# copy its bytes into the new model.
-	rest : Box(Library.Rest),
+	# The rest changes only when packs load. It is the one item of a list, so that a turn of a game
+	# does not copy its bytes into the new model, and a load changes it in place.
+	rest : List(Library.Rest),
 }.{
 
 	## Every field of a library but `spans` and `models`.
@@ -205,22 +205,25 @@ Library :: {
 			[config.vertices, config.skinned, config.indices, config.materials, config.joints, config.keys, config.sheets],
 			config.sheet_bytes,
 		)
-		close({
-			config,
-			room,
-			packs: [fresh(empty_entry)],
-			spans: [builtin_span],
-			wants: [],
-			models: List.repeat(dead_model, Library.builtin_models.to_u64()),
-			sounds: [],
-			images: [],
-			clips: [],
-			trash: { clips: [], sheets: [] },
-			rev: 1,
-			releases: 1,
-			index_hash: 0,
-			has_index: False,
-		})
+		close(
+			{
+				config,
+				room,
+				packs: [fresh(empty_entry)],
+				spans: [builtin_span],
+				wants: [],
+				models: List.repeat(dead_model, Library.builtin_models.to_u64()),
+				sounds: [],
+				images: [],
+				clips: [],
+				trash: { clips: [], sheets: [] },
+				rev: 1,
+				releases: 1,
+				index_hash: 0,
+				has_index: False,
+			},
+			[blank_rest],
+		)
 	}
 
 	## Set the rows of the built-in models (ids 0 to 4) and reserve the first `vertices` and
@@ -228,7 +231,8 @@ Library :: {
 	## capacities are smaller than the reservation.
 	builtin : Library, { models : List(Library.Model), vertices : U32, indices : U32 } -> Library
 	builtin = |whole, built| {
-		{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index } = open(whole)
+		(full, cell) = open(whole)
+		{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index } = full
 		room2 = match room.take([built.vertices, 0, built.indices, 0, 0, 0, 0], 0) {
 			Ok((taken, _)) => taken
 			Err(_) => {
@@ -241,7 +245,7 @@ Library :: {
 			$models = $models.set($i, built_row) ?? $models
 			$i = $i + 1
 		}
-		close({ config, room: room2, packs, spans, wants, models: $models, sounds, images, clips, trash, rev: rev + 1, releases, index_hash, has_index })
+		close({ config, room: room2, packs, spans, wants, models: $models, sounds, images, clips, trash, rev: rev + 1, releases, index_hash, has_index }, cell)
 	}
 
 	## Read the pack index. `Stale` when a pack of `config.packs` differs from the index, which
@@ -253,7 +257,7 @@ Library :: {
 			Ok(read) => read
 			Err(BadIndex(problem)) => return Err(BadIndex(problem))
 		}
-		for pack in open(lib).config.packs {
+		for pack in rest_of(lib).config.packs {
 			matches = pack.id >= 1 and match index.packs.get(pack.id.to_u64() - 1) {
 				Ok(e) => e.ids == pack.ids
 				Err(_) => False
@@ -262,48 +266,51 @@ Library :: {
 				return Err(Stale("pack ${pack.id.to_str()} of the app is not in the index"))
 			}
 		}
-		if index.packs.len() + 1 < open(lib).packs.len() {
+		if index.packs.len() + 1 < rest_of(lib).packs.len() {
 			return Err(Stale("the index has fewer packs than before"))
 		}
-		Ok(settle(adopt(lib, index, fnv64(bytes))))
+		(full, cell) = open(lib)
+		Ok(close(settle(adopt(full, index, fnv64(bytes))), cell))
 	}
 
 	is_indexed : Library -> Bool
-	is_indexed = |l| open(l).has_index
+	is_indexed = |l| rest_of(l).has_index
 
 	## A number of the index bytes, 0 before `indexed`. Peers of a lockstep game compare it.
 	hash : Library -> U64
-	hash = |l| open(l).index_hash
+	hash = |l| rest_of(l).index_hash
 
 	## Load `pack` and the packs that it needs. `owner` is a number that the game chooses, such
 	## as a level. A repeated call changes only the priority. Higher priorities load first.
 	want : Library, Library.Want -> Library
 	want = |lib, added| {
 		same = |w| w.owner == added.owner and w.pack.id == added.pack.id
-		if open(lib).wants.any(|w| same(w) and w.priority == added.priority) {
+		if rest_of(lib).wants.any(|w| same(w) and w.priority == added.priority) {
 			return lib
 		}
-		{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index } = open(lib)
+		(full, cell) = open(lib)
+		{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index } = full
 		wants2 = wants.drop_if(same).append(added)
-		settle(close({ config, room, packs, spans, wants: wants2, models, sounds, images, clips, trash, rev: rev + 1, releases, index_hash, has_index }))
+		close(settle({ config, room, packs, spans, wants: wants2, models, sounds, images, clips, trash, rev: rev + 1, releases, index_hash, has_index }), cell)
 	}
 
 	## Remove all wants of `owner`. A pack that no owner wants stays loaded until another pack
 	## needs its room. The pack that lost its last owner first is evicted first.
 	release : Library, U32 -> Library
 	release = |lib, owner| {
-		if !open(lib).wants.any(|w| w.owner == owner) {
+		if !rest_of(lib).wants.any(|w| w.owner == owner) {
 			return lib
 		}
-		{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index } = open(lib)
+		(full, cell) = open(lib)
+		{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index } = full
 		wants2 = wants.drop_if(|w| w.owner == owner)
-		settle(retry_no_room(close({ config, room, packs, spans, wants: wants2, models, sounds, images, clips, trash, rev: rev + 1, releases, index_hash, has_index })))
+		close(settle(retry_no_room({ config, room, packs, spans, wants: wants2, models, sounds, images, clips, trash, rev: rev + 1, releases, index_hash, has_index })), cell)
 	}
 
 	## `Absent` for a pack that the index does not have.
 	state : Library, Handle.Pack -> Library.Status
 	state = |l, pack|
-		match open(l).packs.get(pack.id.to_u64()) {
+		match rest_of(l).packs.get(pack.id.to_u64()) {
 			Ok(s) => match s.status {
 				Absent => Absent
 				Loading => Loading
@@ -348,7 +355,7 @@ Library :: {
 			if at >= span.sounds {
 				return Err(Absent)
 			}
-			match open(l).sounds.get((span.sound0 + at).to_u64()) {
+			match rest_of(l).sounds.get((span.sound0 + at).to_u64()) {
 				Ok(found) => if (found.clip == 0) Err(Absent) else Ok(found)
 				Err(_) => Err(Absent)
 			}
@@ -358,7 +365,7 @@ Library :: {
 
 	## The sphere of a model around `centre`. Known as soon as the index is, before the pack is.
 	bounds : Library, Handle.Model -> Try({ centre : { x : F32, y : F32, z : F32 }, radius : F32 }, [Absent])
-	bounds = |l, h| match open(l).packs.get(h.id.shr_zf_wrap(16).to_u64()) {
+	bounds = |l, h| match rest_of(l).packs.get(h.id.shr_zf_wrap(16).to_u64()) {
 		Ok(s) => match s.entry.models.get(h.id.bitwise_and(0xFFFF).to_u64()) {
 			Ok(m) => Ok({ centre: { x: m.cx, y: m.cy, z: m.cz }, radius: m.radius })
 			Err(_) => Err(Absent)
@@ -373,7 +380,7 @@ Library :: {
 			if at >= span.images {
 				return Err(Absent)
 			}
-			match open(l).images.get((span.image0 + at).to_u64()) {
+			match rest_of(l).images.get((span.image0 + at).to_u64()) {
 				Ok(found) => Ok(found)
 				Err(_) => Err(Absent)
 			}
@@ -385,7 +392,7 @@ Library :: {
 	font : Library, Handle.Font -> Try(Str, [Absent])
 	font = |l, h| {
 		s = ready_pack(l, h.id)?
-		if h.id.bitwise_and(0xFFFF).to_u64() < s.entry.fonts.len() Ok(font_name(h.id)) else Err(Absent)
+		if (h.id.bitwise_and(0xFFFF).to_u64() < s.entry.fonts.len()) Ok(font_name(h.id)) else Err(Absent)
 	}
 
 	clip : Library, Handle.Clip -> Try(Library.Clip, [Absent])
@@ -395,7 +402,7 @@ Library :: {
 			if at >= span.clips {
 				return Err(Absent)
 			}
-			match open(l).clips.get((span.clip0 + at).to_u64()) {
+			match rest_of(l).clips.get((span.clip0 + at).to_u64()) {
 				Ok(found) => Ok(found)
 				Err(_) => Err(Absent)
 			}
@@ -431,8 +438,8 @@ Library :: {
 		var $best = 0.U64
 		var $priority = -1.I64
 		var $i = 1.U64
-		while $i < open(l).packs.len() {
-			match open(l).packs.get($i) {
+		while $i < rest_of(l).packs.len() {
+			match rest_of(l).packs.get($i) {
 				Ok(s) => if s.status == Absent and s.priority > $priority {
 					$best = $i
 					$priority = s.priority
@@ -451,14 +458,15 @@ Library :: {
 	## Take the room of the job. A job from an older state of the library changes nothing.
 	begin : Library, Library.Job -> Library
 	begin = |lib, job| {
-		if job.ticket != open(lib).rev {
+		if job.ticket != rest_of(lib).rev {
 			return lib
 		}
-		var $lib = lib
+		(full, cell) = open(lib)
+		var $lib = full
 		for number in job.plan.evict {
 			$lib = unload($lib, number)
 		}
-		{ config, room: _, packs, spans, wants, models, sounds, images, clips, trash: _, rev, releases, index_hash, has_index } = open($lib)
+		{ config, room: _, packs, spans, wants, models, sounds, images, clips, trash: _, rev, releases, index_hash, has_index } = $lib
 		number = job.pack.to_u64()
 		packs2 = match packs.get(number) {
 			Ok(s) => if (job.pack == 0) packs else {
@@ -472,21 +480,24 @@ Library :: {
 			}
 			Err(_) => packs
 		}
-		close({ config, room: job.plan.room, packs: packs2, spans, wants, models, sounds, images, clips, trash: { clips: [], sheets: [] }, rev: rev + 1, releases, index_hash, has_index })
+		close({ config, room: job.plan.room, packs: packs2, spans, wants, models, sounds, images, clips, trash: { clips: [], sheets: [] }, rev: rev + 1, releases, index_hash, has_index }, cell)
 	}
 
 	## The end of a job. `Err` marks the pack `Failed` with the text, until no owner wants it.
 	finish : Library, Library.Job, Try(Library.Loaded, Str) -> Library
 	finish = |lib, job, result| {
 		number = job.pack.to_u64()
-		current = match open(lib).packs.get(number) {
+		current = match rest_of(lib).packs.get(number) {
 			Ok(s) => if (job.pack > 0 and s.ticket == job.ticket and (s.status == Loading or s.status == Dropping)) Ok(s) else Err(Gone)
 			Err(_) => Err(Gone)
 		}
 		s = match current {
 			Ok(found) => found
 			Err(Gone) => return match result {
-				Ok(loaded) => discard(lib, loaded.clips)
+				Ok(loaded) => {
+					(full, cell) = open(lib)
+					close(discard(full, loaded.clips), cell)
+				}
 				Err(_) => lib
 			}
 		}
@@ -503,22 +514,24 @@ Library :: {
 				Ok(loaded) => loaded.clips
 				Err(failed) => failed.clips
 			}
-			return settle(retry_no_room(discard(unload(lib, job.pack), clips)))
+			(full, cell) = open(lib)
+			return close(settle(retry_no_room(discard(unload(full, job.pack), clips))), cell)
 		}
+		(full, cell) = open(lib)
 		match outcome {
 			Ok(loaded) => {
-				{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index } = open(lib)
+				{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index } = full
 				packs2 = packs.set(number, { ..s, status: Ready, clips: loaded.clips, data: loaded.data }) ?? packs
-				place(close({ config, room, packs: packs2, spans, wants, models, sounds, images, clips, trash, rev: rev + 1, releases, index_hash, has_index }), job.pack)
+				close(place({ config, room, packs: packs2, spans, wants, models, sounds, images, clips, trash, rev: rev + 1, releases, index_hash, has_index }, job.pack), cell)
 			}
 			Err(failed) => {
-				emptied = discard(unload(lib, job.pack), failed.clips)
-				{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index } = open(emptied)
+				emptied = discard(unload(full, job.pack), failed.clips)
+				{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index } = emptied
 				broken = match packs.get(number) {
 					Ok(empty) => packs.set(number, { ..empty, status: Broken(failed.why) }) ?? packs
 					Err(_) => packs
 				}
-				retry_no_room(close({ config, room, packs: broken, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index }))
+				close(retry_no_room({ config, room, packs: broken, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index }), cell)
 			}
 		}
 	}
@@ -560,18 +573,48 @@ empty_entry = { name: "", ids: 0, needs: [], files: [], blocks: [], sheets: [], 
 nothing_taken : Library.Taken
 nothing_taken = { firsts: [], counts: [], bytes: 0 }
 
-open : Library -> Library.Full
-open = |{ spans, models, rest }| {
-	{ config, room, packs, wants, sounds, images, clips, trash, rev, releases, index_hash, has_index } = Box.unbox(rest)
-	{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index }
+# The item that the list holds while `open` has the record out. Its lists are empty, so that it
+# takes no memory.
+blank_rest : Library.Rest
+blank_rest = {
+	config: { vertices: 0, skinned: 0, indices: 0, materials: 0, joints: 0, keys: 0, sheets: 0, sheet_bytes: 0, variant: Plain, packs: [] },
+	room: Room.new([], 0),
+	packs: [],
+	wants: [],
+	sounds: [],
+	images: [],
+	clips: [],
+	trash: { clips: [], sheets: [] },
+	rev: 0,
+	releases: 0,
+	index_hash: 0,
+	has_index: False,
 }
 
-close : Library.Full -> Library
-close = |{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index }| {
+# Take the record out of the library, so that the steps of a load change its lists in place.
+# `close` puts it back into the same list.
+open : Library -> (Library.Full, List(Library.Rest))
+open = |{ spans, models, rest }| {
+	taken = match List.replace(rest, 0, blank_rest) {
+		Ok(replaced) => replaced
+		Err(OutOfBounds) => {
+			crash "a library has one item of rest"
+		}
+	}
+	{ config, room, packs, wants, sounds, images, clips, trash, rev, releases, index_hash, has_index } = taken.prev
+	({ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index }, taken.list)
+}
+
+close : Library.Full, List(Library.Rest) -> Library
+close = |{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index }, cell| {
 	spans,
 	models,
-	rest: Box.box({ config, room, packs, wants, sounds, images, clips, trash, rev, releases, index_hash, has_index }),
+	rest: cell.set(0, { config, room, packs, wants, sounds, images, clips, trash, rev, releases, index_hash, has_index }) ?? [],
 }
+
+# A copy of the record, to read. It makes no allocation.
+rest_of : Library -> Library.Rest
+rest_of = |l| l.rest.get(0) ?? blank_rest
 
 fresh : Pack.Entry -> Library.State
 fresh = |entry| { entry, status: Absent, priority: -1, released: 0, ticket: 0, taken: nothing_taken, clips: [], data: [] }
@@ -586,17 +629,16 @@ fnv64 : List(U8) -> U64
 fnv64 = |bytes| bytes.fold(0xCBF2_9CE4_8422_2325, |h, b| h.bitwise_xor(b.to_u64()).times_wrap(0x0000_0100_0000_01B3))
 
 ready_pack : Library, U32 -> Try(Library.State, [Absent])
-ready_pack = |l, id| match open(l).packs.get(id.shr_zf_wrap(16).to_u64()) {
+ready_pack = |l, id| match rest_of(l).packs.get(id.shr_zf_wrap(16).to_u64()) {
 	Ok(s) => if (s.status == Ready) Ok(s) else Err(Absent)
 	Err(_) => Err(Absent)
 }
 
 # Add to the trash the clips of a load that the library does not keep.
-discard : Library, List(U32) -> Library
-discard = |whole, dropped| {
-	{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index } = open(whole)
+discard : Library.Full, List(U32) -> Library.Full
+discard = |{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index }, dropped| {
 	trash2 = { clips: trash.clips.concat(dropped), sheets: trash.sheets }
-	close({ config, room, packs, spans, wants, models, sounds, images, clips, trash: trash2, rev: rev + 1, releases, index_hash, has_index })
+	{ config, room, packs, spans, wants, models, sounds, images, clips, trash: trash2, rev: rev + 1, releases, index_hash, has_index }
 }
 
 slots_of : Library.Taken -> List(U32)
@@ -613,24 +655,23 @@ slots_of = |taken| {
 
 # Give back the room of pack `number`, put its host objects into the trash, and make its rows
 # dead.
-unload : Library, U32 -> Library
+unload : Library.Full, U32 -> Library.Full
 unload = |lib, number| {
-	{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index } = open(lib)
+	{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index } = lib
 	s = match packs.get(number.to_u64()) {
 		Ok(found) => found
-		Err(_) => return close({ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index })
+		Err(_) => return { config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index }
 	}
 	room2 = room.give(s.taken.firsts, s.taken.counts, s.taken.bytes)
 	trash2 = { clips: trash.clips.concat(s.clips), sheets: trash.sheets.concat(slots_of(s.taken)) }
 	emptied = { ..s, status: Absent, taken: nothing_taken, clips: [], data: [] }
 	packs2 = packs.set(number.to_u64(), emptied) ?? packs
-	place(close({ config, room: room2, packs: packs2, spans, wants, models, sounds, images, clips, trash: trash2, rev: rev + 1, releases, index_hash, has_index }), number)
+	place({ config, room: room2, packs: packs2, spans, wants, models, sounds, images, clips, trash: trash2, rev: rev + 1, releases, index_hash, has_index }, number)
 }
 
 # Write the span and the rows of pack `number` from its state.
-place : Library, U32 -> Library
-place = |whole, number| {
-	{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index } = open(whole)
+place : Library.Full, U32 -> Library.Full
+place = |{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index }, number| {
 	var $spans = spans
 	var $models = models
 	var $sounds = sounds
@@ -651,7 +692,7 @@ place = |whole, number| {
 		}
 		_ => {}
 	}
-	close({ config, room, packs, spans: $spans, wants, models: $models, sounds: $sounds, images: $images, clips: $clips, trash, rev, releases, index_hash, has_index })
+	{ config, room, packs, spans: $spans, wants, models: $models, sounds: $sounds, images: $images, clips: $clips, trash, rev, releases, index_hash, has_index }
 }
 
 # The loops over rows are recursions, because a `for` loop that carries a list copies it once
@@ -738,12 +779,12 @@ model_row = |m, firsts| {
 # Take over a new index. A pack whose record did not change keeps its state. A changed pack
 # gives back its room. A changed pack that is loading keeps the room until its `finish`,
 # because the loader still writes there.
-adopt : Library, Pack.Index, U64 -> Library
+adopt : Library.Full, Pack.Index, U64 -> Library.Full
 adopt = |lib, index, new_hash| {
 	var $lib = lib
 	var $number = 1.U32
 	for entry in index.packs {
-		match open($lib).packs.get($number.to_u64()) {
+		match $lib.packs.get($number.to_u64()) {
 			Ok(old) => if Pack.entry_bytes(old.entry) != Pack.entry_bytes(entry) {
 				if old.status == Loading or old.status == Dropping {
 					$lib = set_state($lib, $number, { ..old, entry, status: Dropping })
@@ -756,7 +797,7 @@ adopt = |lib, index, new_hash| {
 		}
 		$number = $number + 1
 	}
-	{ config, room, packs, spans: _, wants, models, sounds: _, images: _, clips: _, trash, rev, releases, index_hash: _, has_index: _ } = open($lib)
+	{ config, room, packs, spans: _, wants, models, sounds: _, images: _, clips: _, trash, rev, releases, index_hash: _, has_index: _ } = $lib
 	var $packs = packs
 	for entry in index.packs.drop_first(packs.len() - 1) {
 		$packs = $packs.append(fresh(entry))
@@ -781,7 +822,7 @@ adopt = |lib, index, new_hash| {
 		}
 		$i = $i + 1
 	}
-	var $done = close({ config, room, packs: $packs, spans: $spans, wants, models: $models, sounds: $sounds, images: $images, clips: $clips, trash, rev: rev + 1, releases, index_hash: new_hash, has_index: True })
+	var $done = { config, room, packs: $packs, spans: $spans, wants, models: $models, sounds: $sounds, images: $images, clips: $clips, trash, rev: rev + 1, releases, index_hash: new_hash, has_index: True }
 	var $n = 1.U32
 	while $n.to_u64() < $packs.len() {
 		$done = place($done, $n)
@@ -790,11 +831,10 @@ adopt = |lib, index, new_hash| {
 	$done
 }
 
-set_state : Library, U32, Library.State -> Library
-set_state = |whole, number, s| {
-	{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index } = open(whole)
+set_state : Library.Full, U32, Library.State -> Library.Full
+set_state = |{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index }, number, s| {
 	packs2 = packs.set(number.to_u64(), s) ?? packs
-	close({ config, room, packs: packs2, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index })
+	{ config, room, packs: packs2, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index }
 }
 
 # Raise the priority of pack `number` and of the packs that it needs to `priority`.
@@ -814,9 +854,8 @@ visit = |priorities, packs, number, priority|
 	}
 
 # Set the priority of each pack from the wants, and note the packs that lost their last owner.
-settle : Library -> Library
-settle = |whole| {
-	{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index } = open(whole)
+settle : Library.Full -> Library.Full
+settle = |{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index }| {
 	var $priorities = List.repeat(-1.I64, packs.len())
 	for w in wants {
 		$priorities = visit($priorities, packs, w.pack.id.to_u64(), w.priority.to_i64())
@@ -843,13 +882,12 @@ settle = |whole| {
 		}
 		$i = $i + 1
 	}
-	close({ config, room, packs: $packs, spans, wants, models, sounds, images, clips, trash, rev, releases: $releases, index_hash, has_index })
+	{ config, room, packs: $packs, spans, wants, models, sounds, images, clips, trash, rev, releases: $releases, index_hash, has_index }
 }
 
 # Room became free, or the wants changed: try again the packs that did not fit.
-retry_no_room : Library -> Library
-retry_no_room = |whole| {
-	{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index } = open(whole)
+retry_no_room : Library.Full -> Library.Full
+retry_no_room = |{ config, room, packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index }| {
 	var $packs = packs
 	var $i = 1.U64
 	while $i < $packs.len() {
@@ -864,32 +902,32 @@ retry_no_room = |whole| {
 		}
 		$i = $i + 1
 	}
-	close({ config, room, packs: $packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index })
+	{ config, room, packs: $packs, spans, wants, models, sounds, images, clips, trash, rev, releases, index_hash, has_index }
 }
 
 Tally : { done : U64, total : U64, failed : U32, waiting : U32 }
 
 tally_of : Library, U32 -> Tally
 tally_of = |l, owner| {
-	var $wanted = List.repeat(-1.I64, open(l).packs.len())
+	var $wanted = List.repeat(-1.I64, rest_of(l).packs.len())
 	var $unknown = 0.U32
-	for w in open(l).wants {
+	for w in rest_of(l).wants {
 		if w.owner == owner {
 			number = w.pack.id.to_u64()
-			if number >= open(l).packs.len() or number == 0 {
+			if number >= rest_of(l).packs.len() or number == 0 {
 				$unknown = $unknown + 1
 			} else {
-				$wanted = visit($wanted, open(l).packs, number, 0)
+				$wanted = visit($wanted, rest_of(l).packs, number, 0)
 			}
 		}
 	}
 	# Before the index, every pack is unknown and none of them has failed.
-	var $tally = { done: 0.U64, total: 0.U64, failed: if (open(l).has_index) $unknown else 0, waiting: $unknown }
+	var $tally = { done: 0.U64, total: 0.U64, failed: if (rest_of(l).has_index) $unknown else 0, waiting: $unknown }
 	var $i = 1.U64
-	while $i < open(l).packs.len() {
-		match open(l).packs.get($i) {
+	while $i < rest_of(l).packs.len() {
+		match rest_of(l).packs.get($i) {
 			Ok(s) => if ($wanted.get($i) ?? -1) >= 0 {
-				size = bytes_of(s.entry, open(l).config.variant)
+				size = bytes_of(s.entry, rest_of(l).config.variant)
 				is_ready = s.status == Ready
 				failed = match s.status {
 					NoRoom(_) => 1
@@ -1009,14 +1047,14 @@ choose_variants = |sheets, variant| {
 
 free_only : Library -> Try(Library.Job, [Nothing])
 free_only = |l|
-	if open(l).trash.clips.is_empty() and open(l).trash.sheets.is_empty() {
+	if rest_of(l).trash.clips.is_empty() and rest_of(l).trash.sheets.is_empty() {
 		Err(Nothing)
 	} else {
-		Ok(empty_job(l, 0, open(l).trash, { room: open(l).room, taken: nothing_taken, evict: [], verdict: Load }))
+		Ok(empty_job(l, 0, rest_of(l).trash, { room: rest_of(l).room, taken: nothing_taken, evict: [], verdict: Load }))
 	}
 
 empty_job : Library, U32, Library.Freed, Library.Plan -> Library.Job
-empty_job = |l, pack, free, plan| { ticket: open(l).rev, pack, free, sheets: [], files: [], uploads: [], sounds: [], fonts: [], keep: [], plan }
+empty_job = |l, pack, free, plan| { ticket: rest_of(l).rev, pack, free, sheets: [], files: [], uploads: [], sounds: [], fonts: [], keep: [], plan }
 
 # The wanted pack without an owner that lost its last owner first.
 victim : List(Library.State), List(U32) -> Try(U32, [NoVictim])
@@ -1044,12 +1082,12 @@ victim = |packs, evicted| {
 # The job of pack `number`: choose what to evict, and describe the load.
 job_for : Library, U32 -> Try(Library.Job, [Nothing])
 job_for = |l, number| {
-	s = match open(l).packs.get(number.to_u64()) {
+	s = match rest_of(l).packs.get(number.to_u64()) {
 		Ok(found) => found
 		Err(_) => return Err(Nothing)
 	}
-	refuse = |verdict| Ok(empty_job(l, number, open(l).trash, { room: open(l).room, taken: nothing_taken, evict: [], verdict }))
-	sheets = match choose_variants(s.entry.sheets, open(l).config.variant) {
+	refuse = |verdict| Ok(empty_job(l, number, rest_of(l).trash, { room: rest_of(l).room, taken: nothing_taken, evict: [], verdict }))
+	sheets = match choose_variants(s.entry.sheets, rest_of(l).config.variant) {
 		Ok(chosen) => chosen
 		Err(Missing) => return refuse(Broken("no texture variant for this device"))
 	}
@@ -1059,7 +1097,7 @@ job_for = |l, number| {
 	}
 	bytes = sheets.fold(0.U64, |sum, c| sum + sheet_size(c.sheet, c.v, c.format))
 
-	var $room = open(l).room
+	var $room = rest_of(l).room
 	var $evicted = []
 	var $firsts = []
 	var $fits = False
@@ -1070,8 +1108,8 @@ job_for = |l, number| {
 				$firsts = firsts
 				$fits = True
 			}
-			Err(Full(space)) => match victim(open(l).packs, $evicted) {
-				Ok(other) => match open(l).packs.get(other.to_u64()) {
+			Err(Full(space)) => match victim(rest_of(l).packs, $evicted) {
+				Ok(other) => match rest_of(l).packs.get(other.to_u64()) {
 					Ok(o) => {
 						$room = $room.give(o.taken.firsts, o.taken.counts, o.taken.bytes)
 						$evicted = $evicted.append(other)
@@ -1079,20 +1117,23 @@ job_for = |l, number| {
 					Err(_) => return Err(Nothing)
 				}
 				Err(NoVictim) =>
-					# A load that no owner wants any more frees its room when it ends.
-					if open(l).packs.any(|o| o.priority < 0 and (o.status == Loading or o.status == Dropping)) {
+				# A load that no owner wants any more frees its room when it ends.
+					if rest_of(l).packs.any(|o| o.priority < 0 and (o.status == Loading or o.status == Dropping)) {
 						return free_only(l)
 					} else {
-						return refuse(NoRoom(no_room(space, $counts, bytes, open(l).config)))
+						return refuse(NoRoom(no_room(space, $counts, bytes, rest_of(l).config)))
 					}
 			}
 		}
 	}
 
-	free = $evicted.fold(open(l).trash, |freed, other| match open(l).packs.get(other.to_u64()) {
-		Ok(o) => { clips: freed.clips.concat(o.clips), sheets: freed.sheets.concat(slots_of(o.taken)) }
-		Err(_) => freed
-	})
+	free = $evicted.fold(
+		rest_of(l).trash,
+		|freed, other| match rest_of(l).packs.get(other.to_u64()) {
+			Ok(o) => { clips: freed.clips.concat(o.clips), sheets: freed.sheets.concat(slots_of(o.taken)) }
+			Err(_) => freed
+		},
+	)
 	taken = { firsts: $firsts, counts: $counts, bytes }
 	plan = { room: $room, taken, evict: $evicted, verdict: Load }
 	Ok(describe(empty_job(l, number, free, plan), s.entry, sheets, $firsts))
@@ -1280,10 +1321,12 @@ expect {
 expect {
 	l = load_one(test_library(2) |> want_of(1, pack_a, 1), 7) |> want_of(1, pack_b, 1)
 	match l.next() {
-		Ok(job) => job.files == ["b.pack", "b.plain"] and job.sheets.map(|s| s.slot) == [1] and job.uploads.map(|u| match u {
-			Buffer(b) => b.offset
-			Layer(x) => x.slot.to_u64()
-		}) == [2000, 240, 32, 1]
+		Ok(job) => job.files == ["b.pack", "b.plain"] and job.sheets.map(|s| s.slot) == [1] and job.uploads.map(
+			|u| match u {
+				Buffer(b) => b.offset
+				Layer(x) => x.slot.to_u64()
+			},
+		) == [2000, 240, 32, 1]
 		Err(Nothing) => False
 	}
 }
@@ -1434,11 +1477,17 @@ expect {
 	sheet = { width: 128, height: 128, layers: 1, variants: [{ variant: Any, format: Colour, levels: 2, layers: [part(100, 64 * 64 * 4), part(200, (128 * 128 + 64 * 64) * 4)] }] }
 	seen = |variant| match choose_variants([sheet], variant) {
 		Ok(chosen) => {
-			job = describe(empty_job(test_library(1), 1, { clips: [], sheets: [] }, { room: open(test_library(1)).room, taken: nothing_taken, evict: [], verdict: Load }), { ..test_entry("a", 1, []), blocks: [], sheets: [sheet] }, chosen, List.repeat(0, 7))
-			(job.sheets.map(|s| s.format), job.uploads.map(|u| match u {
-				Layer(x) => x.from.at
-				Buffer(_) => 0
-			}), chosen.map(|c| sheet_size(c.sheet, c.v, c.format)))
+			job = describe(empty_job(test_library(1), 1, { clips: [], sheets: [] }, { room: rest_of(test_library(1)).room, taken: nothing_taken, evict: [], verdict: Load }), { ..test_entry("a", 1, []), blocks: [], sheets: [sheet] }, chosen, List.repeat(0, 7))
+			(
+				job.sheets.map(|s| s.format),
+				job.uploads.map(
+					|u| match u {
+						Layer(x) => x.from.at
+						Buffer(_) => 0
+					},
+				),
+				chosen.map(|c| sheet_size(c.sheet, c.v, c.format)),
+			)
 		}
 		Err(Missing) => ([], [], [])
 	}

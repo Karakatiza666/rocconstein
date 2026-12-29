@@ -1,6 +1,6 @@
 // The texts of tests/dots/words against the same texts from the 2D canvas of the browser, at the
-// same places and in the same font. The two agree only if the shaping, the widths, the order and the
-// baseline of the book are those of the browser. A host gives no kerning, so the canvas has none.
+// same places and in the same font. The two agree only if the shaping, the widths, the kerning, the
+// order and the baseline of the book are those of the browser.
 // It draws at the 48 pixels of the sheets, scaled to the size of the rows.
 //   node words.mjs <dist> [picture.png]
 import { check, failed, open, sleep, until } from './page.mjs';
@@ -44,7 +44,7 @@ const expected = (text) =>
       g.fillRect(0, 0, WIDTH, HEIGHT);
       g.fillStyle = '#fff';
       g.font = '400 48px sans-serif';
-      g.fontKerning = 'none';
+      g.fontKerning = 'normal';
       g.setTransform(34 / 48, 0, 0, 34 / 48, 30, 40);
       g.fillText(text, 0, 0);
       const { data } = g.getImageData(0, 0, WIDTH, HEIGHT);

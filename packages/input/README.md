@@ -59,7 +59,7 @@ keys = Bindings.new(
 
 ## Saved bindings
 
-`Rebind.to_text` writes a line per changed slot: context, action, the source of the game, the new source. `from_text` skips a line that names something that is gone, and the lines of version 0.1.0.
+`Rebind.to_text` writes a line per changed key: context, action, slot, the key of the game, the new key. The choice stays when a new release changes the key of the game or adds one. `from_text` skips a line whose context, action or slot is gone, and the lines of version 0.1.0. It drops the changes from before, so the empty text gives the keys of the game back.
 
 ## Determinism
 

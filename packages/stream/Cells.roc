@@ -1499,10 +1499,10 @@ expect {
 	config = { dims: Flat, edge: 32, radii: [40], keep: 1, capacity: 64, in_flight: 2, data_bytes: 4, solid_bytes: 0, lanes: [], only: All }
 	match Cells.new(config) {
 		Ok(cells) => {
-			looked = cells.look({ x: 1, y: 0, z: 1 }, Zone.new({ edge: 32, radius: 1, keep: 1, delay: 1, per_step: 1, window: 1 }), 0)
-			(one, _) = looked.next()
+			near = cells.look({ x: 1, y: 0, z: 1 }, Zone.new({ edge: 32, radius: 1, keep: 1, delay: 1, per_step: 1, window: 1 }), 0)
+			(one, _) = near.next()
 			(two, _) = one.next()
-			[cells, looked, one, two].map(|c| c.has_next()) == [False, True, True, False] and !cells.has_only() and cells.edge().to_bits() == F32.to_bits(32)
+			[cells, near, one, two].map(|c| c.has_next()) == [False, True, True, False] and !cells.has_only() and cells.edge().to_bits() == F32.to_bits(32)
 		}
 		Err(Refused(_)) => False
 	}

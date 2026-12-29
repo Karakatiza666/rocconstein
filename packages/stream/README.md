@@ -32,7 +32,7 @@ lane = Lane.new(scratch, make_tile)
 (lane1, answer) = lane.step(message)
 ```
 
-With no worker services, `lanes` is `[]`. The app calls `cells.next()`, runs a `Lane` or fetches a file, and gives the bytes to `cells.deliver(stamp, bytes)`. A load task waits for `cells.has_next()`. `Kit.land` of roc-boink does this for the files of a `Land`.
+With no worker services, `lanes` is `[]`. The app calls `cells.next()`, runs a `Lane` or fetches a file, and gives the bytes to `cells.deliver(stamp, bytes)`. A load task waits for `cells.has_next()` with `io.when!`, and a turn in which it is true sets a bit of `Frame.Out.changed`, because only a write or a refresh wakes the task. `Kit.land` of roc-boink does this for the files of a `Land`.
 
 When the host reports that a service was lost, call `cells.lost(port)`. The other lanes make its cells. `cells.ports(lanes)` sets all ports.
 

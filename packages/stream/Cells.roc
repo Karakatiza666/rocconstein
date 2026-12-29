@@ -197,7 +197,9 @@ Cells :: {
 			Err(_) => ({ conf, book, store, job, near, pins, clock }, Nothing)
 		}
 
-	## Whether `next` has a cell to load. It changes nothing, so a load task can wait for it.
+	## Whether `next` has a cell to load. A load task can wait for it with `io.when!`, which looks again
+	## after a write or a refresh of the page. So a frame loop sets a bit of `Frame.Out.changed` in a turn
+	## that has such a cell: it can be due only because time passed. `Kit.land` of the adapter does this.
 	has_next : Cells -> Bool
 	has_next = |cells| choose(cells.book, cells.conf, cells.pins, cells.near, cells.clock.now_ns).is_ok()
 

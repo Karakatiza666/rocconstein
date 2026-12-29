@@ -291,16 +291,16 @@ assembled = |name, read, page, encoded| {
 	)
 	(f3, font_rows) = stored(f2, fonts.map(|f| f.bytes))
 	(f4, data_rows) = stored(f3, data.map(|d| d.bytes))
-	mesh_bytes = f4.bytes()
 	texture_count = Sheets.textures(sheets).len()
 	outputs = encoded.drop_first(kinds.len())
 	broken = |Damaged(id)| [{ file: file_with(read, id), text: "A picture of the file is damaged, or has a form that the encoder does not read." }]
-	textures = sheets.finish(outputs.take_first(texture_count), Files.new(if (mesh_bytes.is_empty()) 0 else 1)) ? broken
+	textures = sheets.finish(outputs.take_first(texture_count), { first: f4, later: Files.new(if (f4.bytes().is_empty()) 0 else 1) }) ? broken
+	mesh_bytes = textures.files.first.bytes()
 	pages = Atlas.pages(pictures.map(|p| p.image), page.to_u64(), textures.sheets.len().to_u32_wrap())
 	if outputs.len() != texture_count + pages.textures.len() {
 		return Err([{ file: "", text: "The encoder has not run for each picture of the pack ${name}." }])
 	}
-	atlas = Atlas.finish(pages.textures, outputs.drop_first(texture_count), textures.files) ? broken
+	atlas = Atlas.finish(pages.textures, outputs.drop_first(texture_count), textures.files.later) ? broken
 	model_rows = models.map(
 		|m| match m.group {
 			Ok(g) => { ..m.row, sheet: textures.firsts.get(g) ?? Pack.no_sheet }
@@ -682,7 +682,7 @@ expect {
 	lib.is_ok()
 		and name_list(p) == ["hero", "hand", "walk", "wave", "jump", "step", "upper"]
 		and p.warnings == []
-		and p.files.map(|f| f.path.drop_prefix("yard.").count_utf8_bytes()) == [37, 36]
+		and p.files.map(|f| f.path.drop_prefix("yard.").count_utf8_bytes()) == [37]
 		and p.files.map(|f| f.bytes.len()) == p.entry.files.map(|f| f.size)
 		and m.skinned and m.joints == 2 and m.kind == 0 and m.casts and m.extent == 3.9998779296875 and m.sheet == 0
 		and (m.cx, m.cy, m.cz) == (0, 1, 0)

@@ -53,8 +53,9 @@ Sheets :: { groups : List(Group) }.{
 	textures = |{ groups }| Texture.unique(groups.join_map(|g| plans_of(g).join_map(|p| p.layers)))
 
 	## The sheets of all groups, and the first sheet of each group. `encoded` has the output for
-	## each of `textures`.
-	finish : Sheets, List(List(U8)), Files -> Try({ files : Files, sheets : List(Pack.Sheet), firsts : List(U32) }, [Damaged(Str)])
+	## each of `textures`. What a game needs before it starts goes into `first`, the other levels
+	## into `later`.
+	finish : Sheets, List(List(U8)), { first : Files, later : Files } -> Try({ files : { first : Files, later : Files }, sheets : List(Pack.Sheet), firsts : List(U32) }, [Damaged(Str)])
 	finish = |sheets, encoded, files| {
 		(stored, places) = store_all(Sheets.textures(sheets), encoded, files)?
 		Ok(
@@ -195,24 +196,33 @@ specs_of = |maps, (w, h), role, fill| {
 	)
 }
 
-store_all : List(Texture.Spec), List(List(U8)), Files -> Try((Files, List(Place)), [Damaged(Str)])
+store_all : List(Texture.Spec), List(List(U8)), { first : Files, later : Files } -> Try(({ first : Files, later : Files }, List(Place)), [Damaged(Str)])
 store_all = |specs, encoded, files| {
-	var $files = files
+	var $first = files.first
+	var $later = files.later
 	var $places = []
 	for (spec, output) in specs.map2(encoded, |spec, output| (spec, output)) {
 		{ small, whole } = Texture.slices(spec, output).map_err(|Unreadable(n)| Damaged(spec.parts.get(n).map_ok(|p| p.id) ?? ""))?
-		(next, first) = small.fold(
-			($files, []),
+		(next, small_ones) = small.fold(
+			($first, []),
 			|(f, list), s| {
 				(g, section) = f.encoded(s.bytes, s.size)
 				(g, list.append(section))
 			},
 		)
-		(after, section) = next.encoded(whole.bytes, whole.size)
-		$files = after
-		$places = $places.append({ key: Texture.key_of(spec), small: first, whole: section })
+		# A texture without small levels is small itself.
+		(first, later, section) = if small.is_empty() {
+			(f, place) = next.encoded(whole.bytes, whole.size)
+			(f, $later, place)
+		} else {
+			(f, place) = $later.encoded(whole.bytes, whole.size)
+			(next, f, place)
+		}
+		$first = first
+		$later = later
+		$places = $places.append({ key: Texture.key_of(spec), small: small_ones, whole: section })
 	}
-	Ok(($files, $places))
+	Ok(({ first: $first, later: $later }, $places))
 }
 
 # First the small levels of all layers, then all levels.
@@ -302,9 +312,9 @@ expect {
 	added = Sheets.new.add([coat(Ok(0), Err(None)), coat(Ok(1), Ok(1)), coat(Ok(0), Ok(1))], images)?
 	specs = Sheets.textures(added.sheets)
 	outputs = specs.map_with_index(|_, i| [if (i == 2) 0 else 2, 0, 0, 0].concat(List.repeat(i.to_u8_wrap(), 3)))
-	done = added.sheets.finish(outputs, Files.new(0))?
-	parts = done.sheets.map(|s| s.variants.join_map(|v| v.layers.map(|l| (done.files.bytes().get(l.at) ?? 9, l.len, l.codec))))
+	done = added.sheets.finish(outputs, { first: Files.new(0), later: Files.new(1) })?
+	parts = done.sheets.map(|s| s.variants.join_map(|v| v.layers.map(|l| (l.file, (if (l.file == 0) done.files.first else done.files.later).bytes().get(l.at) ?? 9, l.len, l.codec))))
 	specs.map(|s| s.role) == [Colour, Colour, Normal] and done.firsts == [0]
-		and parts == [[(0, 2, Packed), (1, 2, Packed), (0, 2, Packed), (0, 1, Packed), (1, 1, Packed), (0, 1, Packed)], [(2, 3, Packed), (2, 3, Packed), (2, 3, Packed)]]
-		and added.sheets.finish([[0, 0, 0, 0]], Files.new(0)).map_ok(|_| {}) == Err(Damaged(images.first()?.id))
+		and parts == [[(0, 0, 2, Packed), (0, 1, 2, Packed), (0, 0, 2, Packed), (1, 0, 1, Packed), (1, 1, 1, Packed), (1, 0, 1, Packed)], [(0, 2, 3, Packed), (0, 2, 3, Packed), (0, 2, 3, Packed)]]
+		and added.sheets.finish([[0, 0, 0, 0]], done.files).map_ok(|_| {}) == Err(Damaged(images.first()?.id))
 }

@@ -32,11 +32,21 @@ A loader repeats these calls. Several loaders can run at once.
 
 1. `next` gives a `Job`, or `Nothing`. `Nothing` costs no allocation.
 2. `begin` takes the room of the job. No other change of the library can happen between `next` and `begin`.
-3. The loader destroys the clips and sheet slots of `job.free`, before its first await.
+3. The loader destroys the clips and textures of `job.free`, before its first await.
 4. It creates `job.sheets`, opens `job.files`, runs `job.uploads`, loads `job.sounds`, registers `job.fonts` and reads `job.keep`.
-5. `finish` takes the clip ids in the order of `sounds` and the byte lists in the order of `keep`, or an error text.
+5. `finish` takes the clip ids in the order of `sounds`, the byte lists in the order of `keep` and the textures in the order of `sheets`, or an error text. After an error the loader itself destroys what it made.
 
 A job can have only `free`, and its `pack` is then 0.
+
+### Large levels
+
+A job loads only the small levels of a sheet that has them, and `sheet.first` is the finest level that it fills. So a game starts early, and a second loop brings the rest:
+
+1. `next_detail(at_once)` gives a `Detail`, or `Nothing` while `at_once` sets load. A set is a colour sheet and the maps behind it. The pack with the highest priority comes first.
+2. `begin_detail`, then the loader runs `job.uploads` into the textures of `job.sheets`.
+3. `finish_detail(job, Loaded)`, or `Failed`: the pack stays ready with its small levels, and `retry_detail` gives the set again.
+
+Before the loader shows the levels it asks `holds(job.pack, job.ticket)`, because the pack can be evicted during the load. `sharp` tells whether all wanted packs that are loaded have all levels.
 
 ### Residency
 
@@ -215,7 +225,7 @@ A role says what the texels are, and the device chooses the format of the textur
 | `Pixels` | pixel art, sRGB with alpha, exact | `Rgba8Srgb` | `Rgba8Srgb` | `Rgba8Srgb` |
 
 - Each layer of a role is `Packed`, and `size` is 4 bytes for each texel of its levels.
-- The list can have two sections per layer. The first half has one section for each layer with the small levels: from the first level whose sides have at most 64 texels to the last. The second half has all levels. So a loader can show each texture early.
+- The list can have two sections per layer. The first half has one section for each layer with the small levels: from the first level whose sides have at most 64 texels to the last. The second half has all levels. So a loader can show each texture early. The bake puts the small levels into the file of the meshes, so a game starts without the file of the large ones.
 - The formats round in different ways, so the texels of a texture differ a little between devices. No rule of a game may depend on a texel that is read back from the GPU.
 
 ### Model, 60 bytes plus 12 per level of detail and 32 per socket

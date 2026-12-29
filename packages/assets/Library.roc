@@ -1780,8 +1780,9 @@ expect {
 			fresh_one = Library.restart(wanted.begin(job), config)
 			next = (fresh_one.indexed(two_packs) ?? fresh_one) |> want_of(1, pack_a, 1)
 			ended = next.finish(job, Ok({ clips: [7], data: [[]], textures: [70] }))
-			# The new library loads the same pack with the same steps.
-			begun = next.next().map_ok(|j| next.begin(j)).ok_or(next)
+			# One more step gives its job the ticket of the old job, if `restart` counts from the start.
+			more = next |> want_of(2, pack_b, 0)
+			begun = more.next().map_ok(|j| more.begin(j)).ok_or(more)
 			begun.state(pack_a) == Loading and begun.finish(job, Ok({ clips: [7], data: [[]], textures: [70] })).state(pack_a) == Loading
 				and ended.state(pack_a) == Absent and ended.next().map_ok(|j| (j.pack, j.free.clips, j.free.textures)) == Ok((1, [7], [70]))
 		}

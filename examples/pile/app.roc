@@ -43,8 +43,9 @@ import rocco.Show
 import rocco.RoccoWorker
 
 # Balls that drop into a box and pile up (README.md of this folder). The gameplay world runs in
-# a Web Worker (`Port`); the same script runs in a world on the main thread (`Inline`) and each
-# step compares what the two read. A cosmetic world holds chips that mirrors of the balls push.
+# a Web Worker (`Port`). The hash under the picture is of all that the game read from that world, so
+# a run with the world on the main thread shows the same one (tests/pile). A cosmetic world holds chips
+# that mirrors of the balls push.
 
 field_w : F32
 field_w = 800
@@ -129,11 +130,14 @@ Cue := [NoCue].{
 	index = |_| 0
 }
 
+# Where the gameplay world runs.
+Backend : Port
+
 # The worlds, the mirrors and the ball handles by serial number (modulo `ball_cap`), then the
-# entities and the numbers of the line under the picture.
+# entities and the numbers of the line under the picture. `trace` is the hash of all steps so far,
+# and `mark` the one of the last full second, which stays long enough for a reader.
 W : {
-	sim : Sim(Port),
-	reference : Sim(Inline),
+	sim : Sim(Backend),
 	fx : Sim(Inline),
 	mirror : Mirror,
 	handles : List(Phys.Body),
@@ -143,8 +147,8 @@ W : {
 	contacts : U64,
 	sparks : U64,
 	lost : U64,
-	different : U64,
-	compared : U64,
+	trace : U64,
+	mark : { step : U64, hash : U64 },
 }
 
 G : Game.World(W, Ev, Cue)
@@ -161,16 +165,10 @@ chips = |w, b, f| {
 	({ ..w, chips: a }, c)
 }
 
-sim_of : Game.Lens(W, Sim(Port), b, c)
+sim_of : Game.Lens(W, Sim(Backend), b, c)
 sim_of = |w, b, f| {
 	(a, c) = f(w.sim, b)
 	({ ..w, sim: a }, c)
-}
-
-reference_of : Game.Lens(W, Sim(Inline), b, c)
-reference_of = |w, b, f| {
-	(a, c) = f(w.reference, b)
-	({ ..w, reference: a }, c)
 }
 
 fx_of : Game.Lens(W, Sim(Inline), b, c)
@@ -217,8 +215,8 @@ new_ball = |s, n| {
 	(s1, got ?? Phys.Body.make(0, 0))
 }
 
-# The script of one gameplay world in step `tick`: the room, a new ball every `ball_every`
-# steps in place of the oldest, and a kick now and then. Both worlds run it.
+# The script of the gameplay world in step `tick`: the room, a new ball every `ball_every`
+# steps in place of the oldest, and a kick now and then.
 # A step with no kick or no oldest ball drives and removes `none`, which does nothing: an
 # `if` that gives `s` or `s.remove(..)` copied the body table of the world.
 script : Sim(b), U64, U64, List(Phys.Body) -> (Sim(b), Phys.Body)
@@ -260,9 +258,8 @@ chips_from = |g, i|
 # then every ball takes the pose of the view.
 script_step : W, U64 -> W
 script_step = |w, tick| {
-	{ sim, reference, fx, mirror, handles, spawned, balls: b, chips: c, contacts, sparks, lost, different, compared } = w
+	{ sim, fx, mirror, handles, spawned, balls: b, chips: c, contacts, sparks, lost, trace, mark } = w
 	(sim1, body) = script(sim, tick, spawned, handles)
-	(reference1, _) = script(reference, tick, spawned, handles)
 	fx1 = if (tick == 1) room(fx) else fx
 	add = tick % ball_every == 1
 	newest = if (add) body else handles.get(spawned % ball_cap) ?? body
@@ -274,7 +271,7 @@ script_step = |w, tick| {
 	ball = { at: body, serial: spawned, x: -100, y: -100, gone: !add }
 	(grown, _) = retired.spawn(ball)
 	b1 = Link.follow(grown, sim1)
-	{ sim: sim1, reference: reference1, fx: fx1, mirror, handles: handles1, spawned: spawned1, balls: b1, chips: c, contacts, sparks, lost, different, compared }
+	{ sim: sim1, fx: fx1, mirror, handles: handles1, spawned: spawned1, balls: b1, chips: c, contacts, sparks, lost, trace, mark }
 }
 
 play : G, Game.Ctx(Actions(Act)) -> G
@@ -283,38 +280,41 @@ play = |g, c| {
 	if (c.tick == 1) chips_from(next, 0) else next
 }
 
-# A number of the events of a world, the same for two equal lists.
-digest : Sim(b) -> U64
-digest = |s|
-	s.fold_events(
-		0,
-		|n, e|
-			match e {
-				Begin(p) => n.times_wrap(31).plus_wrap(1 + 7 * p.a.slot().to_u64() + 11 * p.b.slot().to_u64())
-				End(p) => n.times_wrap(31).plus_wrap(2 + 7 * p.a.slot().to_u64() + 11 * p.b.slot().to_u64())
-				Hit(p) => n.times_wrap(31).plus_wrap(3 + 7 * p.a.slot().to_u64() + 11 * p.b.slot().to_u64() + p.impulse.to_bits().to_u64())
-				# The pile has no joints.
-				Broke(_) => n
-			},
-	)
+# `hash` with one more number in it. The order counts.
+mixed : U64, U64 -> U64
+mixed = |hash, n| {
+	x = hash.bitwise_xor(n).times_wrap(0x9E37_79B9_7F4A_7C15)
+	x.bitwise_xor(x.shr_zf_wrap(29))
+}
 
-same_pose : Sim(Port), Sim(Inline), List(Phys.Body), U64 -> Bool
-same_pose = |a, b, handles, i|
-	if i < handles.len() {
-		body = handles.get(i) ?? Phys.Body.make(0, 0)
-		p = a.pose(body) ?? Phys.identity
-		q = b.pose(body) ?? Phys.identity
-		p.x.to_bits() == q.x.to_bits() and p.y.to_bits() == q.y.to_bits() and p.qz.to_bits() == q.qz.to_bits() and same_pose(a, b, handles, i + 1)
-	} else {
-		True
+mixed_event : U64, Phys.Event -> U64
+mixed_event = |hash, event|
+	match event {
+		Begin(p) => mixed(mixed(mixed(hash, 1), p.a.slot().to_u64()), p.b.slot().to_u64())
+		End(p) => mixed(mixed(mixed(hash, 2), p.a.slot().to_u64()), p.b.slot().to_u64())
+		Hit(p) => mixed(mixed(mixed(mixed(hash, 3), p.a.slot().to_u64()), p.b.slot().to_u64()), p.impulse.to_bits().to_u64())
+		# The pile has no joints.
+		Broke(_) => hash
 	}
 
-equal : W -> Bool
-equal = |p|
-	p.sim.view_step() == p.reference.view_step()
-		and (p.sim.hash(p.sim.view_step()) ?? 0) == (p.reference.hash(p.reference.view_step()) ?? 0)
-		and digest(p.sim) == digest(p.reference)
-		and same_pose(p.sim, p.reference, p.handles, 0)
+mixed_poses : U64, Sim(b), List(Phys.Body), U64 -> U64
+mixed_poses = |hash, s, handles, i|
+	match handles.get(i) {
+		Ok(body) => {
+			p = s.pose(body) ?? Phys.identity
+			mixed_poses(mixed(mixed(mixed(hash, p.x.to_bits().to_u64()), p.y.to_bits().to_u64()), p.qz.to_bits().to_u64()), s, handles, i + 1)
+		}
+		Err(_) => hash
+	}
+
+# `hash` with what the game reads from the world in this step: the step and the hash of its view, the
+# events, and the pose of each ball.
+traced : U64, Sim(b), List(Phys.Body) -> U64
+traced = |hash, s, handles| {
+	step = s.view_step()
+	seen = mixed(mixed(hash, step), s.hash(step) ?? 0)
+	mixed_poses(s.fold_events(seen, mixed_event), s, handles, 0)
+}
 
 count_hits : G, Game.Ctx(Actions(Act)), Phys.Event -> G
 count_hits = |g, _, event|
@@ -330,24 +330,14 @@ count_sparks = |g, _, event|
 		_ => g
 	}
 
-# The reference world takes its results of the step, and what the two worlds read is compared.
-# It never holds the game.
-compare : Game.Phase(W, Actions(Act), Ev, Cue, RoccoFrame.Lent)
-compare = Game.custom(
-	{
-		name: "compare",
-		turn: |w, x| ({ ..w, reference: Link.turn(w.reference, x.kind, {}) }, x),
-		ready: |w, x, _| (w, x, True),
-		run: |g, x, _| (g.edit(|w| compared_with(w, x.lost)), x),
-	},
-)
+# Puts what the game reads from the gameplay world into `trace`, and counts the lost results.
+trace_phase : Game.Phase(W, Actions(Act), Ev, Cue, RoccoFrame.Lent)
+trace_phase = Game.run_with("trace", |g, x, c| (g.edit(|w| traced_step(w, x.lost, c.tick)), x))
 
-compared_with : W, Bool -> W
-compared_with = |w, dropped| {
-	{ sim, reference, fx, mirror, handles, spawned, balls: b, chips: c, contacts, sparks, lost, different, compared } = w
-	(reference1, _) = reference.gate()
-	next = { sim, reference: reference1, fx, mirror, handles, spawned, balls: b, chips: c, contacts, sparks, lost: if (dropped) lost + 1 else lost, different, compared: compared + 1 }
-	if (equal(next)) next else { ..next, different: different + 1 }
+traced_step : W, Bool, U64 -> W
+traced_step = |w, dropped, tick| {
+	hash = traced(w.trace, w.sim, w.handles)
+	{ ..w, lost: if (dropped) w.lost + 1 else w.lost, trace: hash, mark: if (tick % 60 == 0) { step: tick, hash } else w.mark }
 }
 
 game : Game.Spec(W, Actions(Act), Ev, Cue, RoccoFrame.Lent)
@@ -359,21 +349,19 @@ game = {
 	stores: [Game.store("balls", balls), Game.store("chips", chips)],
 	phases: [
 		Loop.contacts("contacts", sim_of, count_hits),
-		compare,
+		trace_phase,
 		Bodies.follow("follow chips", chips, fx_of),
 		Game.run("play", play),
 		Bodies.drive("drive chips", chips, fx_of),
 		Mirror.phase("mirrors", mirror_of, fx_of, |w| w.sim, { layer: 1, mask: 1, report: True, take: dynamic_ball }),
 		Loop.seal("seal", sim_of),
-		Game.run("seal reference", |g, _| g.over(reference_of, |s| Link.seal(s, {}, {}).0)),
 		Loop.effects("chips", fx_of, count_sparks),
 	],
 	huds: [
 		Game.hud("contacts", |w| w.contacts),
 		Game.hud("sparks", |w| w.sparks),
 		Game.hud("lost", |w| w.lost),
-		Game.hud("different", |w| w.different),
-		Game.hud("compared", |w| w.compared),
+		Game.hud("mark", |w| w.mark.step),
 	],
 	merge: Actions.merge,
 }
@@ -389,10 +377,9 @@ start_of : Phys.Config, b -> Sim(b) where [b.caps : b -> Phys.Caps]
 start_of = |c, backend| Sim.start(c, backend) ?? crash "the world does not take this config"
 
 # The worlds at the start, with the port of the gameplay world.
-world : Port -> W
-world = |port| {
-	sim: start_of(config, port),
-	reference: start_of(config, Inline.new([])),
+world : Backend -> W
+world = |backend| {
+	sim: start_of(config, backend),
 	fx: start_of(fx_config, Inline.new([])),
 	mirror: Mirror.new(config.capacity),
 	handles: List.repeat(Phys.Body.make(0, 0), ball_cap),
@@ -402,8 +389,8 @@ world = |port| {
 	contacts: 0,
 	sparks: 0,
 	lost: 0,
-	different: 0,
-	compared: 0,
+	trace: 0,
+	mark: { step: 0, hash: 0 },
 }
 
 # Open the service of the physics worker, then start the world on its port.
@@ -446,14 +433,13 @@ view =
 				"p",
 				[attr("id", "hud")],
 				[
-					number("kit.game.user.compared", |m| "compared ${m.kit.game.user.compared.to_str()} "),
-					number("kit.game.user.different", |m| "different ${m.kit.game.user.different.to_str()} "),
+					number("kit.game.user.mark", |m| "step ${m.kit.game.user.mark.step.to_str()} hash ${m.kit.game.user.mark.hash.to_str()} "),
 					number("kit.game.user.lost", |m| "lost ${m.kit.game.user.lost.to_str()} "),
 					number("kit.game.user.contacts", |m| "contacts ${m.kit.game.user.contacts.to_str()} "),
 					number("kit.game.user.sparks", |m| "sparks ${m.kit.game.user.sparks.to_str()} "),
 					number("kit.game.user.balls", |m| "balls ${m.kit.game.user.balls.len().to_str()} "),
-					number("kit.game.user.compared", |m| "holds ${m.kit.game.user.sim.hold_count().to_str()} late ${m.kit.game.user.sim.late_count().to_str()} "),
-					number("kit.game.user.compared", |m| "mirrors ${m.kit.game.user.mirror.count().to_str()}"),
+					number("kit.game.user.mark", |m| "holds ${m.kit.game.user.sim.hold_count().to_str()} late ${m.kit.game.user.sim.late_count().to_str()} "),
+					number("kit.game.user.mark", |m| "mirrors ${m.kit.game.user.mirror.count().to_str()}"),
 				],
 			),
 			el("p", [attr("id", "note")], [Html.scope("kit.status", text_of(|m| note(m.kit)))]),

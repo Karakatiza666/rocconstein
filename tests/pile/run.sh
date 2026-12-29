@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # examples/pile in headless Chromium (SwiftShader): the gameplay world in a real Web Worker
-# gives the same bits as the world on the main thread, with the frame counters of the check host
-# (tests/pile/pile_web.mjs). A second run has 2 fixed steps a frame (step_ns 8333333, latency
+# gives the same bits as the world on the main thread (a second build of the example, with `Backend`
+# changed), with the frame counters of the check host (tests/pile/pile_web.mjs). A second run has 2 fixed steps a frame (step_ns 8333333, latency
 # Fixed(2)): a turn of more steps also allocates at most 2 times.
 # Usage: tests/pile/run.sh [checkout] [frames]. The checkout is a roc-boink checkout of the
 # commit in .roc-boink-version whose web hosts are built (`zig build host`), with its tools/ (node,
@@ -25,8 +25,20 @@ sed -e 's#"\.\./\.\./#"../../../#' \
 	-e 's/^fx_config = { \.\.Phys\.config(80), dims: D2, class: Cosmetic, events_cap: 128 }$/fx_config = { ..Phys.config(80), dims: D2, class: Cosmetic, events_cap: 128, step_ns: 8333333 }/' \
 	examples/pile/app.roc > .tmp/pile/two/app.roc
 [ "$(grep -c '8333333' .tmp/pile/two/app.roc)" = 3 ] || { echo "pile: the 2-step copy did not change step_ns in 3 places" >&2; exit 1; }
-for name in pile two; do
-	app=$([ $name = pile ] && echo examples/pile/app.roc || echo .tmp/pile/two/app.roc)
+# The copies with the gameplay world on the main thread.
+on_main() { # <app> <folder>
+	mkdir -p ".tmp/pile/$2"
+	sed -e 's#"\.\./\.\./packages#"../../../packages#' -e 's#"\.\./\.\./\.tmp#"../../../.tmp#' \
+		-e 's/^Backend : Port$/Backend : Inline/' -e '/^import worker\.Port$/d' \
+		-e 's/world(Port\.new(0))/world(Inline.new([]))/' \
+		-e 's/^\tport = RoccoWorker/\t_ = RoccoWorker/' -e 's/^\tOk(world(port))$/\tOk(world(Inline.new([])))/' \
+		"$1" > ".tmp/pile/$2/app.roc"
+	[ "$(grep -c 'world(Inline.new(\[\]))' ".tmp/pile/$2/app.roc")" = 2 ] && grep -q '^Backend : Inline$' ".tmp/pile/$2/app.roc" || { echo "pile: the copy $2 is not on the main thread" >&2; exit 1; }
+}
+on_main examples/pile/app.roc main
+on_main .tmp/pile/two/app.roc two-main
+for name in pile two main two-main; do
+	app=$([ $name = pile ] && echo examples/pile/app.roc || echo ".tmp/pile/$name/app.roc")
 	# -j1: nightly-2026-12-16 can segfault when its threads lower with --specialize=yes.
 	out=$(cd .tmp && "$roc" build -j1 --specialize=yes --opt=speed --target=wasm32 --wasm-stack-size=1048576 --no-cache --output="$root/.tmp/pile/$name.wasm" "$root/$app" 2>&1) || true
 	grep -q '^0 errors and 0 warnings' <<< "$out" || { echo "$out" >&2; echo "pile: $app did not build" >&2; exit 1; }
@@ -34,7 +46,7 @@ done
 export PW="$boink/tools/playwright/node_modules/playwright/index.mjs" PLAYWRIGHT_BROWSERS_PATH="$boink/tools/ms-playwright"
 fails=0
 echo "== 1 step a frame"
-"$node" tests/pile/pile_web.mjs "$boink" .tmp/pile/pile.wasm "$frames" 1 || fails=$((fails + 1))
+"$node" tests/pile/pile_web.mjs "$boink" .tmp/pile/pile.wasm .tmp/pile/main.wasm "$frames" 1 || fails=$((fails + 1))
 echo "== 2 steps a frame"
-"$node" tests/pile/pile_web.mjs "$boink" .tmp/pile/two.wasm "$frames" 2 || fails=$((fails + 1))
+"$node" tests/pile/pile_web.mjs "$boink" .tmp/pile/two.wasm .tmp/pile/two-main.wasm "$frames" 2 || fails=$((fails + 1))
 [ "$fails" = 0 ] || { echo "pile: $fails runs failed" >&2; exit 1; }

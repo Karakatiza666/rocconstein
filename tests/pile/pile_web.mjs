@@ -1,8 +1,9 @@
 // examples/pile in headless Chromium with WebGPU (SwiftShader), on a check build of the
 // roc-boink web host. Run by tests/pile/run.sh:
-//   node pile_web.mjs <roc-boink checkout> <app.wasm> <frames> [steps]
-// Checks: the gameplay world in a real Web Worker and the world on the main thread read the
-// same view, hash, events and poses in every step; no result is lost; the mirrors and the
+//   node pile_web.mjs <roc-boink checkout> <app.wasm> <main.wasm> <frames> [steps]
+// <main.wasm> is the same game with its gameplay world on the main thread.
+// Checks: both games read the same views, hashes, events and poses, by the hash of all steps that
+// each shows for every 60th step; no result is lost; the mirrors and the
 // cosmetic world run; a turn posts at most once for each step, and a turn with a render pass
 // is a vsync turn; at most 2 allocations a turn (the model box and the reports list of the check
 // host) and the command list keeps its place; no page error. Logged: the steps, the holds and
@@ -14,9 +15,9 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { copyProbe, copyChecks, catchUp } from '../copies/web.mjs';
 
-const [boink, wasm] = process.argv.slice(2, 4).map((f) => path.resolve(f));
-const FRAMES = Number(process.argv[4] ?? 2000);
-const STEPS = Number(process.argv[5] ?? 1);
+const [boink, wasm, onMain] = process.argv.slice(2, 5).map((f) => path.resolve(f));
+const FRAMES = Number(process.argv[5] ?? 2000);
+const STEPS = Number(process.argv[6] ?? 1);
 const { browserEnv } = await import(path.join(boink, 'scripts/browser-env.mjs'));
 const { present } = await import(path.join(boink, 'tests/e2e/gpu_present.mjs'));
 const { chromium } = await import(process.env.PW);
@@ -30,7 +31,7 @@ function check(ok, what) {
 
 const server = http.createServer((req, res) => {
   const p = new URL(req.url, 'http://x').pathname;
-  const file = p === '/' ? path.join(dir, 'index.html') : p === '/app.wasm' ? wasm : /^\/[a-z-]+\.js$/.test(p) ? path.join(dir, p.slice(1)) : null;
+  const file = p === '/' ? path.join(dir, 'index.html') : p === '/app.wasm' ? (req.headers.referer?.endsWith('?main') ? onMain : wasm) : /^\/[a-z-]+\.js$/.test(p) ? path.join(dir, p.slice(1)) : null;
   try {
     res.writeHead(200, { 'content-type': { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' }[path.extname(file || '')] ?? 'text/html', 'cache-control': 'no-store' }).end(readFileSync(file));
   } catch {
@@ -128,6 +129,16 @@ function probe(steps) {
   };
 }
 
+// An init script: the hash that the line under the picture shows for each 60th step.
+function marks() {
+  window.marks = {};
+  const read = () => {
+    const m = document.getElementById('hud')?.textContent.match(/step (\d+) hash (\d+)/);
+    if (m && m[1] !== '0') window.marks[m[1]] = m[2];
+  };
+  new MutationObserver(read).observe(document, { subtree: true, childList: true, characterData: true });
+}
+
 const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu'], env: browserEnv() });
 const page = await browser.newPage({ viewport: { width: 820, height: 760 } });
 const errors = [];
@@ -138,13 +149,14 @@ page.on('worker', () => workers++);
 await page.addInitScript(present);
 await page.addInitScript(probe, STEPS);
 await page.addInitScript(copyProbe);
+await page.addInitScript(marks);
 await page.goto(url);
 const text = (id) => page.evaluate((id) => document.getElementById(id)?.textContent ?? '', id);
 const hud = async () => Object.fromEntries(((await text('hud')).match(/[a-z]+ \d+/g) ?? []).map((s) => s.split(' ')).map(([k, v]) => [k, Number(v)]));
 const counts = (l) => [...l.reduce((m, v) => m.set(v, (m.get(v) ?? 0) + 1), new Map())].sort((a, b) => b[1] - a[1]);
 
 // Warm-up: until the balls are recycled (more than 40 spawns of 15 steps).
-check(await until(async () => (await hud()).compared > 700, 120000), `700 steps of warm-up (${await text('hud')}, note "${await text('note')}")`);
+check(await until(async () => (await hud()).step > 700, 120000), `700 steps of warm-up (${await text('hud')}, note "${await text('note')}")`);
 await page.evaluate(() => window.probeStats(100));
 const before = await hud();
 const t0 = Date.now();
@@ -167,8 +179,7 @@ console.log(`hud after ${JSON.stringify(after)}`);
 console.log(`${n} turns in ${secs.toFixed(1)} s: ${vsync.length} with draws, ${quiet.length} without; posts per turn ${JSON.stringify(counts(c.list.map((t) => t.posts)))}`);
 console.log(`allocations per turn ${JSON.stringify(counts(c.list.map((t) => t.allocs)).slice(0, 12))}, mean ${(c.list.reduce((s, t) => s + t.allocs, 0) / n).toFixed(1)}; drawing turns ${JSON.stringify(counts(vsync.map((t) => t.allocs)).slice(0, 6))}; arrival turns ${JSON.stringify(counts(quiet.map((t) => t.allocs)).slice(0, 6))}`);
 console.log(`counters ${JSON.stringify(stats)}, list places ${c.places.length}`);
-check(after.compared > before.compared, `steps ran (${after.compared - before.compared})`);
-check(after.different === 0, `the Worker world and the main-thread world read the same bits (different ${after.different})`);
+check(after.step > before.step, `steps ran (${after.step - before.step})`);
 check(after.lost === 0, `no lost result (${after.lost})`);
 check(after.contacts > before.contacts, `gameplay contacts (${after.contacts})`);
 check(after.sparks > 0, `cosmetic events (${after.sparks})`);
@@ -186,6 +197,25 @@ check(errors.length === 0, `no page error (${errors.slice(0, 3).join('; ')})`);
 await copyChecks(page, check, 'pile');
 // T3: a turn after a stall of 100 ms (6 steps owed, 4 run).
 await catchUp(page, check, 'pile', 100);
+
+// The same game with its gameplay world on the main thread, up to the last step that the first one showed.
+const worker = await page.evaluate(() => window.marks);
+await page.close();
+const last = Math.max(...Object.keys(worker).map(Number));
+const other = await browser.newPage({ viewport: { width: 820, height: 760 } });
+other.on('pageerror', (e) => errors.push(e.message));
+await other.addInitScript(present);
+await other.addInitScript(marks);
+await other.goto(`${url}?main`);
+const seen = () => other.evaluate(() => window.marks);
+check(await until(async () => Object.keys(await seen()).some((s) => Number(s) >= last), last * 100 + 30000), `the game on the main thread reached step ${last}`);
+const main = await seen();
+const both = Object.keys(worker).filter((s) => s in main);
+const different = both.filter((s) => worker[s] !== main[s]);
+check(both.length > 10 && both.some((s) => Number(s) > 700), `both games showed ${both.length} of the same steps`);
+check(different.length === 0, `the world in the Worker and the world on the main thread read the same bits (different at steps ${JSON.stringify(different.slice(0, 5))})`);
+check(new Set(both.map((s) => main[s])).size === both.length, 'each of these steps has a hash of its own');
+check(errors.length === 0, `no page error in both games (${errors.slice(0, 3).join('; ')})`);
 
 await browser.close();
 server.close();

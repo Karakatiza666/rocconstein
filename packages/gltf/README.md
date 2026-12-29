@@ -7,8 +7,11 @@ The package has no effects and imports no platform. So a worker can bake a mod, 
 ```roc
 import gltf.Bake
 
-baked = Bake.pack({ name: "yard", folder: "art/yard", files: [{ path: "art/yard/crate.glb", bytes }], options: {} })
+input = { name: "yard", folder: "art/yard", files: [{ path: "art/yard/crate.glb", bytes }], options: {} }
+baked = Bake.pack(input, [])
 ```
+
+The second argument has the outputs of the encoders for `Bake.runs(input)`, in the same order. The asset plugin gets them from the tool `boink-pack`. With `[]` the pack works in the same way and its meshes and animations are about five times as large.
 
 | Result | Meaning |
 | --- | --- |
@@ -60,6 +63,20 @@ A walk that stays in place has a speed at which its feet do not slide. The bake 
 - The clip moves the model itself, or nothing walks in it.
 
 The speed of a foot on the ground is not even, so the pace is a middle value. The walk and the run of the knight in `examples/cove` have 0.9 m/s and 4.4 m/s.
+
+## Precision
+
+An encoder rounds meshes and animations by less than a player sees, so there is no option for it. A file with data (`.bin`, `.json`) keeps its exact bytes: take a collision mesh from there and not from a model.
+
+| Value | Step |
+| --- | --- |
+| Position | A power of two, 1/4,096 to 1/8,192 of the size of the model, and at most 1/512 m for a model below 64 m. So parts of a kit whose edges are at multiples of a power of two meet exactly |
+| Normal | 10 bits for each of its two numbers |
+| Texture coordinate | A quarter of a texel of the largest map, or 1/65,536 of the rectangle that the material uses |
+| Joint, colour, weight | Exact |
+| Pose | As coarse as the vertices allow: none of them moves by more than 1/4,096 of the size of the model, plus the rounding of the keys. A loop ends in the pose in which it starts |
+
+The encoder sorts the vertices and triangles of a model. Those of glass keep their order.
 
 ## Limits
 

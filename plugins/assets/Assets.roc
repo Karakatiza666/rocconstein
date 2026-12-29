@@ -2,7 +2,7 @@ import assets.Pack
 import gltf.Bake
 import gltf.Gltf
 import gltf.Names
-import plugin.BoinkPlugin exposing [Batch, Config, Diag, Emitted, Env, Plugin]
+import plugin.BoinkPlugin exposing [Batch, Config, Diag, Emitted, Env, Op, Plugin]
 
 ## Each folder in `art/` with models, sprites and sounds becomes a pack, and a Roc module with a
 ## constant for each asset: `art/yard/crate.glb` is `Yard.crate`. README.md has the rules.
@@ -22,8 +22,9 @@ Assets :: [].{
 	plugin : Plugin(Assets.Options, Assets.Options)
 	plugin = {
 		name: "packs",
-		version: "1",
+		version: "2",
 		configure: configure,
+		needs: |options, batch| Ok(runs_of(options, batch)),
 		emit: emit,
 		join: join,
 	}
@@ -46,18 +47,26 @@ batch_of = |folder, file| match file.drop_prefix("${folder}/").split_on("/") {
 	_ => folder
 }
 
+input_of : Assets.Options, Batch -> Bake.Input
+input_of = |options, batch| { name: Names.value(batch.name.split_on("/").last() ?? ""), folder: batch.name, files: batch.files, options: { files: options.?files ?? [], page: options.?page ?? 1024 } }
+
+# The encoders of the plugin runner make the meshes and animations small. `emit` tells what is
+# wrong with a file.
+runs_of : Assets.Options, Batch -> List(Op)
+runs_of = |options, batch| Bake.runs(input_of(options, batch)).map(|{ args, input }| { tool: "boink-pack", args, input })
+
 emit : Assets.Options, Batch, List(List(U8)) -> Try(Emitted, List(Diag))
-emit = |options, batch, _results| {
+emit = |options, batch, results| {
 	settings = options.?files ?? []
 	missing = settings.keep_if(|s| batch_of(folder_of(options), s.file) == batch.name and !batch.files.any(|f| f.path == s.file))
 	if !missing.is_empty() {
 		return Err(missing.map(|s| diag(Error, "", "The option `files` names `${s.file}`, which does not exist.")))
 	}
-	name = Names.value(batch.name.split_on("/").last() ?? "")
-	if name == "" {
+	input = input_of(options, batch)
+	if input.name == "" {
 		return Err([diag(Error, "", "The name of the folder `${batch.name}` has no letter or digit of ASCII.")])
 	}
-	match Bake.pack({ name, folder: batch.name, files: batch.files, options: { files: settings, page: options.?page ?? 1024 } }) {
+	match Bake.pack(input, results) {
 		Err(problems) => Err(problems.map(|p| diag(Error, p.file, p.text)))
 		Ok(packed) => Ok({
 			files: packed.files,

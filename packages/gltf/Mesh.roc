@@ -121,6 +121,20 @@ Mesh :: [].{
 		)
 	}
 
+	## An extent for positions up to `size`: 32,767 steps of a power of two. The steps start at the
+	## origin of a model, so points at multiples of a power of two are exact in models of all sizes.
+	extent_for : F64 -> F32
+	extent_for = |size| {
+		var $extent = 32767.F64
+		while $extent < size {
+			$extent = $extent * 2
+		}
+		while $extent / 2 >= size and $extent > smallest_extent {
+			$extent = $extent / 2
+		}
+		$extent.to_f32_wrap()
+	}
+
 	## The indices of the parts, which count from the first vertex of the model.
 	indices : List(Mesh.Part) -> List(U8)
 	indices = |parts| {
@@ -134,6 +148,9 @@ Mesh :: [].{
 		).0
 	}
 }
+
+smallest_extent : F64
+smallest_extent = 0.000001
 
 word : List(U8), U32 -> List(U8)
 word = |out, w| out.append(w.to_u8_wrap()).append(w.shr_zf_wrap(8).to_u8_wrap()).append(w.shr_zf_wrap(16).to_u8_wrap()).append(w.shr_zf_wrap(24).to_u8_wrap())
@@ -389,6 +406,9 @@ unorm = |x| (x.max(0).min(1) * 65535 + 0.5).to_u32_wrap()
 expect [-2.F64, -1, -0.5, 0, 0.5, 1, 2].map(snorm) == [32769, 32769, 49152, 0, 16384, 32767, 32767]
 
 expect [-1.F64, 0, 0.5, 1, 2].map(unorm) == [0, 0, 32768, 65535, 65535]
+
+# The steps are powers of two, also for a model without a size.
+expect [32767.F64, 32768, 2, 0.9].map(Mesh.extent_for) == [32767, 65534, 3.9998779296875, 0.999969482421875] and Mesh.extent_for(0) > 0
 
 # The axes, a diagonal below, and a normal without a length.
 expect [{ x: 0, y: 0, z: 2 }, { x: 3, y: 0, z: 0 }, { x: 0, y: 0, z: -1 }, { x: 1, y: -1, z: -2 }, { x: 0, y: 0, z: 0 }].map(fold_normal) == [(0, 0), (1, 0), (1, 1), (0.75, -0.75), (0, 0)]

@@ -22,6 +22,10 @@ Files :: { file : U32, bytes : List(U8), seen : List({ id : Str, section : Pack.
 		if (packed.len() + part.len() // 20 < part.len()) store(f, packed, part.len(), Deflate) else store(f, part, part.len(), Raw)
 	}
 
+	## Store a slice of the encoders (`Encode`), which gives `size` bytes.
+	encoded : Files, List(U8), U64 -> (Files, Pack.Section)
+	encoded = |f, part, size| store(f, part, size, Packed)
+
 	## Store a PNG or a JPEG with `size` bytes of pixels.
 	picture : Files, List(U8), U64 -> (Files, Pack.Section)
 	picture = |f, part, size| {

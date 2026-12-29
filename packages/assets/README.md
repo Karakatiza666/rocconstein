@@ -164,6 +164,8 @@ A `Packed` section starts with one byte for the kind of the coder and one byte f
 | 6 | sound |
 | 7 | heights of a terrain |
 
+The sections of kind 4 for `Vertices`, `Skinned` and `Indices` of a pack overlap: each vertex block needs the triangles, so it lies around the section of the indices, and the file has the triangles once. Each section still decodes without the others.
+
 ### Block, 40 bytes
 
 | Field | Type | Meaning |

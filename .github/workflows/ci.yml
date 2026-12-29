@@ -2,7 +2,8 @@
 # the pinned Roc nightly (.roc-version), one matrix entry per package; the checks of the whole
 # repository; the GPU twin check (tests/gpu); one browser check per entry of the web matrix on a
 # web host built from the pinned roc-boink commit (.roc-boink-version); the copy check
-# (tests/copies) and its mutants; and naga on every committed .wgsl file.
+# (tests/copies) and its mutants; and naga on the WGSL that a game compiles (tests/shaders), which
+# covers every committed .wgsl file.
 name: ci
 on:
   push:
@@ -70,7 +71,7 @@ jobs:
         run: |
           set -euo pipefail
           pin=$(cat .roc-version)
-          for f in packages/*/main.roc examples/prophunt/hunt/main.roc examples/prophunt3d/hunt3/main.roc examples/rays/field/main.roc tests/gpu/main.roc tests/interop/main.roc tests/determinism/platform/main.roc tests/determinism/app.roc tests/copies/platform/main.roc tests/copies/app.roc; do
+          for f in packages/*/main.roc examples/prophunt/hunt/main.roc examples/prophunt3d/hunt3/main.roc examples/rays/field/main.roc tests/gpu/main.roc tests/shaders/main.roc tests/interop/main.roc tests/determinism/platform/main.roc tests/determinism/app.roc tests/copies/platform/main.roc tests/copies/app.roc; do
             grep -qF "roc: \"$pin\"" "$f" || { echo "$f does not pin $pin" >&2; exit 1; }
           done
       - name: Fetch roc-boink at its pin
@@ -189,17 +190,10 @@ jobs:
       - name: Install naga
         if: steps.cache.outputs.cache-hit != 'true'
         run: cargo install naga-cli --version "$NAGA_VERSION" --locked
-      - name: naga on every committed .wgsl
+      - name: Fetch Roc
+        run: scripts/fetch-roc.sh
+      - name: naga on each WGSL module of the packages, with every committed .wgsl in one
         run: |
           set -euo pipefail
           naga --version | grep -qF "$NAGA_VERSION"
-          files=$(git ls-files '*.wgsl')
-          if [ -z "$files" ]; then
-            echo "no .wgsl"
-            exit 0
-          fi
-          out=$(mktemp -d)
-          while IFS= read -r f; do
-            echo "== $f"
-            naga "$f" "$out/$(echo "$f" | tr / _).spv"
-          done <<< "$files"
+          python3 -I tests/shaders/run.py --roc tools/roc/roc

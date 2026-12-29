@@ -228,7 +228,7 @@ that are its own: its pipelines, buffers and GPU stores.
 | `copies` | `tests/copies/run.sh x64 wasm32` (a turn copies no game state) and `python3 -I tests/copies/mutants.py` (each copy it lists must fail it) |
 | `gpu-twin` | `tests/gpu/run.sh`: each WGSL kernel of a case gives the buffers of its Roc twin |
 | `web` | a matrix with one entry per browser check, on a web host built from the pinned roc-boink checkout: `b0` (the pass criteria of `examples/rocks`), `prophunt`, `prophunt3d`, `solid` (the depth test of `examples/solid`), `phys`, `pile`, `sparks`, `fluid`, `smoke`, `cloth`, `crowd`, `rays`, `cull` (the indirect draws of `cull`) |
-| `naga` | `naga` on every committed `.wgsl` file |
+| `naga` | `python3 -I tests/shaders/run.py`: `naga` on each WGSL module that the packages give to a game (a render fragment with its prelude, each kernel). A committed `.wgsl` file in none of them fails by name |
 
 Each browser check except `phys` also runs the copy checks of `tests/copies/web.mjs`: the bytes of
 each turn with at most 2 allocations are below a bound of the check, and so is the largest single
@@ -255,6 +255,7 @@ F32 differs by no more than rounding explains (`tests/gpu/steps.mjs`).
 | a twin case | one `dbg` line in the module of its package |
 | a twin module for a new package | the new `<Name>Cases.roc`, and its name and dependency in `tests/gpu/main.roc` |
 | a package | nothing: the `package` matrix finds its folder |
+| a shader | nothing, if its package's `kit` or kernel list in `tests/shaders/Shaders.roc` has it; else one `expect` there |
 | a browser check of an example | `tests/<name>/run.sh`, and one line in the `web` matrix of `.github/workflows/ci.yml` |
 
 `tests/determinism/run.sh [x64] [arm64] [wasm32]` checks that the CPU world gives the same bits on

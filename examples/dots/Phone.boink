@@ -1,0 +1,73 @@
+<script lang="roc">
+import core.Ctx
+import core.Frame
+import core.Io
+import core.Lens
+import rocco.Kit
+import Dots
+import Words
+
+# The page of android.roc: the surface of the game, and a menu above it while the game does not run.
+Model : { kit : K }
+
+K : Kit(Dots.W, Dots.Act, Dots.Ev, Dots.Cue)
+
+init! : Str, Ctx(Model) => Model
+init! = |_, ctx| { kit: Kit.start!(ctx, Dots.spec, whole) }
+
+# A button of a language: the game keeps the language, and a task makes its texts again. A frame does
+# not wake `when!`, so the task cannot wait for the change in the game.
+speak! : Ctx(Model), Str => {}
+speak! = |ctx, code| {
+	Frame.tell!(ctx, code)
+	ctx.latest!("words", |io| translate!(io, Words.Language.of_code(code)))
+}
+
+translate! : Io(Model), Words.Language => Try({}, [Canceled])
+translate! = |io, language| {
+	k = io.focus(whole)
+	match Kit.words!(k, Dots.spec, |key| language.text(key)) {
+		Ok({}) => {}
+		Err(why) => k.write!(|x| { ..x, fault: why })
+	}
+	Ok({})
+}
+
+status : K -> Str
+status = |k|
+	match k.status {
+		Loading(_) => "…"
+		Ready => k.fault
+		Failed(why) => why
+	}
+
+said : K, Str -> Str
+said = |k, key| k.world().language.text(key)
+
+title : K -> Str
+title = |k| if (k.paused) said(k, "paused") else if (k.world().part == Over) said(k, "over") else "DOTS"
+
+play : K -> Str
+play = |k| said(k, if (k.paused) "resume" else if (k.world().part == Over) "again" else "play")
+</script>
+
+<script public lang="roc">
+whole : Lens(Model, Kit(Dots.W, Dots.Act, Dots.Ev, Dots.Cue))
+whole = Lens.new(|m| m.kit, |m, f| { kit: f(m.kit) })
+</script>
+
+<column width={Fill} height={Fill}>
+	{#if Dots.menu_open(kit)}
+		<row spacing={8} padding={All(8)} align={Center}>
+			<text text-style={TitleLarge}>{title(kit)}</text>
+			<text id="status">{status(kit)}</text>
+			{#if kit.status == Ready}
+				<button id="play" onclick={|_, ctx| Frame.tell!(ctx, "play")}>{play(kit)}</button>
+				<button variant={Text} onclick={|_, ctx| speak!(ctx, "en")}>English</button>
+				<button variant={Text} onclick={|_, ctx| speak!(ctx, "ar")}>العربية</button>
+				<button variant={Text} onclick={|_, ctx| speak!(ctx, "hi")}>हिन्दी</button>
+			{/if}
+		</row>
+	{/if}
+	<gpu-surface name="dots" height={Fill} />
+</column>

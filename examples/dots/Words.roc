@@ -19,10 +19,11 @@ Words :: [].{
 			Book.icon("b", ButtonB),
 			Book.icon("cross", Cross),
 			Book.icon("stick", Stick),
+			Book.icon("menu", Menu),
 		],
 		fonts: [{ name: "bold", source: Host({ family: "system-ui, sans-serif", weight: 700, chars: FromWords }), px: 48, spread: 6 }],
 		inks: [{ name: "bold", font: "bold", outline: 0.09, outline_colour: 0xFF25_1418, soft: 0, min_px: 0, max_px: 0 }],
-		words: ["score", "wave", "help_keys", "help_pad"].map(|key| { key, font: "bold" }),
+		words: ["score", "wave", "help_keys", "help_pad", "help_touch"].map(|key| { key, font: "bold" }),
 	}
 
 	bold : Book.InkId
@@ -39,6 +40,9 @@ Words :: [].{
 
 	help_pad : Book.Word
 	help_pad = Book.word(Words.book, "help_pad")
+
+	help_touch : Book.Word
+	help_touch = Book.word(Words.book, "help_touch")
 
 	ship : Book.Image
 	ship = Book.image(Words.book, "ship")
@@ -71,6 +75,10 @@ Words :: [].{
 	cross : Book.Image
 	cross = Book.image(Words.book, "cross")
 
+	## The sign of the pause on a touch screen.
+	menu : Book.Image
+	menu = Book.image(Words.book, "menu")
+
 	Language := [English, Arabic, Hindi].{
 		is_eq : _
 
@@ -99,6 +107,7 @@ Words :: [].{
 			"wave" => "Wave {n}"
 			"help_keys" => "Arrows to move, Space to shoot 🚀"
 			"help_pad" => "{stick} to move, {fire} to shoot 🚀"
+			"help_touch" => "Drag left to move, hold right to shoot 🚀"
 			"play" => "Play"
 			"again" => "Play again"
 			"resume" => "Resume"
@@ -115,6 +124,7 @@ arabic = |key|
 		"wave" => "الموجة {n}"
 		"help_keys" => "الأسهم للحركة والمسافة للإطلاق"
 		"help_pad" => "{stick} للحركة و {fire} للإطلاق"
+		"help_touch" => "اسحب يسارًا للحركة واضغط يمينًا للإطلاق"
 		"play" => "ابدأ"
 		"again" => "العب مرة أخرى"
 		"resume" => "متابعة"
@@ -130,6 +140,7 @@ hindi = |key|
 		"wave" => "लहर {n}"
 		"help_keys" => "चलने के लिए तीर, दागने के लिए स्पेस"
 		"help_pad" => "{stick} से चलें, {fire} से दागें"
+		"help_touch" => "चलने के लिए बाएँ खींचें, दागने के लिए दाएँ दबाएँ"
 		"play" => "खेलें"
 		"again" => "फिर से खेलें"
 		"resume" => "जारी रखें"

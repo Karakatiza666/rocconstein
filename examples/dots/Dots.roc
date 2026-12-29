@@ -5,6 +5,7 @@ import input.Bindings
 import input.Mapper
 import input.Menu
 import input.Rumble
+import input.Touch
 import rb.Game
 import rb.Near
 import rb.Out
@@ -190,6 +191,9 @@ keys = Bindings.new(
 				Binding.on(Fire, Trigger(Right)),
 				Binding.on(Pause, Key(Escape)).pressed(),
 				Binding.on(Pause, Pad(Start)).pressed(),
+				Binding.on(Pause, Area(0)).pressed(),
+				Binding.on(Move, Area(1)),
+				Binding.on(Fire, Area(2)),
 			],
 		},
 		{
@@ -209,7 +213,15 @@ keys = Bindings.new(
 			],
 		},
 	],
-)
+).with_areas(touch)
+
+# On a touch screen: the corner with the pause sign, a joystick at the left and a button at the right.
+touch : List(Touch.Area)
+touch = [
+	{ x: 0.88, y: 0, width: 0.12, height: 0.2, kind: Press },
+	{ x: 0, y: 0, width: 0.5, height: 1, kind: Joystick({ radius: 48, floating: True }) },
+	{ x: 0.5, y: 0, width: 0.5, height: 1, kind: Press },
+]
 
 menu_layer : Bindings.Layer
 menu_layer = keys.layer("menu")
@@ -361,7 +373,9 @@ rain = |all, i, n, dice| {
 # ------------------------------------------------------------ picture
 
 show : Dots.W, Show -> Show
-show = |w, s|
+show = |w, s| {
+	# Read before the chain: a read of `s` inside of it makes each turn copy the frame.
+	(device, size) = (s.device(), s.size())
 	s.eye(Field(Things.field))
 		.sprites(5, w.stars)
 		.sprites(4, w.sparks)
@@ -369,9 +383,10 @@ show = |w, s|
 		.sprites(2, w.rocks)
 		.sprites(1, w.ships)
 		.sprites(0, w.pops)
-		.show_as(Words.fire, fire_button(s.device()))
-		.hud({ score: w.score, lives: w.lives, wave: w.wave, part: w.part, device: s.device(), size: s.size() }, hud)
+		.show_as(Words.fire, fire_button(device))
+		.hud({ score: w.score, lives: w.lives, wave: w.wave, part: w.part, device, size }, hud)
 		.music(song)
+}
 
 # The button that shoots, on the gamepad in the hands of the player.
 fire_button : Mapper.Device -> Book.Image
@@ -391,12 +406,14 @@ hud = |pen, { score, lives, wave, part, device, size }|
 	} else {
 		(width, height) = (size.width.to_f32() / size.scale, size.height.to_f32() / size.scale)
 		figure = |n| { value: n.to_i64_wrap(), decimals: 0, plus: False }
-		p1 = hearts(pen, lives, width - 26)
+		(pen0, right) = if (device == Touch) (pen.sprite({ image: Words.menu, w: 30, h: 30, tint: 0xFFFF_FFFF }, { x: width - 28, y: 26, angle: 0 }), width - 76) else (pen, width - 26)
+		p1 = hearts(pen0, lives, right)
 			.count(Words.score, figure(score), { ink: Words.bold, size: 24, unit: Px, colour: 0xFFFF_FFFF, align: Start }, { x: 16, y: 34, z: 0 })
 			.count(Words.wave, figure(wave), { ink: Words.bold, size: 16, unit: Px, colour: 0xFFDC_CBC0, align: Middle }, { x: width / 2, y: 30, z: 0 })
 		if part == Play and wave == 1 {
 			help = match device {
 				Gamepad(_, _) => Words.help_pad
+				Touch => Words.help_touch
 				_ => Words.help_keys
 			}
 			p1.text(help, { ink: Words.bold, size: 18, unit: Px, colour: 0xFFFF_FFFF, align: Middle }, { x: width / 2, y: height - 20, z: 0 })

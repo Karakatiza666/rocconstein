@@ -222,17 +222,26 @@ get_then_update = |g| match g.read(|w| w.a.get(w.first)) {
 	Err(_) => g
 }
 
+read_after_chain_start : G -> G
+read_after_chain_start = |g| g.over(a_of, bump).edit(|w| { ..w, sum: g.read(|w2| w2.sum) + 1 }) # finds: L6
+
+read_before_chain : G -> G
+read_before_chain = |g| {
+	sum = g.read(|w| w.sum)
+	g.over(a_of, bump).edit(|w| { ..w, sum: sum + 1 })
+}
+
 spec : (G -> G) -> Game.Spec(W, {}, Ev, Cue, {})
 spec = |go| { step_ns: 16666667, max_steps: 1, events: 16, cues: { room: 16, window: 0 }, stores: [], phases: [Game.run("go", |g, _| go(g))], huds: [], merge: |a, _| a }
 
 # Top-level constants: a spec that a turn builds allocates.
 specs : List(Game.Spec(W, {}, Ev, Cue, {}))
-specs = [fold_world_same, fold_world_other, fold_world_changes_b, fold_world_update, fold_world_helper, fold_world_list, fold_kept, for_world_list, kept_then_changed, kept_then_updated, kept_then_edited, kept_list, kept_in_change, kept_record, kept_pair, kept_into_field, second_reference, over_with_same, read_in_change, empty_concat, room_concat, headed_concat, other_in_change, over_with_other, last_use_before, other_kept, scalar_edit_kept, numbers_first, fold_emits, fold_scalars, fold_literal, spawn_loop, get_then_update].map(spec)
+specs = [fold_world_same, fold_world_other, fold_world_changes_b, fold_world_update, fold_world_helper, fold_world_list, fold_kept, for_world_list, kept_then_changed, kept_then_updated, kept_then_edited, kept_list, kept_in_change, kept_record, kept_pair, kept_into_field, second_reference, over_with_same, read_in_change, empty_concat, room_concat, headed_concat, other_in_change, over_with_other, last_use_before, other_kept, scalar_edit_kept, numbers_first, fold_emits, fold_scalars, fold_literal, spawn_loop, get_then_update, read_after_chain_start, read_before_chain].map(spec)
 
 Model : { game : Game.State(W, {}, Ev, Cue), now : U64 }
 
 main : App(Model)
-main = App.{ cases: 33, init, turn }
+main = App.{ cases: 35, init, turn }
 
 init : U64, U64 -> Model
 init = |_, n| {

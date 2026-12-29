@@ -27,6 +27,9 @@ CONTAINERS = {"Store", "List", "Sim", "Near", "Owners", "Events", "Cues", "Rewin
 LENS_CHANGES = {"over", "over_with", "update", "spawn", "spawn3", "spawn_n", "spawn_n3", "ask", "through", "through_out"}
 # Methods that change a store, for the loops of the engine.
 STORE_CHANGES = {"each", "each_out", "each_with", "update", "spawn", "spawn3", "sweep", "snapshot", "snapshot3"}
+# Methods that only read a value, for rule L6. The methods of `Show` are reported after a chain too.
+FRAME_READS = {"alpha", "size", "device", "debugs"}
+READS = FRAME_READS | {"read", "len", "left", "stats"}
 # Field types without a list. A field name that has such a type anywhere is not reported.
 NUMBERS = {"U8", "U16", "U32", "U64", "U128", "I8", "I16", "I32", "I64", "I128", "F32", "F64", "Dec", "Bool", "Str"}
 # The packages whose loops must not hold a store (rule L3).
@@ -518,6 +521,32 @@ def _empty_concats(f):
                 break
 
 
+def _rereads(f):
+    """Rule L6: (line, name, read) of each value that a method chain starts with and that is read
+    again, in a later call of the chain or, for the reads of a `Show`, after it."""
+    for i, name in enumerate(f.toks):
+        if not (name[:1].islower() or name[:1] == "$") or f.at(i - 1) == "." \
+                or f.at(i + 1) != "." or f.at(i + 3) != "(" or i + 3 not in f.closing:
+            continue
+        end, calls, hits = f.closing[i + 3], 1, []
+        while f.at(end + 1) == "." and f.at(end + 3) == "(" and end + 3 in f.closing:
+            open_, end, calls = end + 3, f.closing[end + 3], calls + 1
+            hits += _reads_of(f, name, open_ + 1, end, READS)
+        if calls > 1 and not hits and f.at(i - 1) == "=" and f.at(i - 2) != name:
+            hits = _reads_of(f, name, end + 1, f.block(i) + 1, FRAME_READS)
+        for k in hits:
+            yield f.line[k], name, f.at(k + 2)
+
+
+def _reads_of(f, name, first, last, reads):
+    """The tokens `name` of `name.read(..)` in [first, last), for the reads in `reads`."""
+    # A function there with a parameter of this name reads another value.
+    if any(first <= a < last and name in _params(f, a) for a, _ in f.lambdas):
+        return []
+    return [k for k in range(first, last)
+            if f.at(k) == name and f.at(k - 1) != "." and f.at(k + 1) == "." and f.at(k + 2) in reads and f.at(k + 3) == "("]
+
+
 def _idle_bodies(project):
     """Rule L5: an app with entities that have bodies, and neither phase that connects them."""
     used = set()
@@ -563,6 +592,11 @@ def check_project(files):
                                   "again, and in a buffer that each turn reuses both lists allocate in every turn. "
                                   "Write: append one item first, or append all of them "
                                   "(`for x in more { buf = buf.append(x) }` in a function of its own)")
+    for f in files:
+        for line, name, read in _rereads(f):
+            report(f, line, "L6", f"a method chain starts with `{name}`, and `{name}.{read}(..)` reads it again: "
+                                  f"`{name}` still holds its lists while the chain changes them, so each turn copies them. "
+                                  f"Write: bind the value of `{name}.{read}(..)` to a name on a line before the chain")
     for f, line in _idle_bodies(project):
         report(f, line, "L5", "the entities have bodies, and the app has none of `Bodies.pair`, `Bodies.follow` and `Bodies.drive`: "
                               "they stand still with no message. Write: `phases: Bodies.phases(sim, touch, "

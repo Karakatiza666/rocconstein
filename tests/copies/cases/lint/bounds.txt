@@ -33,3 +33,5 @@ fold_scalars 0 0 0
 fold_literal 0 0 0
 spawn_loop 0 0 0
 get_then_update 0 0 0
+read_after_chain_start 1 170000 170000 known: lint L6
+read_before_chain 0 0 0

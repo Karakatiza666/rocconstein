@@ -53,6 +53,13 @@ SOURCES = [
     # A fold with a state of its own, over a part that the World keeps.
     ("app.roc", HEAD + "f = |g| g.read(|w| w.a).fold(0, |k, _, d| k + d.x)\n", []),
     ("app.roc", HEAD + "expect {\n\tg.read(|w| w.a).fold(g, |g2, _, _| g2.over(a_of, bump)) == g\n}\n", []),
+    ("app.roc", "show = |w, s| s.eye(e).paint(Over, s.alpha(), draw)\n", ["L6"]),
+    ("app.roc", "show = |w, s| {\n\tseen = s.eye(e).light(l)\n\tseen.stage(s.alpha(), draw)\n}\n", ["L6"]),
+    ("app.roc", "show = |w, s| {\n\talpha = s.alpha()\n\ts.eye(e).paint(Over, alpha, draw)\n}\n", []),
+    # One call reads its arguments before it takes the value.
+    ("app.roc", "show = |w, s| s.paint(Over, s.alpha(), draw)\n", []),
+    ("app.roc", "f = |a| a.append(1).append(a.len())\n", ["L6"]),
+    ("app.roc", "f = |a| a.keep_if(p).fold(0, |n, a| n + a.len())\n", []),
     ("A.boink", "<script>\nf = |b| b.clear().concat([1])\n</script>\n<p>b.clear().concat(x)</p>\n", ["L4"]),
 ]
 

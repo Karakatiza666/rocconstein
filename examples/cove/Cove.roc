@@ -109,7 +109,10 @@ touched : Cove.G, Cove.Ctx, Phys.Event -> Cove.G
 touched = |g, _, ev|
 	match ev {
 		Hit({ impulse, at, .. }) if impulse > 1.5 => g.cue(0, Knock(at))
-		Broke(joint) => g.over(World.loose, |all| all.each(joint, Pieces.Loose.fall)).cue(0, Snap(g.read(|w| { x: w.player.x, y: w.player.y, z: w.player.z })))
+		Broke(joint) => {
+			at = g.read(|w| { x: w.player.x, y: w.player.y, z: w.player.z })
+			g.over(World.loose, |all| all.each(joint, Pieces.Loose.fall)).cue(0, Snap(at))
+		}
 		_ => g
 	}
 

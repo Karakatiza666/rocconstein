@@ -140,7 +140,10 @@ far_away = 1000000000
 
 # The number behind `quarters` quarters of the sorted list.
 part_of : List(F64), U64 -> F64
-part_of = |list, quarters| list.sort_with(|a, b| if (a < b) Before else if (a > b) After else Same).get(list.len() * quarters // 4) ?? 0
+part_of = |list, quarters| {
+	count = list.len()
+	list.sort_with(|a, b| if (a < b) Before else if (a > b) After else Same).get(count * quarters // 4) ?? 0
+}
 
 corners : Place, Bones.Hull -> List(Vec)
 corners = |undo, { low, high, .. }| [

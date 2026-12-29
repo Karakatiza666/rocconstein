@@ -114,11 +114,12 @@ Gltf :: [].{
 			Png.check(image.bytes)?
 		}
 		all_notes = notes.concat(more).fold([], |list, n| if (list.contains(n)) list else list.append(n))
+		count = all_notes.len()
 		Ok({
 			models: models.map(|m| widened(m, clips, still_bones)),
 			clips: clips.map(|c| c.clip),
 			images,
-			notes: if (all_notes.len() > 20) all_notes.take_first(20).append("and ${(all_notes.len() - 20).to_str()} more messages") else all_notes,
+			notes: if (count > 20) all_notes.take_first(20).append("and ${(count - 20).to_str()} more messages") else all_notes,
 		})
 	}
 }

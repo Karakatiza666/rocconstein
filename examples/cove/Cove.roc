@@ -12,6 +12,7 @@ import draw.Pen
 import game.Bodies
 import game.Chase
 import input.Actions
+import input.Mapper
 import phys.Phys
 import rb.Game
 import rb.Store
@@ -118,6 +119,8 @@ touched = |g, _, ev|
 
 show : World.W, Show -> Show
 show = |w, s| {
+	# Read before the chain: a read of `s` inside of it makes each turn copy the frame.
+	(device, size) = (s.device(), s.size())
 	target = w.players.fold_drawn3(s.alpha(), { x: 0, y: 0, z: 0 }, |_, _, _, at| { x: at.x, y: at.y + 1.6, z: at.z })
 	s.eye(Deep(w.chase.camera({ at: target, yaw: w.yaw, pitch: w.pitch, alpha: s.alpha() })))
 		.light(Sun({ toward: { x: 0.5, y: 0.8, z: -0.45 }, colour: { x: 2.6, y: 2.4, z: 2.1 }, casts: True }))
@@ -130,8 +133,26 @@ show = |w, s| {
 		.models(w.coins)
 		.models_with(w.players, |models, all, alpha| models.actors_with(all, alpha, |m, _, knight| m.attach(knight, Knight.hand, Look.model(Knight.sword))))
 		.music(Signals.waves)
-		.hud(w.loot, |pen, n| pen.number({ value: n.to_i64_wrap(), decimals: 0, plus: False }, { ink, size: 32, unit: Px, colour: 0xFF60_D0FF, align: Start }, { x: 24, y: 48, z: 0 }))
+		.hud({ loot: w.loot, device, size }, hud)
 }
+
+hud : Pen, { loot : U64, device : Mapper.Device, size : Stage.Size } -> Pen
+hud = |pen, { loot, device, size }| {
+	p1 = pen.number({ value: loot.to_i64_wrap(), decimals: 0, plus: False }, { ink, size: 32, unit: Px, colour: 0xFF60_D0FF, align: Start }, { x: 24, y: 48, z: 0 })
+	if (device == Touch) buttons(p1, size, 0) else p1
+}
+
+# A disc in the middle of each area of `Signals.touch` that is a button.
+buttons : Pen, Stage.Size, U64 -> Pen
+buttons = |pen, size, i|
+	match Signals.touch.get(i) {
+		Ok({ x, y, width, height, kind: Press }) => {
+			at = { x: (x + width / 2) * size.width.to_f32() / size.scale, y: (y + height / 2) * size.height.to_f32() / size.scale, angle: 0 }
+			buttons(pen.disc({ image: Book.white, w: 64, h: 64, tint: if (i == 0) 0x80FF_FFFF else 0x8060_80FF }, at), size, i + 1)
+		}
+		Ok(_) => buttons(pen, size, i + 1)
+		Err(_) => pen
+	}
 
 shine : Stage, Store.Id, Pieces.Loose, Store.Pose3 -> Stage
 shine = |stage, _, thing, { x, y, z, .. }| if (thing.is_lamp()) stage.light(Point({ at: { x, y, z }, range: 7, colour: { x: 5, y: 2.8, z: 1 } })) else stage

@@ -2,6 +2,7 @@ import Knight
 import Sounds
 import input.Binding
 import input.Bindings
+import input.Touch
 import sound.Sound
 import sound.Speakers
 
@@ -64,10 +65,24 @@ Signals :: [].{
 					Binding.on(Slash, Button(Primary)),
 					Binding.on(Slash, Key(KeyF)),
 					Binding.on(Slash, Pad(West)),
+					Binding.on(Jump, Area(0)),
+					Binding.on(Slash, Area(1)),
+					Binding.on(Move, Area(2)),
+					Binding.on(Look, Area(3)).scale(0.006),
 				],
 			},
 		],
-	)
+	).with_areas(Signals.touch)
+
+	## On a touch screen: the two buttons that `Cove` draws, a joystick at the left, and the camera
+	## with a drag anywhere else.
+	touch : List(Touch.Area)
+	touch = [
+		{ x: 0.86, y: 0.62, width: 0.14, height: 0.38, kind: Press },
+		{ x: 0.72, y: 0.62, width: 0.14, height: 0.38, kind: Press },
+		{ x: 0, y: 0, width: 0.45, height: 1, kind: Joystick({ radius: 48, floating: True }) },
+		{ x: 0.45, y: 0, width: 0.55, height: 1, kind: Look },
+	]
 
 	waves : Sound
 	waves = Sound.of(Sounds.waves).on(Music).loop().gain(0.5)

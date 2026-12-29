@@ -1,0 +1,97 @@
+<script lang="roc">
+import core.Ctx
+import core.Io
+import core.Lens
+import core.Saves
+import rocco.Kit
+import Cove
+import CoveSave
+import Signals
+import World
+
+# The page of android.roc: the surface of the game, and under it the two buttons of a save.
+Model : { kit : K, file : CoveSave.File, note : Str, saved : Str }
+
+K : Kit(World.W, Signals.Act, Signals.Ev, Signals.Cue)
+
+kit_of : Lens(Model, K)
+kit_of = Lens.new(|m| m.kit, |m, f| { ..m, kit: f(m.kit) })
+
+init! : Str, Ctx(Model) => Model
+init! = |_, ctx| { kit: Kit.start!(ctx, { ..Cove.spec, picture: Cove.light_picture }, kit_of), file: Idle, note: "", saved: "" }
+
+save! : Io(Model) => Try({}, [Canceled])
+save! = |io| {
+	ready = io.read!(|m| m.kit.status == Ready and CoveSave.whole(Kit.world(m.kit)))
+	if !ready {
+		io.write!(|m| { ..m, note: "the game is not ready to save" })
+		return Ok({})
+	}
+	io.write!(|m| { ..m, file: Wanted, note: "saving" })
+	bytes = written!(io)?
+	note = match Kit.save!(io.focus(kit_of), "cove", bytes.0) {
+		Ok({}) => "saved ${bytes.0.len().to_str()} bytes"
+		Err(e) => Saves.message(e)
+	}
+	io.write!(|m| { ..m, note, saved: bytes.1 })
+	Ok({})
+}
+
+# The file that the frames wrote. A frame does not wake `when!`, so the task looks each 16 ms.
+written! : Io(Model) => Try((List(U8), Str), [Canceled])
+written! = |io|
+	match io.read!(|m| m.file) {
+		Written(bytes, seen) => {
+			io.write!(|m| { ..m, file: Idle })
+			Ok((bytes, seen))
+		}
+		_ => {
+			io.sleep!(16)?
+			written!(io)
+		}
+	}
+
+load! : Io(Model) => Try({}, [Canceled])
+load! = |io| {
+	if io.read!(|m| m.kit.status != Ready) {
+		io.write!(|m| { ..m, note: "the game is not ready to load" })
+		return Ok({})
+	}
+	match Saves.read!(io, "cove") {
+		Ok(bytes) => io.write!(|m| loaded(m, bytes))
+		Err(e) => io.write!(|m| { ..m, note: Saves.message(e) })
+	}
+	Ok({})
+}
+
+loaded : Model, List(U8) -> Model
+loaded = |m, bytes|
+	match Kit.reload(m.kit, Cove.spec, |game| CoveSave.load(game, bytes)) {
+		Ok(k) => { ..m, kit: k, file: Idle, note: "loaded" }
+		Err(NotASave) => { ..m, note: "not a save of this game" }
+		Err(Damaged(why)) => { ..m, note: "the save is damaged: ${why}" }
+	}
+
+status : K -> Str
+status = |k|
+	match k.status {
+		Loading(_) => "loading"
+		Ready => k.fault
+		Failed(why) => "failed: ${why}"
+	}
+</script>
+
+<script public lang="roc">
+whole : Lens(Model, Model)
+whole = Lens.new(|m| m, |m, f| f(m))
+</script>
+
+<column width={Fill} height={Fill}>
+	<gpu-surface name="cove" height={Fill} />
+	<row spacing={8} align={Center}>
+		<button id="save" variant={Text} onclick={|_, ctx| ctx.run!(save!)}>Save</button>
+		<button id="load" variant={Text} onclick={|_, ctx| ctx.run!(load!)}>Load</button>
+		<text id="status">{status(kit)}</text>
+		<text id="note">{note}</text>
+	</row>
+</column>

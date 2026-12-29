@@ -96,7 +96,7 @@ show = |w, s|
 		.light(Ambient({ up: { x: 0.5, y: 0.5, z: 0.5 }, down: { x: 0.5, y: 0.5, z: 0.5 } }))
 		.model(Look.box(1.6, 1.5, 0.05, 0xFF30_6030), { x: 3.2, y: 1.5, z: 0, qx: 0, qy: 0, qz: 0, qw: 1 })
 		.models(w.walkers)
-		.sprites3(0, w.walkers)
+		.labels(Show.near_labels, w.walkers)
 		.paint(Blend(0), 0.U64, static_names)
 		.hud(0, words)
 

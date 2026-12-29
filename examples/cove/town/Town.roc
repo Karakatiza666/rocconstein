@@ -142,10 +142,9 @@ show = |w, s| {
 		.models(w.people)
 		.models(w.guards)
 		.model(Look.ball(0.35, 0xFF30_D0F0), { x: w.player.x, y: 0.35, z: w.player.z, qx: 0, qy: 0, qz: 0, qw: 1 })
-		# `Blend` is depth tested, so a wall that is nearer hides a name. The names of a store have one
-		# distance, so a name lies over the names before it in the store, also over a nearer one.
-		.sprites3(0, w.people)
-		.sprites3(0, w.guards)
+		# A wall that is nearer hides a name. The call of the guard shows from farther off.
+		.labels(Show.near_labels, w.people)
+		.labels({ solid: 30, gone: 60, most: 1 }, w.guards)
 }
 
 sky : { r : F32, g : F32, b : F32, a : F32 }

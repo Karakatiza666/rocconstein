@@ -53,6 +53,17 @@ Mix := { master : Mix.Bus }.{
 		## `child` feeds this bus.
 		feed : Mix.Bus, Mix.Bus -> Mix.Bus
 		feed = |b, child| { ..b, feeds: b.feeds.append(child) }
+
+		## For a `.rocl` file: add an item of the source line `line`. An item is a bus that feeds
+		## this one, so `own` gives the same bus as `feed`.
+		##
+		##     Mix.Bus.new.gain(0.6).own(12, Mix.Bus.new.effect(LowPass({ hz: 8000 })))
+		own : Mix.Bus, U32, item -> Mix.Bus where [item.to_bus_part : item -> Mix.Bus]
+		own = |b, _line, item| b.feed(item.to_bus_part())
+
+		## The item of `Mix.Bus.own`.
+		to_bus_part : Mix.Bus -> Mix.Bus
+		to_bus_part = |b| b
 	}
 
 	of : Mix.Bus -> Mix
@@ -145,3 +156,14 @@ expect Mix.standard.bytes() == line("mix-standard")
 expect mixed.bytes() == line("mix-effects")
 
 expect Mix.of(Mix.Bus.new).bytes() == line("mix-master")
+
+# The items of a `.rocl` file: the buses that feed a bus, in their order and at any depth.
+expect {
+	owned = Mix.Bus.new
+		.own(2, Mix.Bus.new.gain(0.6).own(3, Mix.Bus.new.effect(LowPass({ hz: 8000 }))))
+		.own(4, Mix.Bus.new)
+	fed = Mix.Bus.new
+		.feed(Mix.Bus.new.gain(0.6).feed(Mix.Bus.new.effect(LowPass({ hz: 8000 }))))
+		.feed(Mix.Bus.new)
+	Mix.of(owned).bytes() == Mix.of(fed).bytes()
+}

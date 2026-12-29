@@ -9,6 +9,7 @@ MUTANTS = [
     ("the bus of the interface", "Sound.roc", "Ui => 4", "Ui => 3"),
     ("a bus feeds the master whatever its parent is", "Mix.roc",
      "bus_bytes(acc.out, child, acc.next, number)", "bus_bytes(acc.out, child, acc.next, 0)"),
+    ("an owned bus is lost", "Mix.roc", "b.feed(item.to_bus_part())", "b"),
     ("the effects of a bus are not sent", "Mix.roc",
      "b.effects.fold(ducked, effect_bytes)", "ducked"),
     ("the priority and the limit change places", "Speakers.roc",

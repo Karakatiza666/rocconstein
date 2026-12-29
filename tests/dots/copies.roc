@@ -35,7 +35,7 @@ main = App.{ cases: 1, init, turn }
 
 init : U64, U64 -> Model
 init = |_, n| {
-	w = Dots.start(Play, 1)
+	w = Dots.start(Play, 1, English)
 	{
 		game: Game.start(Dots.spec.game, { ..w, stars: Dots.sky(w.stars, 0, n, 1) }),
 		mapper: Mapper.new({}),

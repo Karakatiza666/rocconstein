@@ -52,6 +52,7 @@ Dots :: [].{
 		# The state of the random numbers.
 		dice : U32,
 	}
+		language : Words.Language,
 
 	Act := [Move, Fire, Start, Pause, Up, Down, Press].{
 		index : Act -> U64
@@ -100,12 +101,16 @@ Dots :: [].{
 	}
 
 	spec : Kit.Spec(Dots.W, Dots.Act, Dots.Ev, Dots.Cue)
-	spec = {
+	spec = { ..Dots.untold, told }
+
+	# The spec that `told` gives to `Kit.play`.
+	untold : Kit.Spec(Dots.W, Dots.Act, Dots.Ev, Dots.Cue)
+	untold = {
 		canvas: "dots",
 		picture: { ..Stage.flat, clear: { r: 0.063, g: 0.055, b: 0.11, a: 1 } },
 		keys,
 		game,
-		start: |_| Dots.start(Title, 1),
+		start: |_| Dots.start(Title, 1, English),
 		show,
 		packs: Kit.packs([Art.pack]),
 		words: Words.book,
@@ -117,8 +122,8 @@ Dots :: [].{
 	}
 
 	## A new world. `dice` is not 0.
-	start : Dots.Part, U32 -> Dots.W
-	start = |part, dice| {
+	start : Dots.Part, U32, Words.Language -> Dots.W
+	start = |part, dice, language| {
 		w = {
 			ships: if (part == Play) Store.with_capacity(1).spawn(Ship.new).0 else Store.with_capacity(1),
 			shots: Store.with_capacity(64),
@@ -134,6 +139,7 @@ Dots :: [].{
 			wave: 0,
 			dice,
 		}
+			language,
 		if (part == Title) { ..w, rocks: rain(w.rocks, 0, 7, dice) } else w
 	}
 
@@ -235,12 +241,27 @@ game = {
 		Game.store("ships", ships),
 		Game.store("shots", shots),
 		Game.store_gone("rocks", rocks, broken),
+# A button of the page: "play", or the code of a language.
+told : Kit(Dots.W, Dots.Act, Dots.Ev, Dots.Cue), Str -> Kit(Dots.W, Dots.Act, Dots.Ev, Dots.Cue)
+told = |k, text| {
+	w = k.world()
+	if text != "play" {
+		{ ..k, game: { ..k.game, user: { ..w, language: Words.Language.of_code(text) } } }
+	} else if k.paused {
+		k.mode(Run)
+	} else if w.part != Play {
+		k.play(Dots.untold, Dots.start(Play, w.dice, w.language))
+	} else {
+		k
+	}
+}
+
 		Game.store("sparks", sparks),
 		Game.store("pops", pops),
 		Game.store("stars", stars),
 	],
 	phases: [
-		Game.run("start", |g, c| if (g.read(|w| w.part != Play) and c.input.pressed(Start)) g.edit(|w| Dots.start(Play, w.dice)) else g),
+		Game.run("start", |g, c| if (g.read(|w| w.part != Play) and c.input.pressed(Start)) g.edit(|w| Dots.start(Play, w.dice, w.language)) else g),
 		Game.each("stars", stars, Star.step),
 		Game.each("rocks", rocks, Rock.step),
 		Game.each("sparks", sparks, Spark.step),

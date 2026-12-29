@@ -82,6 +82,15 @@ Words :: [].{
 				Hindi => hindi(key)
 			}
 	}
+		## The language with this BCP 47 code. The default is English.
+		of_code : Str -> Language
+		of_code = |code|
+			match code {
+				"ar" => Arabic
+				"hi" => Hindi
+				_ => English
+			}
+
 
 	english : Str -> Str
 	english = |key|

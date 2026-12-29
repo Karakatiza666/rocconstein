@@ -22,8 +22,24 @@ import Tie
 ## A save keeps all of it. After a load the entity waits for a new body, unless its `Sim` resumed
 ## from the save (`Sim.resumed`): then it keeps the body that it had.
 Body := { tie : Tie, at : Phys.Pose, v : Body.Vec, spin : Body.Vec, grounded : Bool, ask : [Rest, Do(Phys.Drive)] }.{
-	encoder_for : _
-	parser_for : _
+	# Written out, and not derived: with a derived codec here, nightly-2026-12-28 crashes on the
+	# derived codec of an entity that has a body and also a field of a type from here, such as
+	# `home : Phys.Pose`.
+	encoder_for = |encoding| {
+		Shape : Kept
+		encode = Shape.encoder_for(encoding)
+		|{ tie, at, v, spin, grounded, ask }, state| encode({ tie, at, v, spin, grounded, ask }, state)
+	}
+
+	parser_for = |encoding| {
+		Shape : Kept
+		parse = Shape.parser_for(encoding)
+		|state|
+			match parse(state) {
+				Ok({ value: { tie, at, v, spin, grounded, ask }, rest }) => Ok({ value: Body.{ tie, at, v, spin, grounded, ask }, rest })
+				Err(e) => Err(e)
+			}
+	}
 
 	Vec : { x : F32, y : F32, z : F32 }
 
@@ -69,3 +85,9 @@ Body := { tie : Tie, at : Phys.Pose, v : Body.Vec, spin : Body.Vec, grounded : B
 
 zero : Body.Vec
 zero = { x: 0, y: 0, z: 0 }
+
+# What a save holds of a body.
+Kept := { tie : Tie, at : Phys.Pose, v : Body.Vec, spin : Body.Vec, grounded : Bool, ask : [Rest, Do(Phys.Drive)] }.{
+	encoder_for : _
+	parser_for : _
+}

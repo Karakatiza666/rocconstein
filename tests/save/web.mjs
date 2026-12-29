@@ -32,10 +32,10 @@ const server = http.createServer((req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const url = `http://127.0.0.1:${server.address().port}/`;
 
-// The time of each turn of the loop in WebAssembly, and the texts of the note.
+// The time and, on a check host, the allocations of each turn of the loop, and the texts of the note.
 function probe() {
   // `notes`: every text that `#note` had.
-  const p = (window.probe = { ms: [], notes: [] });
+  const p = (window.probe = { ms: [], allocs: [], notes: [] });
   new MutationObserver(() => {
     const note = document.getElementById('note')?.textContent;
     if (note && note !== p.notes.at(-1)) p.notes.push(note);
@@ -47,6 +47,7 @@ function probe() {
       const from = performance.now();
       const out = x.frame(v);
       if (v > 1) p.ms.push(performance.now() - from);
+      if (v > 1 && x.stat_allocs) p.allocs.push(x.stat_allocs());
       return out;
     };
     const instance = { exports: { ...x, frame } };
@@ -134,6 +135,14 @@ const round = async (name, line) => {
 };
 
 await open();
+
+// A turn of `CoveSave.turn` with no save makes the allocations of a turn of `Kit.loop`: the model box
+// and, on a check host, the list of its reports.
+await page.evaluate(() => (window.probe.allocs = []));
+await wait(120);
+const allocs = await page.evaluate(() => window.probe.allocs);
+if (allocs.length === 0) console.log('allocations of a turn: not counted, this is not a check host');
+else check(Math.max(...allocs) <= 2, `a turn with no save makes at most 2 allocations (${JSON.stringify(Object.entries(Object.groupBy(allocs, (n) => n)).map(([n, l]) => [+n, l.length]))})`);
 
 // In a jump with a run.
 let jumped = '';

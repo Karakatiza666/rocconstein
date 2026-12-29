@@ -31,7 +31,8 @@ import save.Save
 
 # A save and a load of a world that runs in a real Web Worker, chosen by `phys-auto`, with late
 # answers (`WhenReady`) and a rope. The script of the world depends only on the step, so after a
-# load the world has at each step the hash that it had at that step before. web.mjs checks it.
+# load the world has at each step the hash that it had at that step before. `move` starts a new world
+# in a new service and closes the old one. worker.mjs checks it.
 
 Back : Auto(GpuDevice.Buffer, Encoder.Pipeline)
 
@@ -41,6 +42,7 @@ G : { sim : Sim(Back) }
 # seen again after a load.
 Model : {
 	game : Try(G, [Opening]),
+	port : U32,
 	pen : Encoder,
 	file : [Idle, Wanted, Frozen, Written(List(U8))],
 	send : Bool,
@@ -61,14 +63,14 @@ main = App.{ init!, view, game: loop, services: [RoccoWorker.phys] }
 init! : Str, Ctx(Model) => Model
 init! = |_, ctx| {
 	ctx.run!(open!)
-	{ game: Err(Opening), pen: Encoder.new({}), file: Idle, send: Bool.False, held: Bool.False, hashes: Dict.empty(), last: 0, compared: 0, different: 0, loads: 0, note: "opening" }
+	{ game: Err(Opening), port: 0, pen: Encoder.new({}), file: Idle, send: Bool.False, held: Bool.False, hashes: Dict.empty(), last: 0, compared: 0, different: 0, loads: 0, note: "opening" }
 }
 
 ball : F32, F32 -> Phys.Spec
 ball = |x, y| { kind: Dynamic, shape: Sphere({ r: 0.4 }), material: 0, layer: 1, mask: 1, report: False, bullet: False, at: { ..Phys.identity, x, y } }
 
-# A world at its start, in a physics service of its own.
-world! : Io(Model) => Try(G, Str)
+# A world at its start, in a physics service of its own, and the port of the service.
+world! : Io(Model) => Try({ game : G, port : U32 }, Str)
 world! = |io| {
 	none : Try(GpuBack(GpuDevice.Buffer, Encoder.Pipeline), [Unavailable])
 	none = Err(Unavailable)
@@ -76,7 +78,7 @@ world! = |io| {
 	match Auto.choose({ config, bodies: [ball(0, 0)] }, Web, none, Ok(port), Inline.new([])) {
 		Ok(back) =>
 			match Sim.start(config, back) {
-				Ok(sim) => Ok({ sim: sim })
+				Ok(sim) => Ok({ game: { sim: sim }, port: port.port_id() })
 				Err(_) => Err("the world does not take the config")
 			}
 		Err(Refused(why)) => Err(Str.join_with(why, "; "))
@@ -86,7 +88,21 @@ world! = |io| {
 open! : Io(Model) => Try({}, [Canceled])
 open! = |io| {
 	match world!(io) {
-		Ok(g) => io.write!(|m| { ..m, game: Ok(g), note: "ready" })
+		Ok({ game, port }) => io.write!(|m| { ..m, game: Ok(game), port, note: "ready" })
+		Err(why) => io.write!(|m| { ..m, note: why })
+	}
+	Ok({})
+}
+
+# A new world in a new service. Its steps have the hashes of the first world again.
+move! : Io(Model) => Try({}, [Canceled])
+move! = |io| {
+	old = io.read!(|m| m.port)
+	match world!(io) {
+		Ok({ game, port }) => {
+			io.write!(|m| { ..m, game: Ok(game), port, last: 0, loads: m.loads + 1, file: Idle, note: "moved to port ${port.to_str()}" })
+			RoccoWorker.close!(io, old)
+		}
 		Err(why) => io.write!(|m| { ..m, note: why })
 	}
 	Ok({})
@@ -284,6 +300,7 @@ view =
 		[
 			button("save", save!),
 			button("load", load!),
+			button("move", move!),
 			el("p", [attr("id", "note")], [text_of(|m| m.note)]),
 			el("p", [attr("id", "line")], [text_of(line)]),
 		],

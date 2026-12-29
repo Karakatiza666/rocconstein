@@ -3,7 +3,7 @@
 //   node worker.mjs <checkout> <dist of worker.roc>
 // Checks: after a load, on the same page and after a reload, the world has at each step the hash
 // that it had before, and it has one rope. 20 loads start no worker and keep the memory of the
-// browser flat. Exit 1 on a failed check.
+// browser flat. A world that moves to a new service leaves no worker behind. Exit 1 on a failed check.
 import http from 'node:http';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
@@ -112,6 +112,15 @@ const [workersAfter, mbAfter] = [page.workers().length, residentMb()];
 check(now.loads === '27' && workersAfter === workersBefore, `20 loads keep the workers: ${workersBefore} before, ${workersAfter} after`);
 check(mbAfter - mbBefore < 50, `20 loads keep the memory: ${mbBefore.toFixed(0)} MB before, ${mbAfter.toFixed(0)} MB after`);
 check(now.different === '0' && now.joints === '1', `after ${now.loads} loads, ${now.compared} steps compared, ${now.different} differ`);
+
+for (let n = 28; n <= 30; n++) {
+  await page.click('#move');
+  await until(async () => +(await state()).loads >= n);
+  await step(150);
+}
+now = await state();
+check(await until(async () => page.workers().length === workersAfter, 10000), `3 worlds in new services leave no worker behind: ${page.workers().length} run`);
+check(now.different === '0' && now.joints === '1', `the new worlds have the hashes of the first one (${now.compared} steps compared, ${now.different} differ)`);
 
 await page.reload();
 check(await note(/^ready$/), 'after a reload of the page, the world starts');

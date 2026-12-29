@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Saves, rollback and tapes of real games. `boink test`: rollback.roc (a rewind without physics
 # repeats no cue) and examples/cove/saves_checks.roc. In headless Chromium: web.mjs (a save of
-# examples/cove/saves.roc in IndexedDB), worker.mjs (a world in a Web Worker) and tape.mjs (a
-# tape of examples/cove and of examples/dots gives equal hashes).
+# examples/cove/saves.roc in IndexedDB), worker.mjs (a world in a Web Worker), gpu.mjs (a
+# world on the GPU) and tape.mjs (a tape of examples/cove and of examples/dots gives equal hashes).
 # Usage: tests/save/run.sh [checkout]. The checkout is a roc-boink checkout with a built boink and
 # web host (`zig build host`) and its tools/ (node, Playwright, Chromium). It defaults to
 # .tmp/roc-boink; a given one is linked there.
@@ -31,6 +31,7 @@ build() {
 # saves.roc and app.roc of cove build into the same dist, so each build is copied at once.
 build examples/cove/saves.roc saves
 build tests/save/worker.roc worker
+build tests/save/gpu.roc gpu
 build examples/cove/app.roc cove
 build examples/dots/app.roc dots
 
@@ -38,6 +39,7 @@ export PW="$boink/tools/playwright/node_modules/playwright/index.mjs" PLAYWRIGHT
 failed=0
 timeout 900 "$node" tests/save/web.mjs "$boink" .tmp/save/saves || failed=1
 timeout 900 "$node" tests/save/worker.mjs "$boink" .tmp/save/worker || failed=1
+timeout 900 "$node" tests/save/gpu.mjs "$boink" .tmp/save/gpu || failed=1
 for game in cove dots; do
 	timeout 900 "$node" tests/save/tape.mjs "$boink" ".tmp/save/$game" "$game" ".tmp/save/$game.tape" || failed=1
 done

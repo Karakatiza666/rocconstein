@@ -177,23 +177,24 @@ Match : {
 	last_pad : Hunt3.Pad,
 }
 
+# Counts of the HUD. They are `U32`: the model box has its place in each turn.
 Stats : {
-	compared : U64,
-	different : U64,
-	net_holds : U64,
-	lost : U64,
-	contacts : U64,
-	looks : U64,
-	sparks : U64,
-	snapshots : U64,
-	corrections : U64,
-	err_mm : U64,
-	hider_err_mm : U64,
-	late_inputs : U64,
-	bursts : U64,
-	mirrors : U64,
-	fx_gpu : U64,
-	fx_steps : U64,
+	compared : U32,
+	different : U32,
+	net_holds : U32,
+	lost : U32,
+	contacts : U32,
+	looks : U32,
+	sparks : U32,
+	snapshots : U32,
+	corrections : U32,
+	err_mm : U32,
+	hider_err_mm : U32,
+	late_inputs : U32,
+	bursts : U32,
+	mirrors : U32,
+	fx_gpu : U32,
+	fx_steps : U32,
 }
 
 # The two curtains on the GPU. `placed`: their first positions are written. One variant for both
@@ -205,13 +206,17 @@ Sheet : Cloth(GpuDevice.Buffer, Encoder.Pipeline)
 # position buffers.
 Groups : { a : { positions : U64, normals : U64 }, b : { positions : U64, normals : U64 } }
 
-Hung : { left : Sheet, right : Sheet, left_groups : Groups, right_groups : Groups, streams : Streams.Handles, indices : U64, count : U32, placed : Bool }
+# `fixed` is in a box: a load writes it once, so a turn does not copy it into the new model.
+Hung : { left : Sheet, right : Sheet, fixed : Box(Drawn), placed : Bool }
+
+# What the draws of the curtains read.
+Drawn : { left_groups : Groups, right_groups : Groups, streams : Streams.Handles, indices : U64, count : U32 }
 
 Drape : [Loading, On(Hung)]
 
 # The draws of the debris from the body buffers of the GPU world. The bodies are in one of two
 # buffers: `a` and `b` are their handles.
-Debris : [NoDebris, FromGpu({ streams : Streams.Handles, a : U64, group_a : U64, group_b : U64 })]
+Debris : [NoDebris, FromGpu(Box({ streams : Streams.Handles, a : U64, group_a : U64, group_b : U64 }))]
 
 # `near`: the bodies a curtain mirrors, refilled in place for each curtain.
 W : {
@@ -651,8 +656,8 @@ receive = |a, parcel, predicted, stats, now|
 		hider = Hunt3.snapshot_pose(parcel.bytes, Hunt3.roles.hider) ?? Phys.identity
 		e = if (known) Hunt3.distance(hunter, mine.hunter) else 0
 		d = if (known) Hunt3.distance(hider, mine.hider) else 0
-		mm = (e * 1000).to_u64_wrap()
-		dm = (d * 1000).to_u64_wrap()
+		mm = (e * 1000).to_u32_wrap()
+		dm = (d * 1000).to_u32_wrap()
 		next = {
 			..stats,
 			snapshots: stats.snapshots + 1,
@@ -850,7 +855,7 @@ seal = |w, post, mail, events| {
 	# The readbacks of the effects world are in since the start of the turn (`match_phase`).
 	(fx5, post4, found) = Link.fx(fx4, post3, mail, events)
 	debris1 = if (hit) (debris + burst_size) % debris_count else debris
-	stats1 = { ..stats, bursts: if (hit) stats.bursts + 1 else stats.bursts, mirrors: mirror1.count(), fx_gpu: if (fx5.caps().determinism == Device) 1 else 0, fx_steps: fx5.now() }
+	stats1 = { ..stats, bursts: if (hit) stats.bursts + 1 else stats.bursts, mirrors: mirror1.count().to_u32_wrap(), fx_gpu: if (fx5.caps().determinism == Device) 1 else 0, fx_steps: fx5.now().to_u32_wrap() }
 	({ phys: { ports, armed, a: a1, b: b1, fx: fx5, mirror: mirror1, filled: True, serving, debris: debris1 }, game: g, stats: stats1, things: t, me: m, marks: k, room, bits, drape: drape1, debris_gpu, near: near1 }, post4, found)
 }
 
@@ -911,7 +916,7 @@ sway : Drape, Sim(Port), Encoder, List((Phys.Body, Phys.Shape)) -> (Drape, Encod
 sway = |drape, world, list, near|
 	match drape {
 		Loading => (Loading, list, near)
-		On({ left, right, left_groups, right_groups, streams, indices, count, placed }) => {
+		On({ left, right, fixed, placed }) => {
 			# `init` writes into the pen and keeps the cloth.
 			first = if (placed) list else left.init(right.init(list))
 			wind = wind_at(world.now())
@@ -919,7 +924,7 @@ sway = |drape, world, list, near|
 			(left1, list1) = left.mirror_all(world, near1).set_wind(wind).step(first, step_dt)
 			near2 = gather(near1, world, right_at)
 			(right1, list2) = right.mirror_all(world, near2).set_wind(wind).step(list1, step_dt)
-			(On({ left: left1, right: right1, left_groups, right_groups, streams, indices, count, placed: True }), list2, near2)
+			(On({ left: left1, right: right1, fixed, placed: True }), list2, near2)
 		}
 	}
 
@@ -953,8 +958,8 @@ gather = |near, world, at|
 			},
 	)
 
-hud_of : (Stats -> U64) -> (W -> U64)
-hud_of = |f| |w| f(w.stats)
+hud_of : (Stats -> U32) -> (W -> U64)
+hud_of = |f| |w| f(w.stats).to_u64()
 
 mode_code : Mode -> U64
 mode_code = |mode|
@@ -1165,12 +1170,15 @@ show = |w, s| {
 draw_bits : Show, W -> Show
 draw_bits = |s, w|
 	match w.debris_gpu {
-		FromGpu(d) if w.phys.fx.caps().determinism == Device =>
+		FromGpu(boxed) if w.phys.fx.caps().determinism == Device =>
 			if w.phys.fx.now() <= 1 {
 				s
 			} else {
 				match w.phys.fx.backend_of().bodies() {
-					Ok(found) => draw_thirds(s, d.streams, if (found.buf.id == d.a) d.group_a else d.group_b, found.layout)
+					Ok(found) => {
+						d = Box.unbox(boxed)
+						draw_thirds(s, d.streams, if (found.buf.id == d.a) d.group_a else d.group_b, found.layout)
+					}
 					Err(Unused) => s
 				}
 			}
@@ -1207,24 +1215,25 @@ draw_curtains = |s, drape|
 		On(h) =>
 			if h.placed {
 				parts = s.parts()
-				one = draw_curtain(parts.stage, parts.art.models(), h, h.left, h.left_groups)
-				Show.make({ ..parts, stage: draw_curtain(one, parts.art.models(), h, h.right, h.right_groups) })
+				d = Box.unbox(h.fixed)
+				one = draw_curtain(parts.stage, parts.art.models(), d, h.left, d.left_groups)
+				Show.make({ ..parts, stage: draw_curtain(one, parts.art.models(), d, h.right, d.right_groups) })
 			} else {
 				s
 			}
 	}
 
-draw_curtain : Stage, Models.Handles, Hung, Sheet, Groups -> Stage
-draw_curtain = |stage, models, h, sheet, groups|
+draw_curtain : Stage, Models.Handles, Drawn, Sheet, Groups -> Stage
+draw_curtain = |stage, models, d, sheet, groups|
 	Streams.mesh(
 		stage,
-		h.streams,
+		d.streams,
 		models,
 		{
 			groups: if (sheet.side() == A) groups.a else groups.b,
 			positions: Cloth.layout,
 			normals: Cloth.layout,
-			indices: { buffer: h.indices, format: Index16, count: h.count },
+			indices: { buffer: d.indices, format: Index16, count: d.count },
 			colour: curtain_colour,
 			casts: False,
 		},
@@ -1249,7 +1258,8 @@ scene! = |io| {
 				(Ok(ln), Ok(rn)) => {
 					left_groups = groups!(screen, config, l, ln.id)?
 					right_groups = groups!(screen, config, r, rn.id)?
-					hung = On({ left: l, right: r, left_groups, right_groups, streams, indices: indices.id, count: Cloth.index_count(cloth), placed: False })
+					fixed = Box.box({ left_groups, right_groups, streams, indices: indices.id, count: Cloth.index_count(cloth) })
+					hung = On({ left: l, right: r, fixed, placed: False })
 					io.write!(|m| with_user(m, |w| { ..w, drape: hung }))
 				}
 				_ => io.write!(|m| { ..m, note: "curtains refused" })
@@ -1264,7 +1274,7 @@ scene! = |io| {
 			a = handles.get(0) ?? 0
 			group_a = RoccoGpu.make!(screen, Streams.stream_group(config, a))?
 			group_b = RoccoGpu.make!(screen, Streams.stream_group(config, handles.get(1) ?? 0))?
-			debris_gpu = FromGpu({ streams, a, group_a: group_a.groups.get(0) ?? 0, group_b: group_b.groups.get(0) ?? 0 })
+			debris_gpu = FromGpu(Box.box({ streams, a, group_a: group_a.groups.get(0) ?? 0, group_b: group_b.groups.get(0) ?? 0 }))
 			io.write!(|m| with_user(m, |w| { ..w, debris_gpu }))
 		}
 		Err(_) => {}

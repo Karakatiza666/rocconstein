@@ -7,6 +7,7 @@ The cells of a large world: which of them exist, when they take effect in the si
 | `Grid` | the names of cells (`Grid.Cell`), their keys, and offsets that are exact far from the origin |
 | `Zone` | the cells where the simulation runs. It is simulation state, and a phase of a `core.Game` |
 | `Cells` | the cache of the bytes of cells, filled by maker services or by loads. It is not simulation state |
+| `Land` | the index of a world in files, which the plugin `assets` bakes: which cells have land, and where the bytes of a cell are |
 | `Lane` | a maker of the bytes of cells, and the layout of those bytes |
 
 ## Use
@@ -31,7 +32,7 @@ lane = Lane.new(scratch, make_tile)
 (lane1, answer) = lane.step(message)
 ```
 
-With no worker services, `lanes` is `[]`. The app calls `cells.next()`, runs a `Lane` or fetches a file, and gives the bytes to `cells.deliver(stamp, bytes)`.
+With no worker services, `lanes` is `[]`. The app calls `cells.next()`, runs a `Lane` or fetches a file, and gives the bytes to `cells.deliver(stamp, bytes)`. A load task waits for `cells.has_next()`. `Kit.land` of roc-boink does this for the files of a `Land`.
 
 When the host reports that a service was lost, call `cells.lost(port)`. The other lanes make its cells. `cells.ports(lanes)` sets all ports.
 
@@ -57,6 +58,16 @@ The same inputs in each step give the same world at each step, for every order a
 - The zone is part of what `Rewind` keeps: the copy function of the game calls `zone.copy_from`.
 - A save keeps `zone.saved()`, and a load calls `zone.restore` with it on the zone of the game. `packages/save` shows both.
 - A new game or a loaded save calls `cells.restart(seed)` and keeps the cache and its lanes. `ask` with another seed does the same. With no worker services, nothing else tells the cache the seed, so call `restart`.
+
+## What stands in a cell
+
+Trees, houses and spawn points of a level come into the game with the event `Enter` of their cell, and leave with `Leave`. The step in which they come is equal on all peers.
+
+```roc
+Ground(Enter(cell)) => places.keep_if(|p| Grid.cell_at(edge, 0, p) == cell).fold(g, |g1, p| g1.spawn3(houses, House.new(p)))
+```
+
+`places` is a constant, or a file of the first pack. The game keeps the places of the whole world in memory, but only the entities of the live cells.
 
 ## The bytes of a cell
 

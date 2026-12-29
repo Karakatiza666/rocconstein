@@ -197,6 +197,18 @@ Cells :: {
 			Err(_) => ({ conf, book, store, job, near, pins, clock }, Nothing)
 		}
 
+	## Whether `next` has a cell to load. It changes nothing, so a load task can wait for it.
+	has_next : Cells -> Bool
+	has_next = |cells| choose(cells.book, cells.conf, cells.pins, cells.near, cells.clock.now_ns).is_ok()
+
+	## Whether the config lists the cells that have content.
+	has_only : Cells -> Bool
+	has_only = |cells| cells.conf.only != All
+
+	## The edge of a cell of level 0.
+	edge : Cells -> F32
+	edge = |cells| cells.conf.edge
+
 	## Read the answers of the lanes from the mail. `f` gets each good one once, to upload its
 	## `mesh` section from the mail. An answer for a cell that no longer waits for it is dropped. A
 	## lost or damaged answer is a `Retry` failure.
@@ -1478,5 +1490,20 @@ expect {
 			cells.deliver(w.stamp, answer_to(w, 7)).in_flight() == 1 and cells.deliver(w.stamp, file).here(w.cell)
 		}
 		Nothing => False
+	}
+}
+
+# `has_next` says what `next` gives, and `has_only` whether the config lists the cells.
+expect {
+	config : Cells.Config
+	config = { dims: Flat, edge: 32, radii: [40], keep: 1, capacity: 64, in_flight: 2, data_bytes: 4, solid_bytes: 0, lanes: [], only: All }
+	match Cells.new(config) {
+		Ok(cells) => {
+			looked = cells.look({ x: 1, y: 0, z: 1 }, Zone.new({ edge: 32, radius: 1, keep: 1, delay: 1, per_step: 1, window: 1 }), 0)
+			(one, _) = looked.next()
+			(two, _) = one.next()
+			[cells, looked, one, two].map(|c| c.has_next()) == [False, True, True, False] and !cells.has_only() and cells.edge().to_bits() == F32.to_bits(32)
+		}
+		Err(Refused(_)) => False
 	}
 }

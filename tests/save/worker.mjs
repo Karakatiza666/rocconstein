@@ -2,9 +2,10 @@
 // phys-auto, saved to the IndexedDB of the page.
 //   node worker.mjs <checkout> <dist of worker.roc>
 // Checks: after a load, on the same page and after a reload, the world has at each step the hash
-// that it had before, and it has one rope. Exit 1 on a failed check.
+// that it had before, and it has one rope. 20 loads start no worker and keep the memory of the
+// browser flat. Exit 1 on a failed check.
 import http from 'node:http';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 
 const [boink, dist] = process.argv.slice(2).map((p) => path.resolve(p));
@@ -81,6 +82,36 @@ await until(async () => (await state()).loads === '2');
 await step(460);
 now = await state();
 check(now.different === '0' && now.joints === '1', `after a second load, ${now.compared} steps compared, ${now.different} differ, ${now.holds} holds`);
+
+// The memory of the browser and its workers: the resident size of the processes under this one.
+const residentMb = () => {
+  const procs = readdirSync('/proc').filter((d) => /^\d+$/.test(d)).flatMap((pid) => {
+    try {
+      const status = readFileSync(`/proc/${pid}/status`, 'utf8');
+      return [{ pid: +pid, parent: +status.match(/^PPid:\s+(\d+)/m)[1], kb: +(status.match(/^VmRSS:\s+(\d+)/m)?.[1] ?? 0) }];
+    } catch {
+      return [];
+    }
+  });
+  const under = (parent) => procs.filter((p) => p.parent === parent).reduce((sum, p) => sum + p.kb + under(p.pid), 0);
+  return under(process.pid) / 1024;
+};
+const loads = async (to) => {
+  for (let n = +(await state()).loads + 1; n <= to; n++) {
+    await page.click('#load');
+    await until(async () => +(await state()).loads >= n);
+    await step(+(await state()).step + 30);
+  }
+};
+// The first loads grow the heaps to their size.
+await loads(7);
+const [workersBefore, mbBefore] = [page.workers().length, residentMb()];
+await loads(27);
+now = await state();
+const [workersAfter, mbAfter] = [page.workers().length, residentMb()];
+check(now.loads === '27' && workersAfter === workersBefore, `20 loads keep the workers: ${workersBefore} before, ${workersAfter} after`);
+check(mbAfter - mbBefore < 50, `20 loads keep the memory: ${mbBefore.toFixed(0)} MB before, ${mbAfter.toFixed(0)} MB after`);
+check(now.different === '0' && now.joints === '1', `after ${now.loads} loads, ${now.compared} steps compared, ${now.different} differ`);
 
 await page.reload();
 check(await note(/^ready$/), 'after a reload of the page, the world starts');

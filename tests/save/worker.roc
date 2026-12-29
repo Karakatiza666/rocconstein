@@ -216,21 +216,24 @@ written! = |io|
 
 load! : Io(Model) => Try({}, [Canceled])
 load! = |io| {
-	# The load goes to a new service: an answer of the old world that is on its way must not
-	# reach the loaded one.
 	match Saves.read!(io, "world") {
-		Ok(bytes) =>
-			match world!(io) {
-				Ok(fresh) => io.write!(|m| loaded(m, fresh, bytes))
-				Err(why) => io.write!(|m| { ..m, note: why })
-			}
+		Ok(bytes) => io.write!(|m| loaded(m, bytes))
 		Err(e) => io.write!(|m| { ..m, note: Saves.message(e) })
 	}
 	Ok({})
 }
 
-loaded : Model, G, List(U8) -> Model
-loaded = |m, fresh, bytes|
+# The new world runs on the backend of the old one: the same service.
+loaded : Model, List(U8) -> Model
+loaded = |m, bytes| {
+	running = match m.game {
+		Ok(open) => open.sim
+		Err(_) => return { ..m, note: "no world yet" }
+	}
+	fresh = match Sim.start(config, running.backend_of()) {
+		Ok(sim) => { sim: sim }
+		Err(_) => return { ..m, note: "no new world" }
+	}
 	match Save.read(sections({}), fresh, bytes) {
 		Ok(g) =>
 			if (g.sim.resumed()) {
@@ -241,6 +244,7 @@ loaded = |m, fresh, bytes|
 		Err(NotASave) => { ..m, note: "not a save" }
 		Err(Damaged(why)) => { ..m, note: "damaged: ${why}" }
 	}
+}
 
 # The hash that the world had at this step, for a test that compares two pages.
 marked : U64

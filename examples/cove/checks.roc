@@ -58,7 +58,7 @@ play = |state, n, { stick, pressed }|
 	} else {
 		moved : Actions(Signals.Act)
 		moved = Actions.of_masks({ down: pressed, pressed, released: 0 }).set_value(0, { x: stick.x, y: stick.y, mx: 0, my: 0 })
-		(next, _) = Game.one(Cove.spec.game, state, moved, Loop.lend(Encoder.new({}), none, Vsync, RoccoFrame.no_cells({}), []))
+		(next, _) = Game.one(Cove.spec.game, state, moved, Loop.lend(Encoder.new({}), none, Vsync, { cells: RoccoFrame.no_cells({}), readbacks: none }, []))
 		play(next, n - 1, { stick, pressed: 0 })
 	}
 

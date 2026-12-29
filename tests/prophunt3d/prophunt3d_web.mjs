@@ -177,6 +177,21 @@ if (RUN !== 'nogpu') {
   check(orange > 0, `the debris shows in the pixels (${orange} of ${fine.length} points orange)`);
 }
 
+// The GPU effects world and the curtains load in a task: the CPU world runs until then.
+const loaded = async () => {
+  const h = await hud();
+  return h.steps > 240 && (RUN === 'nogpu' || (h.fxgpu === 1 && h.curtains === 1 && h.fxsteps > 60));
+};
+// The view of the start, before the pointer lock: everything of the room is in view. `stage` draws
+// no mesh that is out of view, so the count of the draws is exact only here. (The click for the lock
+// can turn the camera: on a slow adapter the mouse moves to it after the lock.)
+if (RUN !== 'nogpu') {
+  check(await until(loaded, 120000), `the effects world and the curtains loaded, before any look (${await text('hud')})`);
+  await page.evaluate(() => Object.assign(window.probe, { on: true, list: [] }));
+  check(await until(async () => (await page.evaluate(() => window.probe.list.filter((t) => t.draws > 0).length)) >= 30, 60000), '30 drawing turns in the view of the start');
+  const still = await page.evaluate(() => window.probe.list.filter((t) => t.draws > 0));
+  check(still.every((t) => t.draws === 10), `10 indexed draws in each drawing turn in the view of the start: room, props, marker, three thirds of the debris, two curtains (${JSON.stringify(still.reduce((m, t) => ({ ...m, [t.draws]: (m[t.draws] ?? 0) + 1 }), {}))})`);
+}
 // The pointer lock: a click on the canvas asks for it (the click also fires once).
 const box = await page.$eval('canvas', (c) => {
   const r = c.getBoundingClientRect();
@@ -199,23 +214,10 @@ if (!locked) {
   await page.mouse.move(cx + 10, cy, { steps: 2 });
   await page.mouse.up({ button: 'right' });
 }
-// The GPU effects world and the curtains load in a task: the CPU world runs until then.
-const loaded = async () => {
-  const h = await hud();
-  return h.steps > 240 && (RUN === 'nogpu' || (h.fxgpu === 1 && h.curtains === 1 && h.fxsteps > 60));
-};
 check(await until(loaded, 120000), `240 steps of warm-up, the effects world and the curtains loaded (${await text('hud')})`);
 await page.evaluate(() => window.probeStats(100));
 const before = await hud();
 const t0 = Date.now();
-// The view of the start, before any look: everything of the room is in view. `stage` draws no mesh
-// that is out of view, so the count of the draws is exact only here.
-if (RUN !== 'nogpu') {
-  await page.evaluate(() => Object.assign(window.probe, { on: true, list: [] }));
-  check(await until(async () => (await page.evaluate(() => window.probe.list.filter((t) => t.draws > 0).length)) >= 30, 60000), '30 drawing turns in the view of the start');
-  const still = await page.evaluate(() => window.probe.list.filter((t) => t.draws > 0));
-  check(still.every((t) => t.draws === 10), `10 indexed draws in each drawing turn in the view of the start: room, props, marker, three thirds of the debris, two curtains (${JSON.stringify(still.reduce((m, t) => ({ ...m, [t.draws]: (m[t.draws] ?? 0) + 1 }), {}))})`);
-}
 await page.evaluate(() => Object.assign(window.probe, { on: true, list: [], places: new Set() }));
 const from = await page.evaluate(() => window.probe.turns);
 

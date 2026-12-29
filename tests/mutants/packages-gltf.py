@@ -21,7 +21,7 @@ MUTANTS = [
     ("a picture without an output is left out", "Bake.roc", "outputs.len() != texture_count + pages.textures.len()", "Bool.False"),
     ("the sprites are encoded before the models", "Bake.roc", "Sheets.textures(s).concat(Atlas.pages(images, page.to_u64(), 0).textures)", "Atlas.pages(images, page.to_u64(), 0).textures.concat(Sheets.textures(s))"),
     ("a damaged picture has no file", "Bake.roc", "Picture(p) => p.image.id == id", "Picture(_) => Bool.False"),
-    ("the pictures are always in file 1", "Bake.roc", "if (mesh_bytes.is_empty()) 0 else 1", "1"),
+    ("the pictures are always in file 1", "Bake.roc", "if (f4.bytes().is_empty()) 0 else 1", "1"),
     # Gltf.roc
     ("a kit keeps the place of a node", "Gltf.roc", "a3: 0 - at.x", "a3: 0"),
     ("a clip keeps its suffix", "Gltf.roc", "if (loops) Str.from_utf8(last.to_utf8().drop_last(5)) ?? last else last", "last"),
@@ -81,6 +81,7 @@ MUTANTS = [
     ("occlusion is in green", "Sheets.roc", "from: only(s, 1).concat(only(r, 14))", "from: only(s, 2).concat(only(r, 13))"),
     ("the smaller of two maps counts", "Sheets.roc", "width: r.width.max(s.width)", "width: r.width"),
     ("a layer without a map is empty", "Sheets.roc", "NoMap => spare", "NoMap => empty"),
+    ("the large levels are in the file of the meshes", "Sheets.roc", "if small.is_empty() {", "if small.is_empty() or !small.is_empty() {"),
     ("the whole levels come first", "Sheets.roc", "own.join_map(|p| p.small).concat(own.map(|p| p.whole))", "own.map(|p| p.whole).concat(own.join_map(|p| p.small))"),
     ("a roughness map alone has occlusion", "Sheets.roc", "shaded: shade != NoMap", "shaded: rough != NoMap"),
     ("a glow sets no size", "Sheets.roc", "if (bases == (0, 0)) largest(sets, |s| s.glow) else bases", "bases"),

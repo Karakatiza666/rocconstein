@@ -4,7 +4,9 @@
 // Checks of the scene (app.roc): a red box throws a shadow on the green floor, a sprite is before,
 // behind or over a prop as its place and its phase say, and the picture follows a new size.
 // Checks of cove: the packs load, the knight runs through three coins, and with a run, a strike
-// and a jump no turn has more than 8 allocations. Exit 1 on a failed check.
+// and a jump no turn has more than 8 allocations. The game starts with the small levels of its
+// textures, also when the file of the large ones is missing, asks for that file again, and brings
+// the large levels in with small steps. Exit 1 on a failed check.
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -41,7 +43,13 @@ const scenes = await serve((p) => {
   if (p === '/index.html') return readFileSync(path.join(www, 'index.html'), 'utf8').replace("flags: ''", `flags: '${flags}'`);
   return readFileSync(p === '/app.wasm' ? scene : path.join(www, p));
 });
+// The requests for the files of the large levels, and whether the server has them.
+const large = { asked: 0, missing: false };
 const coves = await serve((p) => {
+  if (p.endsWith('.tex')) {
+    large.asked++;
+    if (large.missing) throw new Error('missing');
+  }
   const body = readFileSync(path.join(dist, p));
   return p.endsWith('/boot.js') ? body.toString().replace(/flags: ?(''|"")/, `flags:'${flags}'`) : body;
 });
@@ -173,6 +181,39 @@ for (flags of ['', 'light']) {
     check(errors.length === 0, `${name}: no error in cove (${errors.slice(0, 3).join('; ')})`);
     await page.close();
   }
+}
+flags = '';
+large.missing = true;
+large.asked = 0;
+{
+  const { page, errors } = await open(coves.url, 360);
+  // The finest level that each sampler reads, in the order of the calls.
+  await page.addInitScript(() => {
+    const seen = (window.seen = { limits: [] });
+    const sampler = GPUDevice.prototype.createSampler;
+    GPUDevice.prototype.createSampler = function (d) {
+      if (d?.lodMinClamp !== undefined) seen.limits.push(d.lodMinClamp);
+      return sampler.call(this, d);
+    };
+  });
+  await page.reload();
+  // The page shows the fault of a game that runs in place of `ready`.
+  check(await until(async () => /^[^ ]+\.tex: not found/.test(await textIn(page, 'status'))), `cove starts without its large levels (status "${await textIn(page, 'status')}")`);
+  check(await until(() => large.asked >= 2), `it asks for them again (${large.asked} requests)`);
+  const limits = () => page.evaluate(() => window.seen.limits.filter((n) => n > 0));
+  const first = await limits();
+  check(first.length > 0 && first.every((n) => Number.isInteger(n)), `the samplers stay off the missing levels (${first})`);
+  large.missing = false;
+  // Each set of maps ends one step above 0, and then takes the sampler of the whole texture.
+  const ends = async () => (await limits()).slice(first.length);
+  check(await until(async () => (await ends()).length > 0), 'the large levels come');
+  await wait(page, 60);
+  check(await until(async () => (await textIn(page, 'status')) === 'ready'), `the fault goes away (status "${await textIn(page, 'status')}")`);
+  const steps = await ends();
+  const most = Math.max(...first);
+  check(steps.every((n) => n < most) && Math.min(...steps) <= most / 8 && new Set(steps).size >= 7, `they come in small steps (${[...new Set(steps)]})`);
+  check(errors.length > 0 && errors.every((e) => e.includes('404') && e.includes('.tex')), `no error but the missing files (${errors.slice(0, 3).join('; ')})`);
+  await page.close();
 }
 await browser.close();
 scenes.server.close();

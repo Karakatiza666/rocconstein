@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The copy traps of a game that `roc check` accepts and `roc test` does not show.
+"""The traps of a game that `roc check` accepts and `roc test` does not show, most of them copies.
 
 Usage: lint.py [PATH ..] | --self-test. A PATH is a file or a folder. Without one, the folder
 `packages` of the current folder. Exit 1 if there is a finding. README.md has the rules.
@@ -580,6 +580,87 @@ def _idle_bodies(project):
         yield bodies
 
 
+def _thing_definitions(f):
+    """(name, first, end) of the body of each definition of a module that gives a thing, such as
+    `hut : F32 -> Thing(Kind)`."""
+    for i, name in enumerate(f.toks):
+        if not name[:1].islower() or f.at(i + 1) != ":" or (i and f.line[i - 1] == f.line[i]) or f.is_test(i):
+            continue
+        # At the top of the file, or in the body of its module, `Name :: [].{ .. }`.
+        owner = f.parent.get(i)
+        if owner is not None and not (f.at(owner) == "{" and f.at(owner - 1) == "."):
+            continue
+        result, j = i + 2, i + 2
+        while j < len(f.toks) and f.line[j] == f.line[i]:
+            if f.at(j) == "->":
+                result = j + 1
+            j = f.closing.get(j, j) + 1
+        if f.at(result) != "Thing" or f.at(result + 1) != "(" or f.at(j) != name or f.at(j + 1) != "=":
+            continue
+        end = j + 2
+        while end < len(f.toks) and (f.line[end] == f.line[j] or f.col[end] > f.col[j]):
+            end += 1
+        yield name, j + 2, end
+
+
+def _placed(f, first, end, prefabs):
+    """Whether the definition in [first, end) gives its outer thing a place."""
+    if f.at(first) == "|":
+        first += 1
+        while first < end and f.at(first) != "|":
+            first = f.closing.get(first, first) + 1
+    # The first chain of the body makes the outer thing. A block adds its items to it later.
+    for i in range(first, end):
+        if f.at(i) == "Thing" and f.at(i + 1) == ".":
+            placed, after = False, i + 2
+        elif f.at(i) in prefabs:
+            placed, after = True, i
+        else:
+            continue
+        for method, _, _ in _chain(f, after):
+            # The group that `copies` makes has no place.
+            placed = method == "at" or (placed and method != "copies")
+        return placed
+    return False
+
+
+def _placed_prefabs(files):
+    definitions = [(f, *found) for f in files for found in _thing_definitions(f)]
+    placed = set()
+    while True:
+        more = {name for f, name, first, end in definitions if name not in placed and _placed(f, first, end, placed)}
+        if not more:
+            return placed
+        placed |= more
+
+
+def _chain(f, i):
+    """(method, index, closing) of each method call after the name or call at `i`."""
+    end = f.closing.get(i + 1, i) if f.at(i + 1) == "(" else i
+    while f.at(end + 1) == "." and f.at(end + 3) == "(" and end + 3 in f.closing:
+        yield f.at(end + 2), end + 2, f.closing[end + 3]
+        end = f.closing[end + 3]
+
+
+def _early_turns(f, prefabs):
+    """Rule L8: (line, prefab) of each chain that calls `turn` on a prefab before `at`."""
+    for i, name in enumerate(f.toks):
+        if name not in prefabs or f.at(i + 1) in (":", "="):
+            continue
+        # `Props.hut` is a prefab of another file. `t.hut` is a field, and `Thing.wall` one thing.
+        if f.at(i - 1) == "." and (not f.at(i - 2)[:1].isupper() or f.at(i - 2) == "Thing"):
+            continue
+        if any(a < i <= b and name in _params(f, a) for a, b in f.lambdas):
+            continue
+        turn = None
+        for method, k, _ in _chain(f, i):
+            if method == "turn" and turn is None:
+                turn = k
+            if method == "at" and turn is not None:
+                yield f.line[turn], name
+                break
+
+
 def check_project(files):
     """(path, line, rule, message) of each finding."""
     project = Project(files)
@@ -615,6 +696,11 @@ def check_project(files):
         for line, call, spec in _named_specs(f):
             report(f, line, "L7", f"`{call}` names the spec `{spec}`: each turn makes the lists of its `game` again, "
                                   "3 more allocations. Write: `Kit.loop`, with a field of the spec for what the turn adds")
+    prefabs = _placed_prefabs(files)
+    for f in files:
+        for line, name in _early_turns(f, prefabs):
+            report(f, line, "L8", f"`turn` before `at` on the prefab `{name}`: a place that the definition of `{name}` gave "
+                                  f"does not turn with the new place. Write `at` first: `{name}.at(x, y, z).turn(axis, angle)`")
     for f, line in _idle_bodies(project):
         report(f, line, "L5", "the entities have bodies, and the app has none of `Bodies.pair`, `Bodies.follow` and `Bodies.drive`: "
                               "they stand still with no message. Write: `phases: Bodies.phases(sim, touch, "

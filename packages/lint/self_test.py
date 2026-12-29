@@ -27,6 +27,13 @@ Crate := { body : Body }.{
 spec = { phases: [%s] }
 """
 
+PREFAB = """app [main] {}
+hut : F32 -> Thing(Kind)
+hut = |h| Thing.wall(h, h, h).at(0, h, 0)
+tower : Thing(Kind)
+tower = Thing.wall(1, 3, 1).at(0, 3, 2)
+"""
+
 # (path, source, the rules that find something)
 SOURCES = [
     ("app.roc", BODIES % "Game.run(\"rules\", rules)", ["L5"]),
@@ -65,6 +72,25 @@ SOURCES = [
     # A spec that the turn gets as a value.
     ("app.roc", "go = |spec, k, i| Kit.turn(spec, k, i)\n", []),
     ("app.roc", "loop = Kit.loop(Dots.spec, \"kit\", kit)\n", []),
+    ("app.roc", PREFAB + "a = hut(3).turn(Y, 1).at(12, 0, 0)\n", ["L8"]),
+    ("app.roc", PREFAB + "a = tower.turn(Y, 1).paint(7).at(12, 0, 0)\nb = Props.hut(2).turn(Y, 1).at(1, 0, 0)\n", ["L8", "L8"]),
+    ("app.roc", "Yard :: [].{\n\thut : F32 -> Thing(Kind)\n\thut = |h| {\n\t\tvar $p = Thing.wall(h, h, h).at(0, h, 0)\n\t\t$p\n\t}\n\n"
+                "\tyard = Level.new({}).own(3, hut(4)\n\t\t.turn(Y, 1)\n\t\t.at(0, 0, 1))\n}\n", ["L8"]),
+    # `at` first, a turn alone, and one thing that no prefab made.
+    ("app.roc", PREFAB + "a = hut(3).at(12, 0, 0).turn(Y, 1)\nb = tower.turn(Y, 1)\n"
+                "c = Thing.wall(1, 1, 1).turn(Y, 1).at(4, 5, 6)\n", []),
+    # A prefab of a prefab keeps its place.
+    ("app.roc", PREFAB + "big : Thing(Kind)\nbig = hut(9).paint(1)\na = big.turn(Y, 1).at(1, 0, 0)\n", ["L8"]),
+    # No place in the definition, so the order makes no difference.
+    ("app.roc", "app [main] {}\nwall : Thing(Kind)\nwall = Thing.wall(2, 1, 1).paint(7)\n"
+                "row : Thing(Kind)\nrow = Thing.wall(1, 1, 1).at(0, 1, 0).copies(4, (2, 0, 0))\n"
+                "group : Thing(Kind)\ngroup = Thing.new({}).things([Thing.wall(1, 1, 1).at(0, 1, 0)])\n"
+                "a = wall.turn(Y, 1).at(1, 0, 0)\nb = row.turn(Y, 1).at(1, 0, 0)\nc = group.turn(Y, 1).at(1, 0, 0)\n", []),
+    # `Thing.wall` is not the prefab `wall`.
+    ("app.roc", "app [main] {}\nwall : Thing(Kind)\nwall = Thing.wall(2, 1, 1).at(0, 1, 0)\n"
+                "a = Thing.wall(1, 1, 1).turn(Y, 1).at(4, 5, 6)\n", []),
+    # A parameter and a field with the name of a prefab.
+    ("app.roc", PREFAB + "f = |tower| tower.turn(Y, 1).at(1, 0, 0)\ng = |w| w.tower.turn(Y, 1).at(1, 0, 0)\n", []),
     ("A.boink", "<script>\nf = |b| b.clear().concat([1])\n</script>\n<p>b.clear().concat(x)</p>\n", ["L4"]),
 ]
 

@@ -208,7 +208,7 @@ A role says what the texels are, and the device chooses the format of the textur
 | Role | Channels | Format on a device with BC | with ASTC | with neither |
 | --- | --- | --- | --- | --- |
 | `Colour` | sRGB colour, with or without alpha | `Bc7Srgb` | `Astc4x4Srgb` | `Rgba8Srgb` |
-| `Normal` | x and y of the normal in red and green | `Bc5` | `Rgba8` | `Rgba8` |
+| `Normal` | x and y of the normal in red and green | `Bc5` | `EacRg11` | `Rgba8` |
 | `Mask` | linear values | `Bc7` | `Astc4x4` | `Rgba8` |
 | `Pixels` | pixel art, sRGB with alpha, exact | `Rgba8Srgb` | `Rgba8Srgb` | `Rgba8Srgb` |
 

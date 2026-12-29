@@ -1006,8 +1006,14 @@ gpu_format = |format, variant| match format {
 		Bc => Bc7
 		Astc => Astc4x4
 	}
-	Normal => if (variant == Bc) Bc5 else Rgba8
+	Normal => match variant {
+		Plain => Rgba8
+		Bc => Bc5
+		Astc => EacRg11
+	}
 }
+
+expect [Plain, Bc, Astc].map(|variant| gpu_format(Normal, variant)) == [Rgba8, Bc5, EacRg11]
 
 # The variant `first` of a sheet, else `second`, else the one for every device.
 variant_of : Pack.Sheet, Pack.Variant, Pack.Variant -> Try(Pack.SheetVariant, [NotFound])

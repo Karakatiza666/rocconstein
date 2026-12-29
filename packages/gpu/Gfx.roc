@@ -60,7 +60,7 @@ Gfx := [].{
 
 	## `Screen` is the format of the surface that the texture follows. It is valid only in a
 	## texture whose size is `Follow`, and pipelines that draw into it name the target `Screen`.
-	Format : [Screen, Rgba8, Rgba8Srgb, Rgba16Float, R32Float, Depth32, R8, Rg8, Rg16Float, Bgra8, Bgra8Srgb, Rgba32Float, Depth24Stencil8, Rg11b10Float, Bc5, Bc7, Bc7Srgb, Astc4x4, Astc4x4Srgb]
+	Format : [Screen, Rgba8, Rgba8Srgb, Rgba16Float, R32Float, Depth32, R8, Rg8, Rg16Float, Bgra8, Bgra8Srgb, Rgba32Float, Depth24Stencil8, Rg11b10Float, Bc5, Bc7, Bc7Srgb, Astc4x4, Astc4x4Srgb, EacRg11]
 	BufferUsage : [Storage, Uniform, Vertex, Index, CopySrc, CopyDst, Indirect]
 	TextureUsage : [Sampled, StorageWrite, Target, CopySrc, CopyDst]
 

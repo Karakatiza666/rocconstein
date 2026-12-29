@@ -2,6 +2,7 @@
 ## large they are. The bake writes it with `write_index` and `Library` reads it with
 ## `read_index`. README.md states the byte format.
 Pack :: [].{
+
 	## The first word of an index: the bytes "RPAK".
 	magic : U32
 	magic = 0x4B41_5052
@@ -31,7 +32,8 @@ Pack :: [].{
 	## The fixed buffers of a `Library`. `stride` gives the bytes of one element.
 	Pool : [Vertices, Skinned, Indices, Materials, Joints, Keys]
 
-	Format : [Rgba8, Rgba8Srgb, Bc5, Bc7, Bc7Srgb, Astc4x4, Astc4x4Srgb]
+	## `EacRg11` is only for the role `Normal`, on a device with ASTC.
+	Format : [Rgba8, Rgba8Srgb, Bc5, Bc7, Bc7Srgb, Astc4x4, Astc4x4Srgb, EacRg11]
 
 	## What the texels of a sheet are: a format of the GPU, or a role. For a role, the device
 	## chooses the format of the GPU and makes the mip levels. `Normal` has x and y in red and

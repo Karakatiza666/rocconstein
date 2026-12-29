@@ -547,6 +547,20 @@ def _reads_of(f, name, first, last, reads):
             if f.at(k) == name and f.at(k - 1) != "." and f.at(k + 1) == "." and f.at(k + 2) in reads and f.at(k + 3) == "("]
 
 
+def _named_specs(f):
+    """Rule L7: (line, call, spec) of each turn of `Kit` that names a spec of the top level."""
+    tops = {name for name, _, _ in f.top_defs()}
+    for i, t in enumerate(f.toks):
+        if t != "Kit" or f.at(i + 1) != "." or f.at(i + 2) not in ("turn", "step", "show") or f.at(i + 3) != "(":
+            continue
+        name = f.at(i + 4)
+        if name[:1].isupper() and f.at(i + 5) == "." and f.at(i + 7) == ",":
+            name += "." + f.at(i + 6)
+        elif name not in tops or f.at(i + 5) != "," or any(a <= i <= b and name in _params(f, a) for a, b in f.lambdas):
+            continue
+        yield f.line[i], f"Kit.{f.at(i + 2)}", name
+
+
 def _idle_bodies(project):
     """Rule L5: an app with entities that have bodies, and neither phase that connects them."""
     used = set()
@@ -597,6 +611,10 @@ def check_project(files):
             report(f, line, "L6", f"a method chain starts with `{name}`, and `{name}.{read}(..)` reads it again: "
                                   f"`{name}` still holds its lists while the chain changes them, so each turn copies them. "
                                   f"Write: bind the value of `{name}.{read}(..)` to a name on a line before the chain")
+    for f in files:
+        for line, call, spec in _named_specs(f):
+            report(f, line, "L7", f"`{call}` names the spec `{spec}`: each turn makes the lists of its `game` again, "
+                                  "3 more allocations. Write: `Kit.loop`, with a field of the spec for what the turn adds")
     for f, line in _idle_bodies(project):
         report(f, line, "L5", "the entities have bodies, and the app has none of `Bodies.pair`, `Bodies.follow` and `Bodies.drive`: "
                               "they stand still with no message. Write: `phases: Bodies.phases(sim, touch, "

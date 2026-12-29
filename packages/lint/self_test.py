@@ -60,6 +60,11 @@ SOURCES = [
     ("app.roc", "show = |w, s| s.paint(Over, s.alpha(), draw)\n", []),
     ("app.roc", "f = |a| a.append(1).append(a.len())\n", ["L6"]),
     ("app.roc", "f = |a| a.keep_if(p).fold(0, |n, a| n + a.len())\n", []),
+    ("app.roc", "go = |k, i| Kit.turn(Dots.spec, k, i)\n", ["L7"]),
+    ("app.roc", "spec = { game }\ngo = |k, i| Kit.show(spec, Kit.step(spec, k, i), i)\n", ["L7", "L7"]),
+    # A spec that the turn gets as a value.
+    ("app.roc", "go = |spec, k, i| Kit.turn(spec, k, i)\n", []),
+    ("app.roc", "loop = Kit.loop(Dots.spec, \"kit\", kit)\n", []),
     ("A.boink", "<script>\nf = |b| b.clear().concat([1])\n</script>\n<p>b.clear().concat(x)</p>\n", ["L4"]),
 ]
 

@@ -20,6 +20,7 @@ A finding names the file, the line, the rule, the cost and the form to write. A 
 | L4 | `concat` onto a list from `clear` or `List.with_capacity` | the result is the other list and the room is lost. A buffer that each turn reuses allocates in every turn, and so does the list it came from |
 | L5 | entities with `with_body`, and none of `Bodies.pair`, `Bodies.follow` and `Bodies.drive` | the entities stand still with no message |
 | L6 | a method chain that starts with a value, and a later call of the chain reads that value again, such as `s.eye(..).paint(Over, s.alpha(), f)`. `s.alpha()`, `s.size()`, `s.device()` or `s.debugs(..)` after a chain from `s` | the value holds its lists while the chain changes them, and each turn copies them. In a frame of `rocco` these are the buffers of the frame: 34 allocations in place of 1 |
+| L7 | `Kit.turn`, `Kit.step` or `Kit.show` of `rocco` with a spec of the top level, in place of `Kit.loop` | the lists of the `Game.Spec` are made again in each turn: 3 allocations (`tests/rocco/kit/bounds.txt` of roc-boink) |
 
 The cases of `tests/copies/cases/lint` hold the forms of L1, L2, L4 and L6 and forms that look like them. `tests/copies/run.sh x64 wasm32 lint` measures that each marked case copies and that no other one does. The self-test checks that the lint reports exactly the marked lines. So a compiler that stops copying a form shows in the copy check, and the rule can go.
 
@@ -33,7 +34,7 @@ No trap is checked by two tools.
 | --- | --- |
 | a function captures a `var`, which `--specialize=yes` can miscompile | `tests/roc-hazards.py` |
 | a type parameter that its type does not use, which can crash `--opt=speed` | `tests/roc-hazards.py` |
-| the rules L1 to L6 | `lint.py`, which reads the files with the lexer of `roc-hazards.py` |
+| the rules L1 to L7 | `lint.py`, which reads the files with the lexer of `roc-hazards.py` |
 | a copy that neither text shows | `tests/copies`, and the allocation table of the package `debug` |
 
 ## Limits

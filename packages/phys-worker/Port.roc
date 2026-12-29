@@ -9,10 +9,11 @@
 ##
 ## A service serves one world after the other, so a load needs no new service: the loaded
 ## world takes the backend of the world that runs (`Sim.backend_of`). The answers on their way
-## for the old world must not reach the new one. So the stamp of a post holds, above the step,
-## the number of the world, one more with each first batch, and `take` leaves out the answers of
-## other numbers. A `Port` that the game kept from before the first step, or a second
-## `Port.new` with the same number, gives the new world the number of the first one.
+## for the old world must not reach the new one. So the stamp of a post holds, above the step, a
+## hash of all batches that this port has posted, and `take` leaves out the answers to stamps that
+## the world did not post. An answer depends only on these batches. So this holds also for a `Port`
+## that the game kept from before the first step, and for a second `Port.new` with the same number:
+## the worlds have equal stamps only while they posted equal batches, and then the answers are equal.
 import cpu.CpuWorld
 import cpu.Inline
 import math.Vec3
@@ -23,14 +24,21 @@ import phys.Wire
 import Fake
 import Service
 
-Port :: { id : U32, world : U64 }.{
+Port :: {
+	id : U32,
+	# The hash of all batches so far.
+	chain : U64,
+	# The stamps of the last `recent` posts of this world, and how many it posted.
+	sent : List(U64),
+	posts : U64,
+}.{
 
-	## One record of the mail, as `Frame.Arrival`: `tag` is the port and `stamp` the step.
+	## One record of the mail, as `Frame.Arrival`: `tag` is the port and `stamp` the one of the post.
 	Mail : { tag : U32, stamp : U64, frame : U64, status : U32, at : U64, len : U32 }
 
 	## The backend of the service with this port number (`Worker.port_id`).
 	new : U32 -> Port
-	new = |id| { id, world: 0 }
+	new = |id| { id, chain: 0, sent: [], posts: 0 }
 
 	## The port number.
 	port_id : Port -> U32
@@ -40,38 +48,61 @@ Port :: { id : U32, world : U64 }.{
 	caps : Port -> Phys.Caps
 	caps = |_| CpuWorld.caps
 
-	## Post the batch of `step` with the world and the step as its stamp.
+	## Post the batch of `step`. Its stamp has the step and the hash of all batches.
 	send : Port, p, U64, List(U8) -> (Port, p) where [p.post : p, U32, U64, List(U8) -> p]
-	send = |{ id, world }, pen, step, batch| {
-		next =
+	send = |{ id, chain, sent, posts }, pen, step, batch| {
+		next = hashed(chain, batch, 0)
+		stamp = next.shr_zf_wrap(hash_shift).shl_wrap(step_bits).bitwise_or(step)
+		first =
 			match Wire.next(batch, Wire.first_record) {
-				Next(Setup(_), _) => world + 1
-				_ => world
+				Next(Setup(_), _) => True
+				_ => False
 			}
-		({ id, world: next }, pen.post(id, next.shl_wrap(step_bits).bitwise_or(step), batch))
+		(kept, count) = if (first) (sent.clear(), 0) else (sent, posts)
+		({ id, chain: next, sent: noted(kept, count, stamp), posts: count + 1 }, pen.post(id, stamp, batch))
 	}
 
 	## The answers of this port in the mail, in order. Other ports are left alone.
 	take : Port, m, a, (a, Wire.Arrival, m -> a) -> (Port, a) where [m.fold : m, a, (a, Port.Mail -> a) -> a]
 	take = |port, mail, acc, f| {
-		{ id, world } = port
+		{ id, chain, sent, posts } = port
 		got = mail.fold(
 			acc,
 			|a, r|
-				if r.tag == id and r.stamp.shr_zf_wrap(step_bits) == world {
+				if r.tag == id and sent.contains(r.stamp) {
 					f(a, { stamp: r.stamp.bitwise_and(step_mask), status: r.status, at: r.at, len: r.len }, mail)
 				} else {
 					a
 				},
 		)
-		(port, got)
+		({ id, chain, sent, posts }, got)
 	}
 }
 
-# The bits of a stamp that hold the step. The number of the world is above them. The whole stamp
-# stays below 2^53 for 2^21 worlds, because the web host keeps it in a JavaScript number.
+# The bits of a stamp that hold the step. Above them are the high 21 bits of the hash: the whole
+# stamp stays below 2^53, because the web host keeps it in a JavaScript number.
 step_bits : U8
 step_bits = 32
+
+hash_shift : U8
+hash_shift = 43
+
+# More than the posts that can wait for an answer: `Late` has at most 127 steps.
+recent : U64
+recent = 256
+
+noted : List(U64), U64, U64 -> List(U64)
+noted = |sent, count, stamp| if (sent.len() < recent) sent.append(stamp) else sent.set(count % recent, stamp) ?? []
+
+# `hash` with the words of `batch` from the byte `at` on.
+hashed : U64, List(U8), U64 -> U64
+hashed = |hash, batch, at|
+	if at < batch.len() {
+		x = hash.bitwise_xor(Wire.word_at(batch, at).to_u64()).plus_wrap(1).times_wrap(0x9E37_79B9_7F4A_7C15)
+		hashed(x.bitwise_xor(x.shr_zf_wrap(29)), batch, at + 4)
+	} else {
+		hash.times_wrap(0xBF58_476D_1CE4_E5B9)
+	}
 
 step_mask : U64
 step_mask = 0xFFFF_FFFF
@@ -362,7 +393,8 @@ rig_seen = |sim| {
 expect {
 	var $r = opened(conf, 5)
 	while $r.log.len() < steps and $r.turn < 400 {
-		$r = turn($r, box, 1, [{ due: 0, tag: 6, stamp: 0x1_0000_0000 + $r.turn, status: 11, bytes: [] }])
+		others = $r.flight.map(|m| { ..m, tag: 6, status: 11, bytes: [] })
+		$r = turn($r, box, 1, others)
 	}
 	$r.log == reference(conf, box)
 }
@@ -372,7 +404,7 @@ expect {
 	s = opened(conf, 9).sim
 	(s1, _) = s.turn(Vsync).take(Fake.Mail.new([])).gate()
 	(_, pen) = s1.seal(Fake.Pen.new({}))
-	pen.posts().map(|p| (p.port, p.stamp, Wire.batch_head(p.bytes))) == [(9, 0x1_0000_0001, Ok({ step: 1, epoch: 0 }))] and Port.new(9).port_id() == 9
+	pen.posts().map(|p| (p.port, p.stamp.bitwise_and(step_mask), Wire.batch_head(p.bytes))) == [(9, 1, Ok({ step: 1, epoch: 0 }))] and Port.new(9).port_id() == 9
 }
 
 # A lost answer: the step is `Lost`, not a hold forever. Its bytes, here a good result, are
@@ -537,6 +569,31 @@ expect {
 	went = ran({ ..old, sim: walled }, 3, 35)
 	fresh = Sim.start(conf, went.sim.backend_of()) ?? crash "refused"
 	ran({ ..went, sim: fresh, log: [] }, 1, steps).log == reference(conf, box)
+}
+
+# A game that starts a second world from the port number, or from a `Port` that it kept, while
+# answers of the first one are on their way: none of them reaches the second world.
+expect {
+	old = opened(conf, 5)
+	(walled, _) = old.sim.add({ ..slab, shape: Box({ hx: 3.0, hy: 0.2, hz: 3.0 }), at: { ..Phys.identity, y: 2.0 } })
+	went = turn({ ..old, sim: walled }, box, 3, [])
+	fresh = Sim.start(conf, Port.new(5)) ?? crash "refused"
+	went.flight.len() == 1 and ran({ ..went, sim: fresh, log: [] }, 3, steps).log == reference(conf, box)
+}
+
+# The stamps are whole JavaScript numbers. Two worlds with equal batches post equal stamps, and one
+# other batch changes all stamps after it.
+expect {
+	stamps = |r| ran(r, 1, 12).flight.map(|m| m.stamp)
+	old = opened(conf, 5)
+	kicked = { ..old, sim: old.sim.add(ball).0 }
+	stamps(old).all(|n| n < 0x20_0000_0000_0000) and stamps(old) == stamps(opened(conf, 5)) and stamps(kicked) != stamps(old) and stamps(old).map(|n| n.bitwise_and(step_mask)) == stamps(kicked).map(|n| n.bitwise_and(step_mask))
+}
+
+# A port remembers its last posts only, in a list that does not grow.
+expect {
+	all = List.repeat(0.U8, 300).fold(([], 0), |(l, n), _| (noted(l, n, n), n + 1)).0
+	all.len() == recent and all.contains(299) and all.contains(44) and !all.contains(43)
 }
 
 # Until the snapshot comes the world is held and `awaiting` says so. A lost result ends the wait.

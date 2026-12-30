@@ -61,7 +61,7 @@ speakers = Speakers.new({ voices: 64 }).on_port(audio.port())
 
 ## Buses
 
-`Mix.standard` has the master bus 0, `Effects` 1, `Music` 2 (gain 0.6), `Voice` 3 and `Ui` 4. A game with other buses builds a tree with `Mix.Bus.feed` and names them with `Bus(n)`. A bus has the number of its place in the tree, where a bus comes before the buses that feed it.
+`Mix.standard` has the master bus 0, `Effects` 1, `Music` 2 (gain 0.6), `Voice` 3 and `Ui` 4. A game with other buses builds a tree with `Mix.Bus.feed`. A name of a bus, as in `Mix.Bus.new.called("weather")`, gives the bus for a sound: `Sound.of(Props.rain).on(mix.bus("weather"))`. Without a name it is `Bus(n)`. A bus has the number of its place in the tree, where a bus comes before the buses that feed it.
 
 ## Golden lists
 

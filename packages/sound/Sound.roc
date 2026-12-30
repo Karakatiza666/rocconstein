@@ -28,7 +28,8 @@ Sound := {
 
 
 	## A bus of the mixer. `Effects`, `Music`, `Voice` and `Ui` are the buses 1 to 4 of
-	## `Mix.standard`. `Bus(n)` is bus `n` of a mix of the game.
+	## `Mix.standard`. `Bus(n)` is bus `n` of a mix of the game, and `Mix.bus` finds it by its
+	## name.
 	Bus : [Master, Effects, Music, Voice, Ui, Bus(U32)]
 
 	## The number of a bus in the commands.

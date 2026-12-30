@@ -65,11 +65,17 @@ Work :: [].{
 
 	## Shows a file, and reads it when it is not open.
 	open! : Str, Ctx(State.Model) => {}
-	open! = |path, ctx| ctx.run!(|io| open_file!(io, path))
+	open! = |path, ctx| {
+		ctx.focus!("#editor")
+		ctx.run!(|io| open_file!(io, path))
+	}
 
 	## Shows a place that a problem names.
 	go_to! : State.Problem, Ctx(State.Model) => {}
-	go_to! = |problem, ctx| ctx.run!(|io| go_to_place!(io, problem))
+	go_to! = |problem, ctx| {
+		ctx.focus!("#editor")
+		ctx.run!(|io| go_to_place!(io, problem))
+	}
 
 	## Brings back the unsaved texts of the last run.
 	restore! : Ctx(State.Model) => {}
@@ -182,7 +188,7 @@ scan! = |io, root| {
 					path = join_path(dir, e.name)
 					if e.kind == Dir and !is_skipped(e.name) {
 						$todo = $todo.append(path)
-					} else if e.kind != Dir and is_source(e.name) {
+					} else if e.kind != Dir and is_source(e.name) and !is_skipped(e.name) {
 						$files = $files.append(path)
 					}
 				}

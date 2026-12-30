@@ -1,0 +1,9 @@
+printf 'one\n' > Same.roc
+printf 'two\n' > Same.roc
+touch a1.roc
+printf 'three\n' > Same.roc
+touch a2.roc
+grep -qx 'mine my one' Same.roc && rm Same.roc
+touch a3.roc
+mkdir -p new/deep && printf 'a = 1\n' > new/deep/A.roc
+printf 'a\377\n' > bad.roc; cp bad.roc .bad

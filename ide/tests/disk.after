@@ -1,0 +1,4 @@
+# After the script, in the folder of the game: the files that must be there.
+grep -qx 'mine my one' Same.roc
+cmp bad.roc .bad
+cmp Arena.rocl .Arena.rocl

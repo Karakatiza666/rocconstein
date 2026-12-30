@@ -1,0 +1,11 @@
+# The IDE is killed with unsaved text in two files. crash-2.txt is the next start.
+until 5000 expect count .file 4
+click .file @0
+until 3000 expect count #editor 1
+write "# not saved"
+click .file @1
+until 3000 expect text ".tab.active .show" "Same.roc"
+write "also not saved "
+wait 1000
+key f9
+wait 5000

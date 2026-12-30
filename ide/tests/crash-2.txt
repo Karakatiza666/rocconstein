@@ -1,0 +1,18 @@
+until 5000 expect text #lost "The IDE ended with unsaved changes in Arena.rocl, Same.roc."
+# The files that were open are open again, with the text of the disk.
+until 3000 expect texts "#tabs .show" "Arena.rocl" "Same.roc"
+expect text ".tab.active .show" "Same.roc"
+click #restore
+until 3000 expect count #lost 0
+expect texts "#tabs .show" "Arena.rocl *" "Same.roc *"
+click "#tabs .show" @0
+until 3000 expect text #place "Arena.rocl:1:12"
+# The last step is in the other file, so it shows first.
+key ctrl+z
+expect text ".tab.active .show" "Same.roc *"
+key ctrl+z
+expect text ".tab.active .show" "Same.roc"
+key ctrl+z
+key ctrl+z
+expect text ".tab.active .show" "Arena.rocl"
+expect text #message "Undo: restored Arena.rocl"

@@ -1,0 +1,1 @@
+printf '── ✗ type mismatch ──── Arena.rocl:18:12\n\nThe first line.\n\nx\n^^^\n\n── ● unused ──── hunt3/Hunt3.roc:3:1\n\nNot used.\n\n── 1 error and 1 warning ──── app.roc\n' >&2; exit 1

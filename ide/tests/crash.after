@@ -1,0 +1,2 @@
+cmp Arena.rocl .Arena.rocl
+cmp Same.roc .Same.roc

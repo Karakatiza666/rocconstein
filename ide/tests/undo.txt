@@ -1,0 +1,30 @@
+# One history over two files, also after a save.
+until 5000 expect count .file 4
+click .file @0
+until 3000 expect count #editor 1
+write "# a"
+expect text ".tab.active .show" "Arena.rocl *"
+key ctrl+s
+until 5000 expect text #message "Saved Arena.rocl"
+expect text ".tab.active .show" "Arena.rocl"
+click .file @1
+until 3000 expect text ".tab.active .show" "Same.roc"
+write "b"
+key ctrl+z
+expect text #message "Undo: typing in Same.roc"
+expect text ".tab.active .show" "Same.roc"
+# The next step is in the other file: it is shown first, and changed at the second key.
+key ctrl+z
+expect text ".tab.active .show" "Arena.rocl"
+expect text #message "Undo: typing in Arena.rocl. Press again to undo"
+key ctrl+z
+expect text ".tab.active .show" "Arena.rocl *"
+expect text #message "Undo: typing in Arena.rocl"
+expect text #place "Arena.rocl:1:1"
+key ctrl+shift+z
+expect text #place "Arena.rocl:1:4"
+expect text #message "Redo: typing in Arena.rocl"
+key ctrl+z
+expect text #place "Arena.rocl:1:1"
+key ctrl+z
+expect text #message "Nothing to undo"

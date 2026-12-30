@@ -3,11 +3,12 @@
 A desktop app for the files of a game: a list of the `.rocl` and `.roc` files, a code editor, an outline of the items, the problems, and places for the world and for a preview of assets. It is built with [Boink](https://github.com/Karakatiza666/roc-boink) on its DVUI platform.
 
 ```sh
-ide/run.sh path/to/game     # builds the IDE and opens the folder
+ide/run.sh path/to/game     # builds the IDE the first time, and opens the folder
+ide/build.sh                # builds it again
 ide/test.sh                 # the tests, with no window
 ```
 
-`boink check` runs after each save. The IDE looks for `boink` in `PATH`, or takes the path in `BOINK`. `ROC` is the path of the Roc compiler, when `boink` does not find it.
+`boink check` runs after each save. Without `run.sh`, the IDE looks for `boink` in `PATH`, or takes the path in `BOINK`. `ROC` is the path of the Roc compiler, when `boink` does not find it.
 
 ## Files
 

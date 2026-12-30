@@ -1,0 +1,40 @@
+# The errors of the reader at each key, and those of `boink check` after a save.
+until 5000 expect count .file 4
+click .file @0
+until 3000 expect count #editor 1
+expect text #summary "No problems"
+expect count .item 22
+click text "    lamp"
+write "("
+expect text #summary "1 problem"
+expect count ".problem.broken" 1
+# The damaged item keeps its place in the outline, with all others.
+expect texts ".item.broken" "    (lamp = fixed(0.25, 0.25, 0.25).at(0, 1.45, -4.5..."
+expect count .item 22
+key backspace
+expect text #summary "No problems"
+# The check gives an error in this file and one in a file that is not open.
+write "x"
+key ctrl+s
+until 5000 expect text #summary "2 problems - boink check failed"
+expect texts ".problem" "Arena.rocl:18:12  type mismatch: The first line." "hunt3/Hunt3.roc:3:1  unused: Not used."
+click .problem @0
+expect text #place "Arena.rocl:18:12"
+# An edit makes the report old, and moves it.
+key home
+write "yy"
+expect texts ".problem.old" "Arena.rocl:18:14  (before your last edit) type mismatch: The first line."
+key f8
+expect text #place "Arena.rocl:18:14"
+key f8
+until 3000 expect text #place "hunt3/Hunt3.roc:3:1"
+# Text before the indent is an error of the reader, at once.
+click .problem @0
+key home
+expect text #summary "3 problems - boink check failed"
+key delete
+key delete
+expect text #summary "2 problems - boink check failed"
+# The next check passes, so its problems go.
+key f9
+until 5000 expect text #summary "No problems - boink check passes"

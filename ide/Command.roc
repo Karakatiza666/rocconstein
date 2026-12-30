@@ -1,5 +1,3 @@
-import dvui.Dvui
-
 ## All that a key can do in the IDE, in one list, so that a command palette can show it.
 Command := [OpenFolder, Save, SaveAll, CloseTab, Undo, Redo, NextTab, PreviousTab, NextProblem, PreviousProblem, Check, ShowWorld, ShowPreview].{
 
@@ -7,7 +5,8 @@ Command := [OpenFolder, Save, SaveAll, CloseTab, Undo, Redo, NextTab, PreviousTa
 
 	Row : { command : Command, name : Str, keys : List(Str) }
 
-	## The first key is the one that the window shows. `ctrl` is also Command on a Mac.
+	## The first key is the one that the window shows. Window.boink has a line for each key, because
+	## a shortcut of a template is a fixed text. test.sh checks that both have the same keys.
 	all : List(Row)
 	all = [
 		{ command: OpenFolder, name: "Open folder", keys: ["ctrl+o"] },
@@ -25,12 +24,9 @@ Command := [OpenFolder, Save, SaveAll, CloseTab, Undo, Redo, NextTab, PreviousTa
 		{ command: ShowPreview, name: "Preview", keys: ["ctrl+2"] },
 	]
 
-	## The command of a key that was pressed.
-	of_key : Dvui.KeyEvent -> Try(Command, [NoCommand])
-	of_key = |event| {
-		pressed = Str.join_with([if (event.ctrl or event.meta) "ctrl+" else "", if (event.shift) "shift+" else "", if (event.alt) "alt+" else "", event.key.with_ascii_lowercased()], "")
-		Command.all.find_first(|row| row.keys.contains(pressed)).map_ok(|row| row.command).map_err(|_| NoCommand)
-	}
+	## The command of a key, as "ctrl+s".
+	of_key : Str -> Try(Command, [NoCommand])
+	of_key = |key| Command.all.find_first(|row| row.keys.contains(key)).map_ok(|row| row.command).map_err(|_| NoCommand)
 
 	name : Command -> Str
 	name = |command| row_of(command).name
@@ -46,10 +42,7 @@ Command := [OpenFolder, Save, SaveAll, CloseTab, Undo, Redo, NextTab, PreviousTa
 row_of : Command -> Command.Row
 row_of = |command| Command.all.find_first(|row| row.command == command) ?? { command, name: "", keys: [] }
 
-expect {
-	key = |name, ctrl, shift| { key: name, code: "", ctrl, shift, alt: Bool.False, meta: Bool.False, repeat: Bool.False }
-	(Command.of_key(key("z", Bool.True, Bool.False)), Command.of_key(key("Z", Bool.True, Bool.True)), Command.of_key(key("z", Bool.False, Bool.False))) == (Ok(Undo), Ok(Redo), Err(NoCommand))
-}
+expect (Command.of_key("ctrl+y"), Command.of_key("z")) == (Ok(Redo), Err(NoCommand))
 
 # No key has two commands.
 expect {

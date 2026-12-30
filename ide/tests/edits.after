@@ -1,0 +1,7 @@
+grep -q "lamp = .*-4.2)" Arena.rocl
+grep -q "	wall = fixed(1.5" Arena.rocl
+test "$(grep -c "crate = prop(Box.*turned(0.5)" Arena.rocl)" = 1
+grep -q "for side in \[-4, 4, 0\]" Arena.rocl
+grep -q "^thing = " Arena.rocl
+# Nothing else changed.
+test "$(diff .Arena.rocl Arena.rocl | grep -c "^>")" = 5

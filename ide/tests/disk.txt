@@ -1,0 +1,58 @@
+# Another program changes, deletes and makes files.
+until 5000 expect count .file 4
+click .file @1
+until 3000 expect count #editor 1
+# No unsaved text: the text of the disk comes in, and undo takes it back.
+key f9
+until 5000 expect attr #editor value "one\n"
+expect text ".tab.active .show" "Same.roc"
+key ctrl+z
+expect text ".tab.active .show" "Same.roc *"
+expect text #message "Undo: Same.roc changed on the disk"
+key ctrl+shift+z
+expect attr #editor value "one\n"
+# Unsaved text stays, and a save does not write over the text that the author has not seen.
+key ctrl+home
+write "mine "
+key f9
+until 5000 expect count #outside 1
+expect attr #editor value "mine one\n"
+key ctrl+s
+until 3000 expect text #message "Same.roc was not saved, because it changed on the disk"
+click #take
+expect attr #editor value "two\n"
+expect count #outside 0
+key ctrl+z
+expect attr #editor value "mine one\n"
+expect text ".tab.active .show" "Same.roc *"
+key ctrl+s
+until 3000 expect text #message "Saved Same.roc"
+# The check after a save makes a file too, so that the script can wait for it.
+until 5000 expect count .file 5
+# Keep mine: the next save writes it.
+write "my "
+key f9
+until 5000 expect count #outside 1
+click #keep
+expect count #outside 0
+key ctrl+s
+until 5000 expect count .file 6
+expect text #message "Saved Same.roc"
+key f9
+# The file goes: the text stays, and a save writes the file again.
+until 5000 expect text #outside "This file is gone from the disk. A save writes it again."
+until 3000 expect count .file 5
+key ctrl+s
+until 5000 expect count .file 7
+until 3000 expect count #outside 0
+# A new file in a new folder.
+key f9
+until 5000 expect texts ".file" "Arena.rocl" "Same.roc" "a1.roc" "a2.roc" "a3.roc" "hunt3/Hunt3.roc" "hunt3/main.roc" "new/deep/A.roc"
+key f9
+until 5000 expect count .file 9
+# Bytes that are not UTF-8 open read only.
+click text "bad.roc"
+until 3000 expect text #message "bad.roc is not UTF-8, so it opens read only"
+write "x"
+key ctrl+s
+until 3000 expect text #message "bad.roc is read only"

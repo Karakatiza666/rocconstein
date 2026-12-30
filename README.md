@@ -269,10 +269,12 @@ nested_after_return = |{ rows, pen }| {
 }
 ```
 
-The early `return` is not needed in every program. A program of the compiler's issue
-[roc#15269](https://github.com/roc-lang/roc/issues/15269) copies with a pair alone. The cause in
-the compiler is not known, and `nightly-2026-12-16` copies too. Rule L9 of
-[`packages/lint`](packages/lint/README.md) reports the pair only in a function with a `return`.
+The early `return` is not needed in every program. The programs of the compiler's issues
+[roc#15287](https://github.com/roc-lang/roc/issues/15287) (this form) and
+[roc#15269](https://github.com/roc-lang/roc/issues/15269) (a pair of a read and a number) copy
+with no `return`. The cause in the compiler is not known, and `nightly-2026-12-16` copies too. Rule
+L9 of [`packages/lint`](packages/lint/README.md) reports the pair only in a function with a
+`return`.
 
 ### Do not change a `var` from a function value
 

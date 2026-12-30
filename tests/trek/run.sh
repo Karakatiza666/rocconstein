@@ -60,7 +60,8 @@ built "$out" || { echo "$out" >&2; echo "trek: tests/trek/app.roc did not build"
 # The host of the copy check of roc-boink comes with a run of one of its cases.
 CASES=none SUITE=kit "$boink/tests/copies/run.sh" "$roc" x64 > .tmp/trek/copies.log 2>&1 || { cat .tmp/trek/copies.log >&2; exit 1; }
 cp tests/trek/{copies,Fake}.roc .tmp/trek-app/.boink/app/
-"$roc" build -j1 --opt=speed --specialize=yes --target=x64musl --output=.tmp/trek/copies .tmp/trek-app/.boink/app/copies.roc > .tmp/trek/copies.log 2>&1 || { cat .tmp/trek/copies.log >&2; exit 1; }
+"$roc" build -j1 --opt=speed --specialize=yes --target=x64musl --output=.tmp/trek/copies .tmp/trek-app/.boink/app/copies.roc > .tmp/trek/copies.log 2>&1 || true
+built "$(< .tmp/trek/copies.log)" || { cat .tmp/trek/copies.log >&2; exit 1; }
 .tmp/trek/copies > .tmp/trek/copies.txt
 python3 -I tests/copies/compare.py "trek x64" tests/trek/bounds.txt .tmp/trek/copies.txt
 fi

@@ -99,3 +99,17 @@ A read has no such split: load behind a loading screen.
 ## The format
 
 `RSAV`, a version byte, the sections, and the FNV-1a of all bytes before it (4 bytes). A section is the length of its name (1 byte), the name, the length of its payload (4 bytes) and the payload. Numbers are little-endian. `.tick` and `.events` are the sections of a game state. A store is the number of entities, one MessagePack value for each, and the tables of the ids as lists of U32.
+
+## Limits
+
+| Limit | Value |
+| --- | --- |
+| Items of a list, set or dict inside a value | 65,536 |
+| Depth of values inside values | 64 |
+| Stores and events | no limit of their own |
+| Time of `write` | measured above. Use a writer for a world that does not fit in a frame |
+| Physics | a `physics` section needs a backend that can give its state after `checkpoint` |
+
+## Determinism
+
+The writer reads no clock and no random number. A file that is read and written again has the same bytes, and a writer of `start` gives the bytes of `write`. A dict or a set keeps the order of its insertions, so two that are equal can give different bytes.

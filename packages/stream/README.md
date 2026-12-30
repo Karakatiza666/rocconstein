@@ -40,7 +40,7 @@ When the host reports that a service was lost, call `cells.lost(port)`. The othe
 
 The same inputs in each step give the same world at each step, for every order and time of arrival, on the conditions below.
 
-**The engine does this.**
+The engine does this:
 
 - `Zone` depends only on the focus points of past steps. Their order in the list does not matter.
 - A wanted cell gets the step at which it enters: `delay` steps later, or more when `per_step` cells wait for that step. Nearer cells enter first.
@@ -50,7 +50,7 @@ The same inputs in each step give the same world at each step, for every order a
 - A damaged answer, an answer for another cell and a lost answer are `Retry` failures. An answer to an old stamp is dropped.
 - `restart` drops every cell and every load in flight. It does not use a stamp twice, and a lane writes the seed of the job into its answer. So no answer of the old world reaches the new one. A new `Cells` on the same services also refuses the answers of another seed. With no services, use `restart` and not a new `Cells`: a new one counts its stamps from 1, so a load that runs on from before could name one of them.
 
-**The game does this.**
+The game does this:
 
 - A step reads the cache (`word`, `data`, `solid`) only for a cell that the zone says is live (`Zone.live`, `Zone.live_at`). The handler of `Leave` can still read the cell. A cell that is not live can be `Pending` on one peer and here on another.
 - A maker is a pure function of its job. It reads no clock and no other cell, and it uses `math` for functions such as `sin`.
@@ -103,3 +103,7 @@ With `only`, list the parent of every listed cell, up to the top level. Without 
 ## Allocation
 
 A turn allocates nothing, with arrivals, failures and cells that enter and leave (`tests/copies/cases/stream`, x86_64 and wasm32). Give `data` and `solid` a list with room, and keep it.
+
+## Determinism
+
+The simulation sees only `Zone`, which depends on the focus points of past steps, and the bytes of the cells that are in effect. Both are the same on every peer for the same inputs and makers. When a load arrives changes only how long the game waits. The section "The contract" has the conditions.

@@ -7,8 +7,10 @@ The package has no effects and imports no platform. So a worker can bake a mod, 
 ```roc
 import gltf.Bake
 
+input : Bake.Input
 input = { name: "yard", folder: "art/yard", files: [{ path: "art/yard/crate.glb", bytes }], options: {} }
-baked = Bake.pack(input, [])
+# `outputs` holds what the encoders wrote for `Bake.runs(input)`
+baked = Bake.pack(input, outputs)
 ```
 
 The second argument has the outputs of the encoders for `Bake.runs(input)`, in the same order. The asset plugin gets them from the tool `boink-pack`. With `[]` the pack works in the same way and its meshes and animations are about five times as large.

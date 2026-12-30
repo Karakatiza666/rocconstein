@@ -10,7 +10,7 @@ The CPU world in a Worker service: `Port` on the main thread and `Service` in th
 | Body count and features | those of `phys-cpu` (4,096 bodies), with its joints, loaded geometry and characters |
 | Result delay | an answer arrives in a later turn |
 | Lost service | its steps read `Lost` |
-| Hosts | a Worker post reaches the frame on web, Linux and Windows; on macOS, iOS and Android the posts are skipped |
+| Hosts | `phys-auto` chooses a Worker world only on web, Linux and Windows. A physics service on macOS, iOS and Android is not tested |
 | Parts | with `Worker.forking` (roc-boink after 0.0.9, `RoccoWorker.phys`), a step with many pairs or points runs in parts on the host pool; a small step makes no part |
 
 ## The step in parts

@@ -83,8 +83,8 @@ Android. iOS was tested only in a simulator. The parts of a game that live in a 
 | `plugins/rocl` of roc-boink | a build plugin that makes a Roc module from a level file `.rocl` |
 
 The examples and browser checks of this repository run on Boink, through a pinned roc-boink
-checkout. This checkout is for tests only. [docs/design/rocco-boink-design.md](https://github.com/Karakatiza666/roc-boink/blob/master/docs/design/rocco-boink-design.md)
-of roc-boink describes the design of the engine and of this connection.
+checkout. This checkout is for tests only. A design document in
+[docs/design](https://github.com/Karakatiza666/roc-boink/tree/master/docs/design) of roc-boink describes the design of the engine and of this connection.
 
 ## Packages
 

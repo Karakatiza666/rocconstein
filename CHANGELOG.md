@@ -2,6 +2,49 @@
 
 ## Unreleased
 
+The engine for complete 2D and 3D games: one game spec with phases, events and cues, one frame
+for a picture, and packages for content, sound, saves and large worlds. roc-boink's adapter
+`rocco` runs a game from one spec (`Kit`).
+
+### Packages
+
+| Package | What changed |
+| --- | --- |
+| `stage` | new: the frame buffer, phases, camera, lights, shadows, fog, bloom and tone curve. The default curve keeps the hue (`KeepHue`) |
+| `text` | new: images, fonts and texts in a book, kerning, numbers with no new `Str` |
+| `assets` | new: asset packs, handles and the library that says what to load |
+| `gltf` | new: packs and a module of handles from `.glb`, PNG and sound files. The plugin `plugins/assets` runs it in a build |
+| `anim` | new: clips with fades, an overlay, markers, paced walking and a pose kernel |
+| `sound` | new: cues, voices in 2D and 3D, music, buses and effects |
+| `scene` | new: levels, things, prefabs, scripted actions and rigs |
+| `save` | new: a save file of named sections, with the physics state of a world |
+| `stream` | new: worlds in cells near the camera and the players, and large worlds from files |
+| `terrain` | new: land with levels of detail and its colliders |
+| `debug` | new: a panel with allocations by phase, probes, knobs and groups |
+| `core` | breaking: `Game.Spec` has named `phases` in place of systems and `react`. Events, cues, `Out`, `Rewind`, `Timer`, `Near`, `Store.jumps` and loads of a save |
+| `draw` | breaking: `Draw` and `Pen` work on a `stage`. `Field`, `Sprites` and `Solid` are gone. New `Models`, `Streams`, `Gizmo`, labels over heads |
+| `input` | breaking: a bindings table (`Binding`), gamepads, touch areas, rebinding, menus, rumble |
+| `game` | physics worlds as phases (`Bodies`, `Body`, `Owners`, `Loop`), `Chase`, `Stride`, `Reload`, `Replay` |
+| `phys`, `phys-cpu` | velocity at spawn, the grounded flag, walking rules, joints `Ball`, `Hinge` and `Rope`, geometry loaded in a step, the state of a world in a save |
+| `math` | `Camera.viewport` and `Camera.unproject`, `Pose.flat` and `Pose.of_flat` |
+| `gpu` | `Gfx`, the render types as data, and `Gen`, kernels from Roc functions |
+| `particles`, `cloth`, `fluid`, `crowd`, `cull` | they draw on a `stage`, and take the types of `gpu` |
+| `lint` | `lint.py`, a check of the source for the forms that copy the lists of a game |
+
+### Examples
+
+| Example | What changed |
+| --- | --- |
+| `dots` | new: a 2D game on `Kit` with sounds, texts in three languages, a gamepad and a touch screen |
+| `cove` | new: a 3D game on `Kit` with an animated knight, a raft, ropes, a level, saves, a town and a phone page |
+| `trek` | new: a walk over land that streams in |
+| `crane` | new: rigs of `scene` |
+| `pile`, `prophunt`, `prophunt3d`, `solid`, `sparks` | on `Kit` |
+| `rocks`, `fluid`, `smoke`, `cloth`, `crowd`, `rays`, `cull` | draw on `stage` |
+
+### Other changes
+
+- `phys-worker`: a `Port` that the game kept takes no late answer of an old world. A closed or lost service reads `Lost`.
 - `scene`: rigs. `Rig`, `Part` and `Rope` declare a crane, a door or a windmill as a tree of parts with hinges and slides. `Rig.phase` moves the parts to the values that the game sets, drives their kinematic bodies, and stops a joint that would crush a body. `scene` depends on `core` for this. `examples/crane` shows them.
 - `plugins/assets`, `gltf`, `stream`: the option `lands` bakes a PNG with 16 bits, or a folder of tiles, into the cells of a large world at each level, as `Packed` files that load by distance. `Kit.land` of the adapter takes the constant that it makes. The largest error of a height is 1/32 of `spacing`, or the `error` of the land. A land of real terrain at 1 m has 250 to 520 KB for each square kilometre at level 0. `stream` has `Land` for the index of such a world, and `Cells` has `has_next`, `has_only` and `edge`.
 - `assets`: a pack is ready with the small levels of its textures. `Library.next_detail` gives the large levels after that, a set of maps at a time, with `begin_detail`, `finish_detail` and `retry_detail`. A loader now gives the textures to `finish` (`Loaded.textures`), `Freed` has textures in place of sheet slots, and `NewSheet` and `Upload.Layer` have the `first` level. `Library.restart` starts a new library in which jobs of the old one end in the trash.

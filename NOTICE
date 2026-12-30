@@ -11,3 +11,5 @@ Files that copy or port rocco code keep that copyright line and a reference to L
 
   math         Vec3, Quat and Pose from rocco (packages/linalg of
                https://github.com/Pixelsprout/rocco-engine, commit a849bb7)
+               `Camera.viewport` and `Camera.unproject` from rocco (packages/camera, commit 7b39af8)
+  game         `Stride.step` from rocco (packages/controller, commit 7b39af8)

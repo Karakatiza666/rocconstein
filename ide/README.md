@@ -23,6 +23,7 @@ The world is drawn with the GPU, so the IDE needs a driver for Vulkan. Without o
 | `Window.boink`, `ide.css` | the window |
 | `world/` | the package of the world panel: the camera, the handles, what a click hits, and the edit of a drag. It is pure too |
 | `World.boink`, `Scene.roc`, `Rows.roc` | the panel, its picture, and the run of the level with `roc` |
+| `Inspector.boink`, `world/Fields.roc` | the values of the selected item |
 | `Preview.boink`, `Previews.roc`, `Stands.roc` | the panel for an asset, what it reads from files, and what it draws with the GPU |
 | `Packs.roc` | loads the packs of the game into the library of `Scene.roc`, for both panels |
 | `preview/` | the package of the preview: what the panel is about, the bitmaps, the names in the packs and the facts of a shader. It is pure too |
@@ -58,6 +59,24 @@ The panel shows the level of the active `.rocl` file: the constant with the type
 - While the text has an error, the last good world stays, and a sentence names the line. The items that the error does not reach still move.
 - The IDE does not have the code of the game, so it cannot ask how a `Kind` looks. A thing shows its own `Look`, else the shape of its body. A body of a kind has a color of that kind, and a thing with no shape is a dot with an arrow. The names of the kinds and of the items are beside them.
 - The level runs with the packages in the header of `app.roc` or `main.roc` beside it. `save` must be one of them.
+
+## The inspector
+
+The panel below the world has the values in the text of the selected item, one row for each call.
+
+| Value in the text | Field |
+| --- | --- |
+| a number, as in `hut(4)` or `{ hp: 3 }` | an input. Enter, or a click elsewhere, writes it as you typed it. Drag its name to the side to change it |
+| a color, a number with 8 hex digits | a button that opens a color picker. The first two digits, the transparency, stay |
+| a tag with no payload, as `Y` or `Kind.Start` | a list of the tags of that type |
+| all else, as `h / 2`, a name or a text | the code and its line. A click goes there |
+
+- A change replaces the bytes of that value and no others. A drag is one step to undo, and so are the colors of one press in the picker.
+- A drag uses the grid of the world for `.at` and `.turn`, and the last digit of the number for all others. A whole number stays whole.
+- A value in a `for` or in a prefab is there once, so its change moves all the things that the line makes.
+- The tags are known for `Bool`, the axis of `.turn`, the kind of a body, and a type in the same file. Another tag is shown as code.
+- The names of the values come from the engine's calls, from the record, or from the prefab in the same file. Another call with more than one value has `1`, `2`, ...
+- When a value is wrong for the game, as 1.5 for a `U32`, the last good world stays and the sentence below it names the line.
 
 ## The preview
 

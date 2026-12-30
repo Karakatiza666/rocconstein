@@ -6,7 +6,9 @@ import session.Check
 import session.Outline
 import session.Session
 import "ide.css" as css : Str
+import world.Fields
 import Command
+import Inspector
 import Preview
 import Previews
 import Scene
@@ -26,6 +28,7 @@ Model : {
 	side : Str,
 	world : Scene.World,
 	outline : List(Outline.Row),
+	fields : Fields,
 	preview : Previews.State,
 	packs : State.Packs,
 	message : Str,
@@ -172,16 +175,19 @@ part = |event| F64.from_str(event) ?? 0.5
 					</column>
 				</split>
 			</split>
-			<column class="panel side">
-				<label id="summary" class="title">{State.summary(session, others, check)}</label>
-				<scroll axis="y">
-					<column id="problems" class="list">
-						{#each State.problems(session, others) as problem (problem.key)}
-							<row class="line problem" class:broken={problem.is_error} class:old={problem.is_old} tooltip={problem.message} onclick={|_, ctx| Work.go_to!(problem, ctx)}><label>{State.problem_text(problem)}</label></row>
-						{/each}
-					</column>
-				</scroll>
-			</column>
+			<row class="below">
+				<column class="panel side problems">
+					<label id="summary" class="title">{State.summary(session, others, check)}</label>
+					<scroll axis="y">
+						<column id="problems" class="list">
+							{#each State.problems(session, others) as problem (problem.key)}
+								<row class="line problem" class:broken={problem.is_error} class:old={problem.is_old} tooltip={problem.message} onclick={|_, ctx| Work.go_to!(problem, ctx)}><label>{State.problem_text(problem)}</label></row>
+							{/each}
+						</column>
+					</scroll>
+				</column>
+				<Inspector bind:session={session} bind:fields={fields} bind:world={world} />
+			</row>
 		</split>
 		<row class="bar"><label id="place">{State.place(session)}</label></row>
 	</column>

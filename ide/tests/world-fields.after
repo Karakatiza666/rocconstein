@@ -1,0 +1,2 @@
+# Each change wrote its value and no other byte.
+sed -e '17s/Kind.Start/Kind.Lamp/' -e '18s/1.2, 0.5/1.50, 0.75/' -e '19s/0xFF30_70A0/0xFF3B_7CAD/' -e '26s/3/4/' -e '27s/hut(4).at(6/hut(6).at(11/' .Yard.rocl | cmp - Yard.rocl

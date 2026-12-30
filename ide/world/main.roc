@@ -9,8 +9,9 @@
 ## | `Follow` | where the items are after edits that the rows do not know yet |
 ## | `Eye` | the camera |
 ## | `Grips` | the handles of the selected item |
+## | `Fields` | the values of the selected item for the inspector, and the edit of one |
 package
-	[Eye, Follow, Grips, Panel, Shown, Spot]
+	[Eye, Fields, Follow, Grips, Panel, Shown, Spot]
 	{
 		assets: "../../packages/assets/main.roc",
 		core: "../../.tmp/roc-boink/packages/core/main.roc",

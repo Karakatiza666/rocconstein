@@ -1,0 +1,66 @@
+# The inspector: the values of the selected item as fields. The .after file has the lines that must be there.
+until 5000 expect count .file 6
+click text "Yard.rocl"
+until 5000 expect count #editor 1
+click text "    bench"
+until 20000 expect count #note 1
+expect text #inspected "bench"
+expect texts "#fields .call" "wall" "at"
+expect texts "#fields .name" "half x" "half y" "half z" "x" "y" "z"
+# A number that the author types goes to the text at Enter, and at the end of the focus.
+type "#field-0 text_input" "1.50"
+submit "#field-0 text_input"
+expect text #message ""
+type "#field-1 text_input" "0.6x"
+submit "#field-1 text_input"
+expect text #field-trouble "`0.6x` is not a number."
+expect attr "#field-1 text_input" value "0.5"
+type "#field-1 text_input" "0.75"
+click text "    home"
+expect text #inspected "home"
+expect count #field-trouble 0
+# A drag on the name of a number. The world follows, and it is one step to undo.
+drag "#field-1 .pull" 4 8 44 8
+expect attr "#field-1 text_input" value "11"
+key ctrl+z
+expect text #message "Undo: changed x of `home` in Yard.rocl"
+expect attr "#field-1 text_input" value "6"
+key ctrl+shift+z
+drag "#field-0 .pull" 4 8 12 8
+expect attr "#field-0 text_input" value "6"
+# A value that is code has its line, and a click goes there.
+click text "        post"
+expect text "#field-0 .code" "x (line 31)"
+click "#field-0 .code"
+expect text #place "Yard.rocl:31:27"
+expect count "#field-0 text_input" 0
+# A tag and a color.
+click text "    Thing.spawn(Kind.Start).at(0, 1, -8)"
+expect attr "#field-0 select" selected "Start"
+pick "#field-0 select" Lamp
+expect attr "#field-0 select" selected "Lamp"
+click text "        mug"
+expect text "#field-5 .color" "0xFF30_70A0"
+click "#field-5 .color"
+expect count color_picker 1
+# All colors of one press are one step.
+drag color_picker 20 10 80 40
+drag color_picker 10 10 40 20
+key ctrl+z
+expect text #message "Undo: changed `mug` in Yard.rocl"
+expect text "#field-5 .color" "0xFF3B_7CAD"
+key ctrl+z
+expect text "#field-5 .color" "0xFF30_70A0"
+key ctrl+shift+z
+# `hp` is a U32, so 1.5 is an error. The last good world stays, and the field takes the next number.
+click text "    Thing.prop(Box({"
+expect attr "#field-6 text_input" value "3"
+type "#field-6 text_input" "1.5"
+submit "#field-6 text_input"
+until 20000 expect count #trouble 1
+expect count #world 1
+type "#field-6 text_input" "4"
+submit "#field-6 text_input"
+until 20000 expect count #trouble 0
+key ctrl+s
+until 5000 expect text #message "Saved Yard.rocl"

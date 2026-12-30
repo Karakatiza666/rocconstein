@@ -7,6 +7,7 @@ import session.Check
 import session.Document
 import session.Outline
 import session.Session
+import world.Fields
 import Previews
 import Scene
 
@@ -23,6 +24,7 @@ State :: [].{
 	## | `others` | the reports of `boink check` about files that are not open |
 	## | `side` | the panel at the right: `world` or `preview` |
 	## | `world` | the world panel: its picture and its state |
+	## | `fields` | the values of the selected item for the inspector |
 	## | `preview` | what the preview shows |
 	## | `packs` | the names of the assets in the packs, why the packs are not readable, and the loads that run |
 	## | `message` | the last thing that the IDE did or could not do |
@@ -39,6 +41,7 @@ State :: [].{
 		side : Str,
 		world : Scene.World,
 		outline : List(Outline.Row),
+		fields : Fields,
 		preview : Previews.State,
 		packs : Packs,
 		message : Str,
@@ -77,6 +80,7 @@ State :: [].{
 		side: "world",
 		world: Scene.world({}),
 		outline: [],
+		fields: Fields.none,
 		preview: Previews.start,
 		packs: { names: [], trouble: "", branches: [] },
 		message: "",

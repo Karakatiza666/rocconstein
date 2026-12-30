@@ -39,7 +39,7 @@ Sim(b) :: {
 	Build : { step : U64, epoch : U32, out : List(U8), bodies : Slots(Sim.Placed), joints : Slots(Sim.Joined), geometry : Slots({}), ids : U32, asks : U32, tickets : U32 }
 
 	## What the main side keeps of a body. `at`: its pose at `add`.
-	Placed : { shape : Phys.Shape, layer : U32, at : Phys.Pose }
+	Placed : { kind : Phys.Kind, shape : Phys.Shape, layer : U32, at : Phys.Pose }
 
 	Joined : { a : Phys.Body, b : [World, To(Phys.Body)], has_motor : Bool }
 
@@ -70,7 +70,7 @@ Sim(b) :: {
 		late = Late.new({ latency: wanted.latency, max_steps: wanted.max_steps, stall_frames: wanted.stall_frames }).map_err(|_| Refused(["latency: k or max must be 1 or 2"]))?
 		rows = late.capacity() + wanted.keep.to_u64()
 		out = Wire.put_setup(Wire.put_batch_head(List.with_capacity(4096), 1, 0), wanted)
-		nothing = { shape: Sphere({ r: 0.0 }), layer: 0, at: Phys.identity }
+		nothing = { kind: Static, shape: Sphere({ r: 0.0 }), layer: 0, at: Phys.identity }
 		no_joint = { a: Phys.Body.make(0, 0), b: World, has_motor: False }
 		Ok({
 			world: { backend, limits: wanted, able, side: { mark: 0, prelude: [] } },
@@ -106,7 +106,7 @@ Sim(b) :: {
 			Ok(_) => {
 				{ world, build, seen } = s
 				{ step, epoch, out, bodies, joints, geometry, ids, asks, tickets } = build
-				(bodies2, got) = bodies.add({ shape: spec.shape, layer: spec.layer, at: spec.at }, step)
+				(bodies2, got) = bodies.add({ kind: spec.kind, shape: spec.shape, layer: spec.layer, at: spec.at }, step)
 				match got {
 					Ok(key) => ({ world, build: { step, epoch, out: Wire.put_spawn(out, key.slot, key.gen, spec), bodies: bodies2, joints, geometry, ids, asks, tickets }, seen }, Ok(Phys.Body.make(key.slot, key.gen)))
 					Err(Full) => ({ world, build: { step, epoch, out, bodies: bodies2, joints, geometry, ids, asks, tickets }, seen }, Err(Full))
@@ -318,10 +318,10 @@ Sim(b) :: {
 
 	## Start a turn of the frame loop.
 	turn : Sim(b), [Vsync, Arrival(U32)] -> Sim(b)
-	turn = |s, kind| {
+	turn = |s, cause| {
 		{ world, build, seen } = s
 		{ late, ring, asked, view, from, done, broke_from, snapshot: stored } = seen
-		late2 = late.turn(if (kind == Vsync) Vsync else Arrival)
+		late2 = late.turn(if (cause == Vsync) Vsync else Arrival)
 		{ world, build, seen: { late: late2, ring, asked, view, from, done, broke_from, snapshot: stored } }
 	}
 
@@ -661,6 +661,10 @@ Sim(b) :: {
 		entry = s.build.bodies.entry(body.slot()).map_err(|_| Gone)?
 		Ok(entry.item.shape)
 	}
+
+	## The kind of a body, as `add` got it.
+	kind : Sim(b), Phys.Body -> Try(Phys.Kind, [Gone])
+	kind = |s, body| Ok(s.build.bodies.find(key_of(body))?.kind)
 
 	## A step held in this turn: the frame asks for an arrival turn (`on_arrival`).
 	held : Sim(b) -> Bool
@@ -1296,7 +1300,7 @@ expect {
 	(s4, got) = s3.turn(Vsync).take(All).gate_view(1)
 	answered = s3.turn(Vsync).take(All)
 	held.1 == Hold and !s3.can_run_view(2) and answered.can_run_view(2) and !answered.can_run_view(3) and answered.can_run() and got == Ready(1) and s4.view_step() == 1
-		and s4.shape(a) == Ok(Sphere({ r: 1.0 })) and s4.remove(a).shape(a) == Err(Gone) and pen.len() == 1
+		and s4.shape(a) == Ok(Sphere({ r: 1.0 })) and s4.remove(a).shape(a) == Err(Gone) and s4.kind(a) == Ok(Dynamic) and s4.remove(a).kind(a) == Err(Gone) and pen.len() == 1
 }
 
 # The spec of `add` reaches the backend whole, and `velocity` reads what comes back.

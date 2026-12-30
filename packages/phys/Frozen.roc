@@ -16,7 +16,7 @@ import Wire
 
 Frozen :: [].{
 
-	Placed : { shape : Phys.Shape, layer : U32, at : Phys.Pose }
+	Placed : { kind : Phys.Kind, shape : Phys.Shape, layer : U32, at : Phys.Pose }
 
 	Joined : { a : Phys.Body, b : [World, To(Phys.Body)], has_motor : Bool }
 
@@ -49,7 +49,7 @@ Frozen :: [].{
 	magic = 0x464D4953
 
 	version : U32
-	version = 1
+	version = 2
 
 	## Steps past this are refused, so that no sum with a step overflows.
 	last_step : U64
@@ -99,7 +99,7 @@ Frozen :: [].{
 		from = step_at(b, at0 + 28)?
 		done = step_at(b, at0 + 36)?
 		broke_from = step_at(b, at0 + 44)?
-		(bodies, at1) = table_at(b, at0 + 52, 12, placed_at)?
+		(bodies, at1) = table_at(b, at0 + 52, 13, placed_at)?
 		(joints, at2) = table_at(b, at1, 6, joined_at)?
 		(geometry, at3) = table_at(b, at2, 0, |_, _| Ok({}))?
 		asked_count = counted(b, at3, 16)?
@@ -258,14 +258,30 @@ table_at = |b, at, words, item_at| {
 }
 
 put_placed : List(U8), Frozen.Placed -> List(U8)
-put_placed = |b, p| Wire.put_pose(Wire.put(Wire.put_shape(b, p.shape), p.layer), p.at)
+put_placed = |b, p| {
+	kind = match p.kind {
+		Static => 0
+		Kinematic => 1
+		Dynamic => 2
+		Character => 3
+	}
+	Wire.put(Wire.put_pose(Wire.put(Wire.put_shape(b, p.shape), p.layer), p.at), kind)
+}
 
 placed_at : List(U8), U64 -> Try(Frozen.Placed, [Bad])
-placed_at = |b, at|
+placed_at = |b, at| {
+	kind = match Wire.word_at(b, at + 48) {
+		0 => Static
+		1 => Kinematic
+		2 => Dynamic
+		3 => Character
+		_ => return Err(Bad)
+	}
 	match Wire.shape_at(b, at) {
-		Ok(shape) => Ok({ shape, layer: Wire.word_at(b, at + 16), at: Wire.read_pose(b, at + 20) })
+		Ok(shape) => Ok({ kind, shape, layer: Wire.word_at(b, at + 16), at: Wire.read_pose(b, at + 20) })
 		Err(_) => Err(Bad)
 	}
+}
 
 put_joined : List(U8), Frozen.Joined -> List(U8)
 put_joined = |b, j| {
@@ -298,7 +314,7 @@ sample = {
 	from: 7,
 	done: 8,
 	broke_from: 9,
-	bodies: { entries: [{ gen: 1, born: 1, died: 0, item: { shape: Box({ hx: 1.0, hy: 2.0, hz: 3.0 }), layer: 5, at: { ..Phys.identity, x: 4.0 } } }, { gen: 0, born: 1, died: 2, item: { shape: Sphere({ r: 1.0 }), layer: 1, at: Phys.identity } }], free: [1] },
+	bodies: { entries: [{ gen: 1, born: 1, died: 0, item: { kind: Kinematic, shape: Box({ hx: 1.0, hy: 2.0, hz: 3.0 }), layer: 5, at: { ..Phys.identity, x: 4.0 } } }, { gen: 0, born: 1, died: 2, item: { kind: Character, shape: Sphere({ r: 1.0 }), layer: 1, at: Phys.identity } }], free: [1] },
 	joints: { entries: [{ gen: 2, born: 3, died: 0, item: { a: Phys.Body.make(0, 1), b: World, has_motor: True } }, { gen: 0, born: 3, died: 0, item: { a: Phys.Body.make(0, 1), b: To(Phys.Body.make(4, 5)), has_motor: False } }], free: [] },
 	geometry: { entries: [{ gen: 6, born: 1, died: 0, item: {} }], free: [] },
 	asked: [{ step: 9, first: 1, count: 2 }],
@@ -310,8 +326,16 @@ sample = {
 patched : Frozen.World, U64, U32 -> Try(Frozen.World, [Other, Bad])
 patched = |world, at, word| Frozen.decode(Wire.patch(Frozen.encode(world), at, word))
 
-# Every field comes back.
+# Every field comes back, and each kind of body.
 expect Frozen.decode(Frozen.encode(sample)) == Ok(sample)
+expect {
+	kinds = [Static, Kinematic, Dynamic, Character]
+	world = { ..sample, bodies: { entries: kinds.map(|kind| { gen: 1, born: 1, died: 0, item: { kind, shape: Sphere({ r: 1.0 }), layer: 1, at: Phys.identity } }), free: [] } }
+	Frozen.decode(Frozen.encode(world)) == Ok(world)
+}
+
+# A body of a kind that does not exist is damage.
+expect patched(sample, 8 + 4 + 8 + 52 + 8 + 20 + 48, 4) == Err(Bad)
 
 # Bytes cut anywhere are refused, and so are bytes after the end.
 expect {
@@ -329,7 +353,7 @@ expect {
 # anything is allocated for it: of the config, of a table and of its free list.
 expect {
 	tables = 8 + 4 + 8 + 52
-	patched(sample, 0, 0) == Err(Bad) and patched(sample, 4, 2) == Err(Other) and patched(sample, 8, 0xFFFF_FFFF) == Err(Bad)
+	patched(sample, 0, 0) == Err(Bad) and patched(sample, 4, 1) == Err(Other) and patched(sample, 8, 0xFFFF_FFFF) == Err(Bad)
 		and patched(sample, tables, 0xFFFF_FFFF) == Err(Bad) and patched(sample, tables + 4, 0xFFFF_FFFF) == Err(Bad)
 }
 
@@ -362,7 +386,7 @@ fit = |state| {
 	# From the state, so that the compiler does not work out the tables before the test runs.
 	room = state.bodies.len().max(4).to_u32_wrap()
 	entry = |gen, born, died, item| { gen, born, died, item }
-	ball = { shape: Sphere({ r: 1.0 }), layer: 1, at: Phys.identity }
+	ball = { kind: Dynamic, shape: Sphere({ r: 1.0 }), layer: 1, at: Phys.identity }
 	joined = { a: Phys.Body.make(0, 1), b: To(Phys.Body.make(1, 1)), has_motor: False }
 	bodies = Slots.new(room, 0, ball).from_parts({ entries: [entry(1, 1, 0, ball), entry(1, 5, 6, ball), entry(1, 6, 0, ball)], free: [] })
 	joints = Slots.new(2, 0, joined).from_parts({ entries: [entry(2, 1, 0, joined)], free: [] })

@@ -14,8 +14,12 @@ import Touch
 ## ```
 ##
 ## `new` of a constant runs at compile time, so a wrong map is a compile error: an action that is
-## not in the list, two actions with one index, an index over 63, a value on two axes on an index
-## over 7, two contexts with one name.
+## not in the list, an action with no binding, two actions with one index, an index over 63, a
+## value on two axes on an index over 7, two contexts with one name. For a binding of a `.rocl`
+## file the message has its line.
+##
+## An action that has no key until the player chooses one is bound to `Unbound`. A map with no
+## bindings at all is for a game that takes no input.
 Bindings(a) :: {
 	rows : List(Bindings.Row),
 	actions : List((Str, a)),
@@ -86,6 +90,7 @@ Bindings(a) :: {
 		if contexts.len() > 64 {
 			return Err("there are more than 64 contexts")
 		}
+		var $bound = 0.U64
 		var $names = []
 		for c in contexts {
 			if $names.contains(c.name) {
@@ -95,11 +100,20 @@ Bindings(a) :: {
 			for b in c.bindings {
 				parts = b.parts()
 				i = parts.action.index()
+				at = if (parts.line == 0) c.name else "line ${parts.line.to_str()}: ${c.name}"
 				if i > 63 or $seen.shr_zf_wrap(i.to_u8_wrap()).bitwise_and(1) == 0 {
-					return Err("${c.name} binds the action ${i.to_str()}, which is not in the list of actions")
+					return Err("${at} binds the action with index ${i.to_str()}, which is not in the list of actions")
 				}
 				if i > 7 and two_axes(parts.from, parts.mods) {
-					return Err("${c.name} binds two axes to the action ${i.to_str()}. Actions with axes have an index below 8")
+					return Err("${at} binds two axes to ${name_of(actions, i)}, which has index ${i.to_str()}. Actions with axes have an index below 8")
+				}
+				$bound = $bound.bitwise_or(1.U64.shl_wrap(i.to_u8_wrap()))
+			}
+		}
+		if $bound != 0 {
+			for (name, action) in actions {
+				if $bound.shr_zf_wrap(action.index().to_u8_wrap()).bitwise_and(1) == 0 {
+					return Err("no context binds ${name}. Bind it to a source, or to `Unbound` until the player chooses one")
 				}
 			}
 		}
@@ -108,19 +122,19 @@ Bindings(a) :: {
 
 	## The touch areas of the `Area(n)` sources. An area that no list entry has, or one that gives
 	## two axes to an action over 7, crashes.
-	with_areas : Bindings(a), List(Touch.Area) -> Bindings(a)
+	with_areas : Bindings(a), List(Touch.Area) -> Bindings(a) where [a.index : a -> U64]
 	with_areas = |b, areas| {
 		for r in b.rows {
 			if r.code >= 256 and r.code < 320 {
 				match areas.get(r.code - 256) {
 					Err(_) => {
-						crash "input: the area ${(r.code - 256).to_str()} is bound, and there is no such area"
+						crash "input: ${name_of(b.actions, r.index)} is bound to Area(${(r.code - 256).to_str()}), and the list of areas has only ${areas.len().to_str()}. The first is Area(0)"
 					}
 					Ok(area) =>
 						match area.kind {
 							Look | Joystick(_) =>
 								if r.index > 7 {
-									crash "input: the area ${(r.code - 256).to_str()} gives two axes to the action ${r.index.to_str()}. Actions with axes have an index below 8"
+									crash "input: Area(${(r.code - 256).to_str()}) gives two axes to ${name_of(b.actions, r.index)}, which has index ${r.index.to_str()}. Actions with axes have an index below 8"
 								}
 							_ => {}
 						}
@@ -180,6 +194,9 @@ Bindings(a) :: {
 	has_needs : Bindings(a) -> Bool
 	has_needs = |b| b.has_needs
 }
+
+name_of : List((Str, a)), U64 -> Str where [a.index : a -> U64]
+name_of = |actions, i| actions.fold("an action", |found, (name, action)| if (action.index() == i) name else found)
 
 two_axes : [One(Source.Source), Cross({ up : Source.Source, left : Source.Source, down : Source.Source, right : Source.Source })], List(Binding.Mod) -> Bool
 two_axes = |from, mods|
@@ -287,9 +304,9 @@ expect Bindings.check([("High", Act.High)], []) == Err("High has index 64. The h
 
 expect Bindings.check([("Jump", Act.Jump), ("Fire", Act.Fire)], []) == Err("Fire has index 8, which another action has")
 
-expect Bindings.check([("Jump", Act.Jump)], [play([Binding.on(Other, Key(Space))])]) == Err("play binds the action 9, which is not in the list of actions")
+expect Bindings.check([("Jump", Act.Jump)], [play([Binding.on(Other, Key(Space))])]) == Err("play binds the action with index 9, which is not in the list of actions")
 
-expect Bindings.check([("Jump", Act.Jump)], [play([Binding.on(Jump, Stick(Left))])]) == Err("play binds two axes to the action 8. Actions with axes have an index below 8")
+expect Bindings.check([("Jump", Act.Jump)], [play([Binding.on(Jump, Stick(Left))])]) == Err("play binds two axes to Jump, which has index 8. Actions with axes have an index below 8")
 
 expect Bindings.check([("Jump", Act.Jump)], [play([Binding.on(Jump, Key(KeyW)).swap()])]).is_err()
 
@@ -298,6 +315,26 @@ expect Bindings.check([("Jump", Act.Jump)], [play([Binding.cross(Jump, { up: Key
 expect Bindings.check([("Move", Act.Move)], [play([]), play([])]) == Err("there are two contexts play")
 
 expect Bindings.check([("Move", Act.Move), ("Jump", Act.Jump)], [play([Binding.on(Move, Stick(Left)), Binding.on(Jump, Trigger(Right))])]) == Ok({})
+
+# The line of an item is in the message.
+expect {
+	c : Context(Act)
+	c = Context.new("play").own(7, Binding.on(Jump, Key(Space))).own(8, Binding.on(Other, Key(KeyW)))
+	Bindings.check([("Jump", Act.Jump)], [c]) == Err("line 8: play binds the action with index 9, which is not in the list of actions")
+}
+
+expect {
+	c : Context(Act)
+	c = Context.new("play").own(9, Binding.on(Jump, Stick(Left)))
+	Bindings.check([("Jump", Act.Jump)], [c]) == Err("line 9: play binds two axes to Jump, which has index 8. Actions with axes have an index below 8")
+}
+
+# Each action needs a binding, in any context, unless the map has none at all.
+expect Bindings.check([("Jump", Act.Jump), ("Other", Act.Other)], [play([Binding.on(Jump, Key(Space))])]) == Err("no context binds Other. Bind it to a source, or to `Unbound` until the player chooses one")
+
+expect Bindings.check([("Jump", Act.Jump), ("Other", Act.Other)], [play([Binding.on(Jump, Key(Space)), Binding.on(Other, Unbound)])]) == Ok({})
+
+expect Bindings.check([("Jump", Act.Jump)], [play([])]) == Ok({}) and Bindings.check([("Jump", Act.Jump)], []) == Ok({})
 
 # The order: the highest context first, then the longest chord.
 expect {

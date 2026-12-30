@@ -19,6 +19,7 @@ Binding(a) :: {
 	when : Binding.Trigger,
 	mods : List(Binding.Mod),
 	rate : F32,
+	line : U32,
 }.{
 	## Engine: when a binding gives its value. Times in ns.
 	Trigger : [Down, Pressed, Released, Hold(U64), Tap(U64), DoubleTap(U64), Repeat(U64, U64)]
@@ -27,11 +28,11 @@ Binding(a) :: {
 	Mod : [DeadZone(F32, F32), Curve(F32), Scale(F32, F32), Swap]
 
 	on : a, Source.Source -> Binding(a)
-	on = |action, source| { action, from: One(source), also: [], needs: [], when: Down, mods: [], rate: 0 }
+	on = |action, source| { action, from: One(source), also: [], needs: [], when: Down, mods: [], rate: 0, line: 0 }
 
 	## Four buttons as one value on two axes. A diagonal has length 1.
 	cross : a, { up : Source.Source, left : Source.Source, down : Source.Source, right : Source.Source } -> Binding(a)
-	cross = |action, sources| { action, from: Cross(sources), also: [], needs: [], when: Down, mods: [], rate: 0 }
+	cross = |action, sources| { action, from: Cross(sources), also: [], needs: [], when: Down, mods: [], rate: 0, line: 0 }
 
 	## In the step of a press only.
 	pressed : Binding(a) -> Binding(a)
@@ -94,6 +95,10 @@ Binding(a) :: {
 	to_context_part : Binding(a) -> Binding(a)
 	to_context_part = |b| b
 
+	## Engine: the line in the `.rocl` file, for messages. 0 in Roc.
+	at_line : Binding(a), U32 -> Binding(a)
+	at_line = |b, line| { ..b, line }
+
 	## Engine: what `Bindings.new` reads.
 	parts : Binding(a) -> {
 		action : a,
@@ -103,6 +108,7 @@ Binding(a) :: {
 		when : Binding.Trigger,
 		mods : List(Binding.Mod),
 		rate : F32,
+		line : U32,
 	}
-	parts = |b| { action: b.action, from: b.from, also: b.also, needs: b.needs, when: b.when, mods: b.mods, rate: b.rate }
+	parts = |b| { action: b.action, from: b.from, also: b.also, needs: b.needs, when: b.when, mods: b.mods, rate: b.rate, line: b.line }
 }

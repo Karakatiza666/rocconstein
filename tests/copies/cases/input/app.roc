@@ -99,7 +99,10 @@ map = |{}| {
 	var $names = []
 	var $i = 0.U64
 	while $i < 64 {
-		$names = $names.append(("a${$i.to_str()}", Act.A($i)))
+		# No binding has an action from 3 to 7.
+		if $i < 3 or $i > 7 {
+			$names = $names.append(("a${$i.to_str()}", Act.A($i)))
+		}
 		$i = $i + 1
 	}
 	Bindings.new(

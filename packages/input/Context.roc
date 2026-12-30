@@ -16,5 +16,5 @@ Context(a) := { name : Str, modal : Bool, bindings : List(Binding(a)) }.{
 
 	## Add an item. `line` is its line in the source file.
 	own : Context(a), U32, item -> Context(a) where [item.to_context_part : item -> Binding(a)]
-	own = |c, _line, item| { name: c.name, modal: c.modal, bindings: c.bindings.append(item.to_context_part()) }
+	own = |c, line, item| { name: c.name, modal: c.modal, bindings: c.bindings.append(item.to_context_part().at_line(line)) }
 }

@@ -1048,7 +1048,11 @@ all_names : List((Str, Act))
 all_names = [("Move", Move), ("Look", Look), ("Zoom", Zoom), ("Jump", Jump), ("Fire", Fire), ("Use", Use), ("Off", Off), ("Long", Long), ("Quick", Quick), ("Combo", Combo), ("Twice", Twice), ("Nav", Nav)]
 
 keys_of : List(Binding(Act)) -> Bindings(Act)
-keys_of = |bindings| Bindings.new(all_names, [play(bindings)])
+keys_of = |bindings| map_of([play(bindings)])
+
+# A map with the actions that these contexts bind.
+map_of : List(Context(Act)) -> Bindings(Act)
+map_of = |contexts| Bindings.new(all_names.keep_if(|(_, action)| contexts.any(|c| c.bindings.any(|b| b.parts().action.index() == action.index()))), contexts)
 
 Frame : { mapper : Mapper(Act), first : Actions(Act), later : Actions(Act) }
 
@@ -1372,14 +1376,11 @@ expect {
 
 # Contexts: the higher takes the source, a modal one hides the rest.
 layered : Bindings(Act)
-layered = Bindings.new(
-	all_names,
-	[
-		play([Binding.on(Jump, Key(Space)), Binding.on(Fire, Key(KeyF)), Binding.cross(Move, { up: Key(KeyW), left: Key(KeyA), down: Key(KeyS), right: Key(KeyD) })]),
-		{ name: "over", modal: False, bindings: [Binding.on(Use, Key(Space))] },
-		{ name: "menu", modal: True, bindings: [Binding.on(Off, Key(Space)).pressed()] },
-	],
-)
+layered = map_of([
+	play([Binding.on(Jump, Key(Space)), Binding.on(Fire, Key(KeyF)), Binding.cross(Move, { up: Key(KeyW), left: Key(KeyA), down: Key(KeyS), right: Key(KeyD) })]),
+	{ name: "over", modal: False, bindings: [Binding.on(Use, Key(Space))] },
+	{ name: "menu", modal: True, bindings: [Binding.on(Off, Key(Space)).pressed()] },
+])
 
 switched : Frame, Str, Bool -> Frame
 switched = |f, name, yes| { ..f, mapper: f.mapper.turn_on(layered.layer(name), yes) }

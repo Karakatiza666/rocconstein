@@ -246,9 +246,10 @@ expect {
 # A choice from before a release that adds `Move` on KeyF: `Move` has the key of the game, `Fire` the one
 # of the player, and `conflicts` names both.
 expect {
-	keys = |bindings| Bindings.new([("Jump", Act.Jump), ("Fire", Act.Fire), ("Move", Act.Move)], [{ name: "play", modal: False, bindings }])
+	keys = |actions, bindings| Bindings.new(actions, [{ name: "play", modal: False, bindings }])
+	old = [("Jump", Act.Jump), ("Fire", Act.Fire)]
 	first = [Binding.on(Act.Jump, Key(Space)), Binding.on(Act.Fire, Key(KeyE))]
-	text = Rebind.to_text(Rebind.rebind(keys(first), "play", Fire, 0, Key(KeyF)))
-	next = Rebind.from_text(keys(first.append(Binding.on(Act.Move, Key(KeyF)))), text)
+	text = Rebind.to_text(Rebind.rebind(keys(old, first), "play", Fire, 0, Key(KeyF)))
+	next = Rebind.from_text(keys(old.append(("Move", Act.Move)), first.append(Binding.on(Act.Move, Key(KeyF)))), text)
 	next.slots("play", Move) == [Key(KeyF)] and next.slots("play", Fire) == [Key(KeyF)] and Rebind.conflicts(next, "play", Fire, Key(KeyF)) == [Move] and Rebind.conflicts(next, "play", Move, Key(KeyF)) == [Fire]
 }

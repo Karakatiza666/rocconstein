@@ -31,6 +31,7 @@ keys = Bindings.new(
 | Limit | Value |
 | --- | --- |
 | Actions | `index` is 0 to 63 |
+| An action with no binding | a compile error, unless the map has no binding at all. `Unbound` is for an action whose key the player chooses |
 | Two-axis values | actions with an index below 8 only. y is up, for keys, mouse, wheel, sticks and touch |
 | Pressed, released, motion | in the first fixed step of a frame only. Two presses of an action in one frame count once |
 | Contexts | 64. A later one is higher, and the first is always on |

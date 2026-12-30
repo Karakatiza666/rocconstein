@@ -23,7 +23,7 @@ for a picture, and packages for content, sound, saves and large worlds. roc-boin
 | `debug` | new: a panel with allocations by phase, probes, knobs and groups |
 | `core` | breaking: `Game.Spec` has named `phases` in place of systems and `react`. Events, cues, `Out`, `Rewind`, `Timer`, `Near`, `Store.jumps` and loads of a save |
 | `draw` | breaking: `Draw` and `Pen` work on a `stage`. `Field`, `Sprites` and `Solid` are gone. New `Models`, `Streams`, `Gizmo`, labels over heads |
-| `input` | breaking: a bindings table (`Binding`), gamepads, touch areas, rebinding, menus, rumble |
+| `input` | breaking: a bindings table (`Binding`), gamepads, touch areas, rebinding, menus, rumble. A map that leaves an action of its list without a binding is an error |
 | `game` | physics worlds as phases (`Bodies`, `Body`, `Owners`, `Loop`), `Chase`, `Stride`, `Reload`, `Replay` |
 | `phys`, `phys-cpu` | velocity at spawn, the grounded flag, walking rules, joints `Ball`, `Hinge` and `Rope`, geometry loaded in a step, the state of a world in a save |
 | `math` | `Camera.viewport` and `Camera.unproject`, `Pose.flat` and `Pose.of_flat` |

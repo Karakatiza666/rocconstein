@@ -11,7 +11,7 @@ expect texts ".item.active" "    lamp"
 # The caret selects in the outline: down to `divider`, then into a `let` of the last loop.
 key down
 expect texts ".item.active" "    divider"
-expect text #world "The world of the game comes here. Selected: item 13 of Arena.rocl"
+expect count #world 1
 # The tabs, and a closed tab that keeps its text.
 click .file @1
 until 3000 expect texts "#tabs .show" "Arena.rocl" "Same.roc"

@@ -8,6 +8,7 @@ import session.Session
 import "ide.css" as css : Str
 import Command
 import Preview
+import Scene
 import State
 import Work
 import World
@@ -22,6 +23,7 @@ Model : {
 	others : List(Check.Report),
 	panes : State.Panes,
 	side : Str,
+	world : Scene.World,
 	message : Str,
 	stored : Str,
 }
@@ -155,7 +157,7 @@ part = |event| F64.from_str(event) ?? 0.5
 						{#if side == "preview"}
 							<Preview bind:session={session} />
 						{:else}
-							<World bind:session={session} />
+							<World bind:session={session} bind:world={world} bind:root={root} />
 						{/if}
 					</column>
 				</split>

@@ -4,6 +4,7 @@ import session.Check
 import session.Document
 import session.Outline
 import session.Session
+import Scene
 
 ## The state of the window, and what the window shows of it.
 State :: [].{
@@ -17,6 +18,7 @@ State :: [].{
 	## | `lost` | unsaved texts of the last run that the author has not decided about |
 	## | `others` | the reports of `boink check` about files that are not open |
 	## | `side` | the panel at the right: `world` or `preview` |
+	## | `world` | the world panel: its picture and its state |
 	## | `message` | the last thing that the IDE did or could not do |
 	## | `stored` | the `kept_key` of what is stored |
 	Model : {
@@ -29,6 +31,7 @@ State :: [].{
 		others : List(Check.Report),
 		panes : Panes,
 		side : Str,
+		world : Scene.World,
 		message : Str,
 		stored : Str,
 	}
@@ -61,6 +64,7 @@ State :: [].{
 		others: [],
 		panes: { left: 0.18, files: 0.4, center: 0.6, upper: 0.78 },
 		side: "world",
+		world: Scene.world({}),
 		message: "",
 		stored: "",
 	}

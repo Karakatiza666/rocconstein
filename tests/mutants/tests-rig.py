@@ -15,9 +15,10 @@ MUTANTS = [
     # Bodies in the way
     ("nothing stops a part", RIG, "if (t.jammed) stop_chain(rig, drives, Row(t.row)) else drives", "drives"),
     ("a press stops too", RIG, "(Ok({ crushes: False, .. }), Ok(d)) =>", "(Ok(_), Ok(d)) =>"),
-    ("a wall stops a part", RIG, "spot.x != t.x or spot.y != t.y or spot.z != t.z or sim.grounded(body_of(t)) == Ok(True)", "sim.grounded(body_of(t)) != Err(Gone) or t.x == spot.x"),
-    ("a walker who stands still is a wall", RIG, " or sim.grounded(body_of(t)) == Ok(True)", ""),
-    ("own parts stop each other", RIG, "Ok(row) => if bodies.contains(other) {", "Ok(row) => if other == part {"),
+    ("a wall stops a part", RIG, "Ok(Dynamic) | Ok(Character) =>", "Ok(Dynamic) | Ok(Character) | Ok(Static) =>"),
+    ("rigs stop each other", RIG, "Ok(Dynamic) | Ok(Character) =>", "Ok(Dynamic) | Ok(Character) | Ok(Kinematic) =>"),
+    ("a crate is a wall", RIG, "Ok(Dynamic) | Ok(Character) =>", "Ok(Character) =>"),
+    ("a walker is a wall", RIG, "Ok(Dynamic) | Ok(Character) =>", "Ok(Dynamic) =>"),
     ("what is behind a body does not count", RIG, "behind or Jam.depth(shape, at, other, spot) > most", "Jam.depth(shape, at, other, spot) > most"),
     ("how deep a body is does not count", RIG, "behind or Jam.depth(shape, at, other, spot) > most", "behind"),
     ("each touch is a jam", RIG, "behind or Jam.depth(shape, at, other, spot) > most", "True"),

@@ -110,11 +110,12 @@ leaf_x = |built, state| built.pose(state.user.rig, Machines.names.leaf).x
 
 # A crate that can slide is pushed: the door shuts.
 expect {
-	shut = run(Machines.door, opened(Machines.door, [Yard.crate(0.3, 0.2, 0.3, 0)]), 150, Machines.home)
+	pushing = run(Machines.door, opened(Machines.door, [Yard.crate(0.3, 0.2, 0.3, 0)]), 90, Machines.home)
+	shut = run(Machines.door, pushing, 60, Machines.home)
 	# The door that has opened again touches nothing.
 	free = run(Machines.door, shut, 60, door_open)
 	near(leaf_x(Machines.door, shut), 0, 0.001) and Yard.place(shut.user, 0).x > 1.25
-		and shut.user.rig.touches.len() > 0 and free.user.rig.touches.all(|t| t.y < 0)
+		and pushing.user.rig.touches.len() == 1 and free.user.rig.touches.is_empty()
 }
 
 # A crate of 1.2 m between the leaf and the wall has no way out. The door stops at it, over and
@@ -126,6 +127,22 @@ expect {
 		at = Yard.place(after.user, 0)
 		(after, held and leaf_x(Machines.door, after) < -0.25 and near(at.y, 0.6, 0.05) and near(at.x, 1.1, 0.15))
 	}).1
+}
+
+# A crate that fills the gap between the wall and the leaf has no room to move at all. The door stops.
+expect {
+	start = opened(Machines.door, [Yard.crate(0.6, 1.2, 0.6, 0)])
+	after = run(Machines.door, start, 300, Machines.home)
+	leaf_x(Machines.door, after) < -0.35 and near(Yard.place(after.user, 0).x, 1.2, 0.05)
+}
+
+# The door shuts through the parts of another rig, which are not things that it can push.
+expect {
+	before = opened(Machines.door, [])
+	other = Machines.door.start({ ..Phys.identity, x: 1, z: 0.05 }, Machines.home)
+	start = { ..before, user: { ..before.user, doors: [other], door_goals: [Machines.home] } }
+	after = run(Machines.door, start, 200, Machines.home)
+	after.user.begun > 0 and near(leaf_x(Machines.door, after), 0, 0.001)
 }
 
 # A walker of 0.8 m between the leaf and the wall, where the leaf leaves 0.4 m, is not crushed. When

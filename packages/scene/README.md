@@ -107,7 +107,7 @@ A part pushes each body that can move, whatever its mass, and carries what stand
 | `.crushes()` after the joint | the part goes through the body, as a press does. Ask `is_jammed` and do the damage |
 | The joint has no `speed` | the part goes through |
 
-A rig goes through walls, so give the joints `limits`. Two rigs that move into each other can stop each other. Give them layers and masks with `tune` when they shall not.
+A rig goes through walls, so give the joints `limits`. Two rigs go through each other.
 
 ### Saves and changes
 

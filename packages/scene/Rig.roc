@@ -101,9 +101,9 @@ Rig(s) :: { parts : List(Part(s)), ropes : List(Rope) }.{
 	## steps until it tries again after a stop. `back`: go back in this step.
 	Drive : { value : F32, dir : F32, rest : U32, wait : U32, back : Bool }
 
-	## A body that touches the part `row`, and where it was when the touch began. `ask`: the ray
-	## that looks for what is behind it. `jammed`: it cannot move away from the part.
-	Touch : { row : U64, slot : U32, gen : U32, x : F32, y : F32, z : F32, ask : U32, jammed : Bool }
+	## A body that touches the part `row` and that a part can push. `ask`: the ray that looks for
+	## what is behind it. `jammed`: it cannot move away from the part.
+	Touch : { row : U64, slot : U32, gen : U32, ask : U32, jammed : Bool }
 
 	## A rig in the world of the game: where it stands, the values of its joints now, the poses of
 	## its parts and their bodies. A save holds it.
@@ -604,14 +604,13 @@ touching = |touches, bodies, sim| sim.fold_events(
 	},
 )
 
-# Parts of one rig may overlap, so a touch between two of them is not kept.
+# A part goes through walls and through other parts, of this rig or of another. Only a touch with a
+# body that a part can push is kept.
 begun : List(Rig.Touch), List(Phys.Body), Phys.Body, Phys.Body, Sim(b) -> List(Rig.Touch)
 begun = |l, bodies, part, other, sim| match bodies.find_first_index(|id| id == part) {
-	Ok(row) => if bodies.contains(other) {
-		l
-	} else {
-		{ x, y, z, .. } = sim.pose(other) ?? Phys.identity
-		l.append({ row, slot: other.slot(), gen: other.gen(), x, y, z, ask: no_ask, jammed: False })
+	Ok(row) => match sim.kind(other) {
+		Ok(Dynamic) | Ok(Character) => l.append({ row, slot: other.slot(), gen: other.gen(), ask: no_ask, jammed: False })
+		_ => l
 	}
 	Err(_) => l
 }
@@ -639,18 +638,15 @@ looked = |rig, before, shown, touches, sim, i| match touches.get(i) {
 	Ok(t) => {
 		answer = if (t.ask == no_ask) Gone else sim.answer(t.ask)
 		jammed = match (rig.rows.get(t.row), before.get(t.row), shown.get(t.row), sim.shape(body_of(t)), sim.pose(body_of(t))) {
-			(Ok({ body: Body({ shape, .. }), .. }), Ok(was), Ok(at), Ok(other), Ok(spot)) =>
-				if can_move(sim, t, spot) {
-					most = least_depth + share * way_at(was, at, spot)
-					behind = match answer {
-						Ready(Hit({ x, y, z, .. })) => Jam.inside(other, spot, { x, y, z }) > most
-						Pending => t.jammed
-						_ => False
-					}
-					behind or Jam.depth(shape, at, other, spot) > most
-				} else {
-					False
+			(Ok({ body: Body({ shape, .. }), .. }), Ok(was), Ok(at), Ok(other), Ok(spot)) => {
+				most = least_depth + share * way_at(was, at, spot)
+				behind = match answer {
+					Ready(Hit({ x, y, z, .. })) => Jam.inside(other, spot, { x, y, z }) > most
+					Pending => t.jammed
+					_ => False
 				}
+				behind or Jam.depth(shape, at, other, spot) > most
+			}
 			_ => False
 		}
 		looked(rig, before, shown, touches.set(i, { ..t, jammed, ask: if (answer == Pending) t.ask else no_ask }) ?? [], sim, i + 1)
@@ -668,7 +664,7 @@ looking = |rig, last, next, shown, touches, sim, n| if n == most_rays or n >= to
 	(touches2, sim2) = match touches.get(i) {
 		Ok(t) => match (rig.rows.get(t.row), shown.get(t.row), sim.pose(body_of(t))) {
 			(Ok({ body: Body({ shape, mask, .. }), .. }), Ok(at), Ok(spot)) =>
-				if t.ask == no_ask and last.get(t.row) != next.get(t.row) and can_move(sim, t, spot) {
+				if t.ask == no_ask and last.get(t.row) != next.get(t.row) {
 					way = Jam.away(shape, at, spot)
 					(asked, got) = sim.ask({ what: Ray({ dx: way.x, dy: way.y, dz: way.z, len: far }), from: spot, mask, at: Now })
 					(touches.set(i, { ..t, ask: got ?? no_ask }) ?? [], asked)
@@ -694,12 +690,6 @@ no_ask = 0xFFFF_FFFF
 
 body_of : Rig.Touch -> Phys.Body
 body_of = |t| Phys.Body.make(t.slot, t.gen)
-
-# A part goes through walls. The physics world does not tell the kind of a body, but a wall stays
-# where it was when the touch began, and it does not stand on ground. A prop does move when a part
-# pushes it. A character may not: it stands on the ground when a lift comes down on it.
-can_move : Sim(b), Rig.Touch, Phys.Pose -> Bool
-can_move = |sim, t, spot| spot.x != t.x or spot.y != t.y or spot.z != t.z or sim.grounded(body_of(t)) == Ok(True)
 
 # How far the point of the part that is at `spot` went from the pose `was` to the pose `at`.
 way_at : Phys.Pose, Phys.Pose, Phys.Pose -> F32
@@ -1026,7 +1016,7 @@ expect {
 
 # A save holds the numbers. The handles in it wait for a world that resumed.
 expect {
-	m = { ..crane.start({ ..Phys.identity, y: 2 }, start_state), tie: Has, bodies: [Phys.Body.make(3, 1), no_body], touches: [{ row: 1, slot: 9, gen: 2, x: 1, y: 2, z: 3, ask: 7, jammed: True }] }
+	m = { ..crane.start({ ..Phys.identity, y: 2 }, start_state), tie: Has, bodies: [Phys.Body.make(3, 1), no_body], touches: [{ row: 1, slot: 9, gen: 2, ask: 7, jammed: True }] }
 	back : Try(Rig.Moving, [InvalidJson(Str)])
 	back = Json.parse(Json.to_str_try(m) ?? crash "the rig cannot be saved")
 	match back {

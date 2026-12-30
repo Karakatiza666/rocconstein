@@ -513,14 +513,15 @@ go_to_problem! = |io, way| {
 	)
 	is_after = |p| p.line > at.line or (p.line == at.line and p.col > at.col)
 	is_before = |p| p.line < at.line or (p.line == at.line and p.col < at.col)
-	here = problems.keep_if(|p| p.path == active)
-	elsewhere = problems.drop_if(|p| p.path == active)
+	placed = problems.drop_if(|p| p.path == "")
+	here = placed.keep_if(|p| p.path == active)
+	elsewhere = placed.drop_if(|p| p.path == active)
 	# The rest of this file, then the other files, then this file from its other end.
 	order = if (way == Forward) here.keep_if(is_after).concat(elsewhere).concat(here) else here.concat(elsewhere).concat(here.keep_if(is_before))
 	match if (way == Forward) order.first() else order.last() {
 		Ok(problem) => go_to_place!(io, problem)
 		Err(_) => {
-			say!(io, "No problems")
+			say!(io, if (problems.is_empty()) "No problems" else "No problem has a place in a file")
 			Ok({})
 		}
 	}
@@ -528,6 +529,9 @@ go_to_problem! = |io, way| {
 
 go_to_place! : Io(State.Model), State.Problem => Try({}, [Canceled])
 go_to_place! = |io, problem| {
+	if problem.path == "" {
+		return Ok({})
+	}
 	open_file!(io, problem.path)?
 	io.write!(
 		|s|

@@ -1,0 +1,2 @@
+printf '── ✗ absolute platform path ─────────\n\nAbsolute paths are not allowed for platform specifications.\n\n    /boink/platforms/plugin/main.roc\n\n── 1 error and 0 warnings ──── app.roc\n' >&2; exit 1
+printf '── ✗ absolute platform path ─────────\n\nAbsolute paths are not allowed.\n\n── ✗ type mismatch ──── Arena.rocl:18:12\n\nThe first line.\n\n── 2 errors and 0 warnings ──── app.roc\n' >&2; exit 1

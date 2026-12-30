@@ -1,0 +1,18 @@
+# An error of `boink check` that has no line in a file shows its text.
+until 5000 expect count .file 4
+key f9
+until 5000 expect text #summary "1 problem - boink check failed"
+expect texts ".problem.broken" "absolute platform path: Absolute paths are not allowed for platform specifications."
+# It has no place to go to.
+click .problem @0
+expect count #editor 0
+expect text #message ""
+key f8
+expect text #message "No problem has a place in a file"
+# F8 goes past it to a problem that has a place.
+key f9
+until 5000 expect text #summary "2 problems - boink check failed"
+key f8
+until 3000 expect text #place "Arena.rocl:18:12"
+key f8
+expect text #place "Arena.rocl:18:12"

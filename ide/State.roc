@@ -198,9 +198,10 @@ State :: [].{
 		found.concat(check)
 	}
 
-	## "Yard.rocl:3:5  type mismatch: ...", with the first line of the message.
+	## "Yard.rocl:3:5  type mismatch: ...", with the first line of the message. A problem of the
+	## whole game has the path `""` and shows no place.
 	problem_text : Problem -> Str
-	problem_text = |p| "${p.path}:${p.line.to_str()}:${p.col.to_str()}  ${if (p.is_old) "(before your last edit) " else ""}${p.message.split_on("\n").first() ?? ""}"
+	problem_text = |p| "${if (p.path == "") "" else "${p.path}:${p.line.to_str()}:${p.col.to_str()}  "}${if (p.is_old) "(before your last edit) " else ""}${p.message.split_on("\n").first() ?? ""}"
 
 	## The file, the line and the column of the caret.
 	place : Session -> Str

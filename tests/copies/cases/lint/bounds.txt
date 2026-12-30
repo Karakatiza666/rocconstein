@@ -37,3 +37,5 @@ spawn_loop 0 0 0
 get_then_update 0 0 0
 reread_in_chain 0 0 0
 read_before_chain 0 0 0
+return_pair 3 170000 170000 known: lint L9
+return_nested 0 0 0

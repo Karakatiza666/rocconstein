@@ -547,6 +547,36 @@ def _reads_of(f, name, first, last, reads):
             if f.at(k) == name and f.at(k - 1) != "." and f.at(k + 1) == "." and f.at(k + 2) in reads and f.at(k + 3) == "("]
 
 
+def _held_pairs(f):
+    """Rule L9: (line, list) of each `match` on two or more reads of one list, in a function that
+    also has a `return`."""
+    for i, t in enumerate(f.toks):
+        if t != "match" or f.at(i + 1) != "(" or i + 1 not in f.closing:
+            continue
+        around = [(a, b) for a, b in f.lambdas if a < i <= b]
+        if not around:
+            continue
+        first, last = max(around)
+        # A function with `!` in its name is one of the set-up functions that run once.
+        if f.at(first - 1) == "=" and f.at(first - 2).endswith("!"):
+            continue
+        if "return" not in f.toks[first:last + 1]:
+            continue
+        reads = []
+        start = j = i + 2
+        while j <= f.closing[i + 1]:
+            if j == f.closing[i + 1] or f.at(j) == ",":
+                k = start
+                while k < j and not (f.at(k) == "." and f.at(k + 1) == "get" and f.at(k + 2) == "("):
+                    k += 1
+                if k < j:
+                    reads.append("".join(f.toks[start:k]))
+                start = j + 1
+            j = f.closing.get(j, j) + 1
+        for name in sorted({r for r in reads if reads.count(r) > 1}):
+            yield f.line[i], name
+
+
 def _named_specs(f):
     """Rule L7: (line, call, spec) of each turn of `Kit` that names a spec of the top level."""
     tops = {name for name, _, _ in f.top_defs()}
@@ -696,6 +726,11 @@ def check_project(files):
         for line, call, spec in _named_specs(f):
             report(f, line, "L7", f"`{call}` names the spec `{spec}`: each turn makes the lists of its `game` again, "
                                   "3 more allocations. Write: `Kit.loop`, with a field of the spec for what the turn adds")
+    for f in files:
+        for line, name in _held_pairs(f):
+            report(f, line, "L9", f"a `match` on two reads of `{name}` in a function that has a `return`: `{name}` "
+                                  "can stay held to the end of the function, and then a later change copies it. "
+                                  "Write one `match` for each read, one inside the other")
     prefabs = _placed_prefabs(files)
     for f in files:
         for line, name in _early_turns(f, prefabs):

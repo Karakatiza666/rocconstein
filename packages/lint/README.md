@@ -1,6 +1,6 @@
 # lint
 
-A check of the source for the forms that copy a game's lists in each turn (L1 to L4, L6, L7), and for two forms that give a wrong game with no message (L5, L8). `roc check` accepts them and `roc test` does not show them. It needs Python 3 and no compiler.
+A check of the source for the forms that copy a game's lists in each turn (L1 to L4, L6, L7, L9), and for two forms that give a wrong game with no message (L5, L8). `roc check` accepts them and `roc test` does not show them. It needs Python 3 and no compiler.
 
 ```
 python3 -I packages/lint/lint.py                 # the folder packages
@@ -9,6 +9,8 @@ python3 -I packages/lint/lint.py --self-test
 ```
 
 A finding names the file, the line, the rule, the cost and the form to write. A comment `# lint: ok, <why>` on that line or on the line above removes it. `expect` blocks are not checked.
+
+[Change lists in place](../../README.md#change-lists-in-place) says how to write a change that copies nothing.
 
 ## Rules
 
@@ -22,8 +24,9 @@ A finding names the file, the line, the rule, the cost and the form to write. A 
 | L6 | a method chain that starts with a value, and a later call of the chain reads that value again, such as `s.eye(..).paint(Over, s.alpha(), f)`. `s.alpha()`, `s.size()`, `s.device()` or `s.debugs(..)` after a chain from `s` | the value holds its lists while the chain changes them, and each turn copies them. In a frame of `rocco` these are the buffers of the frame: 34 allocations in place of 1 |
 | L7 | `Kit.turn`, `Kit.step` or `Kit.show` of `rocco` with a spec of the top level, in place of `Kit.loop` | the lists of the `Game.Spec` are made again in each turn: 3 allocations (`tests/rocco/kit/bounds.txt` of roc-boink) |
 | L8 | `turn` before `at` in a chain on a prefab of the app or package whose definition gives its outer thing a place with `at`, such as `hut(3).turn(Y, 1).at(12, 0, 0)` | a place that the definition gave does not turn with the new place. Write `hut(3).at(12, 0, 0).turn(Y, 1)` |
+| L9 | a `match` on two reads of one list, such as `match (cloths.get(0), cloths.get(1))`, in a function that has a `return`. One `match` inside the other is the form to write | the list can stay held to the end of the function, and a later change copies it: the three cloths of `examples/prophunt3d`, 21 allocations a turn. A function with `!` in its name is not reported |
 
-The cases of `tests/copies/cases/lint` hold the forms of L1, L2, L4 and L6 and forms that look like them. `tests/copies/run.sh x64 wasm32 lint` measures that each marked case copies and that no other one does. The self-test checks that the lint reports exactly the marked lines. So a compiler that stops copying a form shows in the copy check, and the rule can go.
+The cases of `tests/copies/cases/lint` hold the forms of L1, L2, L4, L6 and L9 and forms that look like them. `tests/copies/run.sh x64 wasm32 lint` measures that each marked case copies and that no other one does. The self-test checks that the lint reports exactly the marked lines. So a compiler that stops copying a form shows in the copy check, and the rule can go.
 
 These forms are free and are not reported: `read` of a number, a part kept while another part changes, a part last used before the change, and a fold over a read part that only emits, cues or changes numbers.
 
@@ -35,7 +38,7 @@ No trap is checked by two tools.
 | --- | --- |
 | a function captures a `var` | `roc check`, which refuses it |
 | a type parameter that its type does not use, which can crash `--opt=speed` | `tests/roc-hazards.py` |
-| the rules L1 to L8 | `lint.py`, which reads the files with the lexer of `roc-hazards.py` |
+| the rules L1 to L9 | `lint.py`, which reads the files with the lexer of `roc-hazards.py` |
 | a copy that neither text shows | `tests/copies`, and the allocation table of the package `debug` |
 
 ## Limits

@@ -203,10 +203,8 @@ Sheet : Cloth(GpuDevice.Buffer, Encoder.Pipeline)
 Groups : { a : { positions : U64, normals : U64 }, b : { positions : U64, normals : U64 } }
 
 # `fixed` is in a box: a load writes it once, so a turn does not copy it into the new model.
-# `cloths` is the two curtains and a third cloth that stays as it was loaded. A step changes a
-# cloth in place only if nothing else holds it, and Roc holds a tag or a record until the end of
-# the branch or function that takes it apart. So `apart` takes the `Drape` apart, and `take`
-# gives a cloth up from the list.
+# `cloths` is the two curtains and a third cloth that stays as it was loaded. A step takes a
+# curtain out with `List.replace`, with the third cloth in its place.
 Drawn : { left_groups : Groups, right_groups : Groups, streams : Streams.Handles, indices : U64, count : U32 }
 Drape : { fixed : [Loading, On(Box(Drawn))], cloths : List(Sheet), placed : Bool }
 
@@ -909,19 +907,25 @@ burst = |s, score, dir, next, k|
 # The curtains: their first positions once, then one step each. Each mirrors the bodies of the
 # gameplay world near it.
 sway : Drape, Sim(Port), Encoder, List((Phys.Body, Phys.Shape)) -> (Drape, Encoder, List((Phys.Body, Phys.Shape)))
-sway = |drape, world, list, near| {
-	(fixed, cloths, placed) = apart(drape)
+sway = |{ fixed, cloths, placed }, world, list, near| {
 	if cloths.is_empty() {
 		return ({ fixed, cloths, placed }, list, near)
 	}
 	# `init` writes into the pen and keeps the cloth.
+	# Two matches: one `match` on the pair of the two reads, with the `return` above, keeps
+	# `cloths` held to the end of `sway`, and then each step copies the lists of the cloths
+	# (lint rule L9).
 	first =
 		if placed {
 			list
 		} else {
-			match (cloths.get(0), cloths.get(1)) {
-				(Ok(left), Ok(right)) => left.init(right.init(list))
-				_ => list
+			match cloths.get(0) {
+				Ok(left) =>
+					match cloths.get(1) {
+						Ok(right) => left.init(right.init(list))
+						Err(_) => list
+					}
+				Err(_) => list
 			}
 		}
 	wind = wind_at(world.now())
@@ -936,22 +940,16 @@ sway = |drape, world, list, near| {
 blow : List(Sheet), U64, Sim(Port), List((Phys.Body, Phys.Shape)), { x : F32, y : F32, z : F32 }, Encoder -> (List(Sheet), Encoder)
 blow = |cloths, i, world, near, wind, list|
 	match cloths.get(2) {
-		Ok(holder) => {
-			{ list: held, prev } = take(cloths, i, holder)
-			(cloth, list1) = prev.mirror_all(world, near).set_wind(wind).step(list, step_dt)
-			(held.set(i, cloth) ?? [], list1)
-		}
+		Ok(holder) =>
+			match cloths.replace(i, holder) {
+				Ok({ list: held, prev }) => {
+					(cloth, list1) = prev.mirror_all(world, near).set_wind(wind).step(list, step_dt)
+					(held.set(i, cloth) ?? [], list1)
+				}
+				Err(_) => ([], list)
+			}
 		Err(_) => (cloths, list)
 	}
-
-# Cloth `i` out of the list, with `holder` in its place.
-take : List(Sheet), U64, Sheet -> { list : List(Sheet), prev : Sheet }
-take = |cloths, i, holder| cloths.replace(i, holder) ?? { list: [], prev: holder }
-
-# The parts of the curtains. It is a function of its own, so the `Drape` is gone before a cloth
-# changes.
-apart : Drape -> ([Loading, On(Box(Drawn))], List(Sheet), Bool)
-apart = |{ fixed, cloths, placed }| (fixed, cloths, placed)
 
 step_dt : F32
 step_dt = 0.016666668

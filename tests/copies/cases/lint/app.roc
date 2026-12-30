@@ -39,9 +39,52 @@ Frame := { bytes : List(U64) }.{
 	len = |f| f.bytes.len()
 }
 
-W : { a : Store(Dot), b : Store(Dot), ids : List(U64), buf : List(U64), frame : Frame, first : Store.Id, sum : F32 }
+W : { rows : Rows, a : Store(Dot), b : Store(Dot), ids : List(U64), buf : List(U64), frame : Frame, first : Store.Id, sum : F32 }
 
 G : Game.World(W, Ev, Cue)
+
+Rows : { rows : List(List(U64)), pen : List(U64) }
+
+rows_of : Game.Lens(W, Rows, b, c)
+rows_of = |w, b, f| {
+	(a, c) = f(w.rows, b)
+	({ ..w, rows: a }, c)
+}
+
+# Item 0 of row 0, with one owner.
+first_item : List(List(U64)) -> List(List(U64))
+first_item = |rows|
+	match rows.replace(0, []) {
+		Ok({ list, prev }) => list.set(0, prev.set(0, 7) ?? []) ?? []
+		Err(_) => []
+	}
+
+pair_then_write : Rows -> Rows
+pair_then_write = |{ rows, pen }| {
+	if rows.is_empty() {
+		return { rows, pen }
+	}
+	note = match (rows.get(1), rows.get(2)) { # finds: L9
+		(Ok(a), Ok(b)) => pen.set(0, a.len() + b.len()) ?? []
+		_ => pen
+	}
+	{ rows: first_item(rows), pen: note }
+}
+
+nested_then_write : Rows -> Rows
+nested_then_write = |{ rows, pen }| {
+	if rows.is_empty() {
+		return { rows, pen }
+	}
+	note = match rows.get(1) {
+		Ok(a) => match rows.get(2) {
+			Ok(b) => pen.set(0, a.len() + b.len()) ?? []
+			_ => pen
+		}
+		_ => pen
+	}
+	{ rows: first_item(rows), pen: note }
+}
 
 a_of : Game.Lens(W, Store(Dot), b, c)
 a_of = |w, b, f| {
@@ -249,17 +292,23 @@ read_before_chain = |g| g.over(frame_of, |frame| {
 	frame.clear().put(n)
 })
 
+return_pair : G -> G
+return_pair = |g| g.over(rows_of, pair_then_write)
+
+return_nested : G -> G
+return_nested = |g| g.over(rows_of, nested_then_write)
+
 spec : (G -> G) -> Game.Spec(W, {}, Ev, Cue, {})
 spec = |go| { step_ns: 16666667, max_steps: 1, events: 16, cues: { room: 16, window: 0 }, stores: [], phases: [Game.run("go", |g, _| go(g))], huds: [], merge: |a, _| a }
 
 # Top-level constants: a spec that a turn builds allocates.
 specs : List(Game.Spec(W, {}, Ev, Cue, {}))
-specs = [fold_world_same, fold_world_other, fold_world_changes_b, fold_world_update, fold_world_helper, fold_world_list, fold_kept, for_world_list, kept_then_changed, kept_then_updated, kept_then_edited, kept_list, kept_in_change, kept_record, kept_pair, kept_into_field, second_reference, over_with_same, read_in_change, empty_concat, room_concat, headed_concat, other_in_change, over_with_other, last_use_before, other_kept, scalar_edit_kept, numbers_first, fold_emits, fold_scalars, fold_literal, spawn_loop, get_then_update, reread_in_chain, read_before_chain].map(spec)
+specs = [fold_world_same, fold_world_other, fold_world_changes_b, fold_world_update, fold_world_helper, fold_world_list, fold_kept, for_world_list, kept_then_changed, kept_then_updated, kept_then_edited, kept_list, kept_in_change, kept_record, kept_pair, kept_into_field, second_reference, over_with_same, read_in_change, empty_concat, room_concat, headed_concat, other_in_change, over_with_other, last_use_before, other_kept, scalar_edit_kept, numbers_first, fold_emits, fold_scalars, fold_literal, spawn_loop, get_then_update, reread_in_chain, read_before_chain, return_pair, return_nested].map(spec)
 
 Model : { game : Game.State(W, {}, Ev, Cue), now : U64 }
 
 main : App(Model)
-main = App.{ cases: 35, init, turn }
+main = App.{ cases: 37, init, turn }
 
 init : U64, U64 -> Model
 init = |_, n| {
@@ -273,7 +322,8 @@ init = |_, n| {
 		$s
 	}
 	a = make()
-	user = { b: make(), ids: List.repeat(1, n), buf: List.with_capacity(n + 8), frame: Frame.({ bytes: List.repeat(0, n) }), first: first(a), a, sum: 0 }
+	rows = { rows: [List.repeat(1, n), List.repeat(2, n), List.repeat(3, n)], pen: [0] }
+	user = { rows, b: make(), ids: List.repeat(1, n), buf: List.with_capacity(n + 8), frame: Frame.({ bytes: List.repeat(0, n) }), first: first(a), a, sum: 0 }
 	{ game: Game.start(spec(|g| g), user), now: 1000000000 }
 }
 

@@ -1,0 +1,6 @@
+# See app.roc. A row "known" is the wrong form of an example: it copies.
+second_owner 3 170000 170000 known: README
+one_owner 0 0 0
+pair_after_return 3 170000 170000 known: README
+nested_after_return 0 0 0
+tag_payload 0 0 0

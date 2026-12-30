@@ -91,6 +91,9 @@ SOURCES = [
                 "a = Thing.wall(1, 1, 1).turn(Y, 1).at(4, 5, 6)\n", []),
     # A parameter and a field with the name of a prefab.
     ("app.roc", PREFAB + "f = |tower| tower.turn(Y, 1).at(1, 0, 0)\ng = |w| w.tower.turn(Y, 1).at(1, 0, 0)\n", []),
+    ("app.roc", "go! = |a| {\n\tif a.is_empty() {\n\t\treturn a\n\t}\n\tmatch (a.get(0), a.get(1)) {\n\t\t_ => a\n\t}\n}\n", []),
+    ("app.roc", "go = |a, b| {\n\tif a.is_empty() {\n\t\treturn a\n\t}\n\tmatch (a.get(0), b.get(0)) {\n\t\t_ => a\n\t}\n}\n", []),
+    ("app.roc", "go = |m| {\n\tif m.a.is_empty() {\n\t\treturn m\n\t}\n\tmatch (m.a.get(0), m.a.get(1)) {\n\t\t_ => m\n\t}\n}\n", ["L9"]),
     ("A.boink", "<script>\nf = |b| b.clear().concat([1])\n</script>\n<p>b.clear().concat(x)</p>\n", ["L4"]),
 ]
 

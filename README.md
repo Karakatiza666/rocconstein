@@ -191,6 +191,125 @@ Without Talon, name it by its URL:
 | `scripts/release-check.sh DIR` | checks each bundle and runs `roc check` of a package that imports every module by release URL; no platform and no host build |
 | `BOINK_DIR=DIR2 scripts/release-check.sh DIR` | also checks the examples; `DIR2` is a release folder of roc-boink that fits these examples |
 
+## Change lists in place
+
+A change writes into a list only when nothing else holds that list, so give each list that you
+change one owner at the change. With a second owner, the change copies the whole list, and a game
+that does this in a turn allocates in each turn.
+
+This rule is advice. The forms below are facts: a test measures each of them on x64 and wasm32,
+on `nightly-2026-12-28-23ebd0a` with `--opt=speed`
+(`tests/copies/cases/lists`). Each example changes one item of one row of this record:
+
+```roc
+Rows : { rows : List(List(U64)), pen : List(U64) }
+```
+
+### Take an item out of its list before you change it
+
+`get` leaves the item in the list, so the item has two owners and `set` copies it. This copies the
+row:
+
+```roc
+second_owner : Rows -> Rows
+second_owner = |{ rows, pen }| {
+	row = rows.get(0) ?? []
+	{ rows: rows.set(0, row.set(0, 7) ?? []) ?? [], pen }
+}
+```
+
+`replace` takes the item out and puts another value in its place. This copies nothing:
+
+```roc
+one_owner : Rows -> Rows
+one_owner = |{ rows, pen }| {
+	rows1 = match rows.replace(0, []) {
+		Ok({ list, prev }) => list.set(0, prev.set(0, 7) ?? []) ?? []
+		Err(_) => []
+	}
+	{ rows: rows1, pen }
+}
+```
+
+### Write one `match` in another, not a `match` on a pair
+
+A `match` on a pair of reads can keep the list held after the `match`, and then a later change
+copies it. Here the pair and the early `return` together cause a copy of a row:
+
+```roc
+pair_after_return : Rows -> Rows
+pair_after_return = |{ rows, pen }| {
+	if rows.is_empty() {
+		return { rows, pen }
+	}
+	pen1 = match (rows.get(1), rows.get(2)) {
+		(Ok(a), Ok(b)) => pen.set(0, a.len() + b.len()) ?? []
+		_ => pen
+	}
+	{ rows: one_owner({ rows, pen: [] }).rows, pen: pen1 }
+}
+```
+
+Two matches copy nothing:
+
+```roc
+nested_after_return : Rows -> Rows
+nested_after_return = |{ rows, pen }| {
+	if rows.is_empty() {
+		return { rows, pen }
+	}
+	pen1 = match rows.get(1) {
+		Ok(a) => match rows.get(2) {
+			Ok(b) => pen.set(0, a.len() + b.len()) ?? []
+			Err(_) => pen
+		}
+		Err(_) => pen
+	}
+	{ rows: one_owner({ rows, pen: [] }).rows, pen: pen1 }
+}
+```
+
+The early `return` is not needed in every program. A program of the compiler's issue
+[roc#15269](https://github.com/roc-lang/roc/issues/15269) copies with a pair alone. The cause in
+the compiler is not known, and `nightly-2026-12-16` copies too. Rule L9 of
+[`packages/lint`](packages/lint/README.md) reports the pair only in a function with a `return`.
+
+### Do not change a `var` from a function value
+
+`nightly-2026-12-28` refuses a function that uses a `var` of the function around it:
+
+```roc
+	var $rows = [1.U64, 2]
+	put = |x| $rows.set(0, x) ?? []
+```
+
+Give the function the list as an argument, and assign its result to the `var`.
+
+### A record or a tag that you take apart
+
+A record that a function takes apart in its parameter, and a tag that a `match` takes apart,
+cause no copy by themselves. `one_owner` above does the first. This does the second:
+
+```roc
+tag_payload : Held -> Held
+tag_payload = |held|
+	match held {
+		Rows({ rows, pen }) => Rows(one_owner({ rows, pen }))
+		Off => Off
+	}
+```
+
+### Find a copy
+
+A copy shows as bytes that grow with the number of items. Two tools show it:
+
+- `tests/copies/run.sh x64 wasm32 <case>` counts the allocations and bytes of one turn with 1,000
+  and with 10,000 items.
+- In a running game, a profile of the package [`debug`](packages/debug/README.md) names the
+  system with the largest request.
+
+The [lint](packages/lint/README.md) finds some of these forms in the text of a program.
+
 ## The roc-boink checkout (tests only)
 
 The examples run on the web platform of roc-boink and import its `core` and its adapter `rocco`.

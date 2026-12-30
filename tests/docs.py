@@ -9,7 +9,8 @@
 # | capacity | each number of the root "Measured capacity" table is in the README of its package |
 # | rows | the root package table and example table have one row for each folder and no other row; a stub row says "Not built yet"; each example has a README.md |
 # | use | the root "Use" section has the Talon lines, the URL form and the Boink adapter `roc-boink/rocco` (artifact `rocco`) |
-# | changelog | CHANGELOG.md has `## 0.1.0 (unreleased)` or `## 0.1.0 (YYYY-MM-DD)` with a table row for each built package and each example |
+# | changelog | CHANGELOG.md has `## 0.1.0 (unreleased)` or `## 0.1.0 (YYYY-MM-DD)`; that section or `## Unreleased` has a table row for each built package and each example |
+# | lists | the root README has the section "Change lists in place", and each of its Roc examples is in the case `tests/copies/cases/lists`, which counts its allocations or has `roc check` refuse it |
 # | text | no double star in docs text, no em-dash, no `rb-` or `rocco-boink` name |
 import os, re, shutil, subprocess, sys, tempfile
 
@@ -18,6 +19,8 @@ EM_DASH = "\u2014"
 OLD_NAMES = re.compile(r"\brb-|rocco-boink|roc-boink-rocco")
 # These files write the old names on purpose: the rename tool of the folders, and this gate.
 OLD_NAMES_ALLOWED = {"scripts/rename-packages.py", "tests/docs.py"}
+LISTS = "Change lists in place"
+LISTS_CASE = "tests/copies/cases/lists/"
 USE_NEEDS = (
     "tln add Karakatiza666/rocconstein/core@0.1.0",
     "tln add Karakatiza666/rocconstein/draw@0.1.0",
@@ -115,15 +118,27 @@ def check(root, files):
     use = section(readme, "Use") or ""
     bad += [f"README.md \"Use\": missing {need!r}" for need in USE_NEEDS if need not in use]
 
+    examples_of_lists = re.findall(r"^```roc\n(.*?)^```", section(readme, LISTS) or "", re.M | re.S)
+    if not examples_of_lists:
+        bad.append(f"README.md: no `## {LISTS}` section with Roc examples")
+    case = [read(root, p) for p in files if p.startswith(LISTS_CASE) and p.endswith(".roc")]
+    for code in examples_of_lists:
+        if not any(code in text for text in case):
+            bad.append(f"README.md \"{LISTS}\": the example {code.splitlines()[0]!r} is not in {LISTS_CASE}")
+
     log = read(root, "CHANGELOG.md")
     head = re.search(r"^## (0\.1\.0 \((?:unreleased|\d{4}-\d\d-\d\d)\))$", log, re.M)
     release = section(log, head.group(1)) if head else None
     if release is None:
         bad.append("CHANGELOG.md: no `## 0.1.0 (unreleased)` or dated `## 0.1.0` section")
     else:
+        # A package or example that is newer than 0.1.0 has its row under "Unreleased".
+        newer = section(log, "Unreleased") or ""
         for title, want in (("Packages", built), ("Examples", examples)):
-            part = re.search(rf"^### {title}\n(.*?)(?=^### |\Z)", release, re.M | re.S)
-            names = [n for n, _ in rows(part.group(1) if part else "")]
+            names = []
+            for text in (release, newer):
+                part = re.search(rf"^### {title}\n(.*?)(?=^### |\Z)", text, re.M | re.S)
+                names += [n for n, _ in rows(part.group(1) if part else "")]
             bad += [f"CHANGELOG.md: no row for `{n}` under \"{title}\"" for n in want if n not in names]
 
     for rel in files:
@@ -177,7 +192,7 @@ def self_test():
         "measured number missing": edit("packages/cloth/README.md", "12,000", "1,000"),
         "package row missing": edit("README.md", "| `math` | vectors", "| math | vectors"),
         "package row with no folder": edit("README.md", "| `math` | vectors", "| `author` | Stub |\n| `math` | vectors"),
-        "stub not marked": edit("README.md", "| `sound` | Not built yet.", "| `sound` | Planned."),
+        "stub not marked": edit("README.md", "| `lint` | Not built yet", "| `lint` | Planned"),
         "new package folder": add("packages/extra/main.roc", "## extra\n"),
         "no example README": drop("examples/pile/README.md"),
         "example row missing": edit("README.md", "| `pile` | a game", "| pile | a game"),
@@ -185,6 +200,8 @@ def self_test():
         "old adapter artifact": edit("README.md", "artifact `rocco`", "artifact `roc-boink-rocco`"),
         "no CHANGELOG section": edit("CHANGELOG.md", "## 0.1.0 (2026-12-26)", "## 0.1.0"),
         "CHANGELOG without a package": edit("CHANGELOG.md", "| `cull` |", "| cull |"),
+        "no section on lists": edit("README.md", "## Change lists in place", "## Lists"),
+        "example that no case has": edit("README.md", "second_owner = |", "second_holder = |"),
         "double star": add("packages/core/README.md", "A **bold** word.\n"),
         "em-dash": add("examples/pile/README.md", f"One {EM_DASH} two.\n"),
         "rb- name": add("packages/core/README.md", "See rb-gpu.\n"),

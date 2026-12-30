@@ -89,8 +89,7 @@ Work :: [].{
 	keep_now! : State.Model, Ctx(State.Model) => {}
 	keep_now! = |s, ctx| {
 		if s.root != "" {
-			ctx.store!(lost_of(s.root), s.lost.concat(s.session.unsaved()), |_| |m| m)
-			ctx.store!(layout_of(s.root), State.layout(s), |_| |m| m)
+			ctx.store!(kept_of(s.root), State.kept(s), |_| |m| m)
 		}
 	}
 }
@@ -98,11 +97,9 @@ Work :: [].{
 last_root : Stored(Str)
 last_root = Stored.local("folder", Codec.text)
 
-layout_of : Str -> Stored(State.Layout)
-layout_of = |root| Stored.local("layout ${root}", Codec.json({}))
-
-lost_of : Str -> Stored(List(State.Lost))
-lost_of = |root| Stored.local("unsaved ${root}", Codec.json({}))
+# One value, so that a write that began earlier cannot put an old half on a new one.
+kept_of : Str -> Stored(State.Kept)
+kept_of = |root| Stored.local("session ${root}", Codec.json({}))
 
 say! : Io(State.Model), Str => {}
 say! = |io, message| io.write!(|s| { ..s, message })
@@ -141,17 +138,22 @@ open_root! = |io, given| {
 	# The texts of the folder that was open are stored before it goes.
 	store!(io)?
 	found = scan!(io, root)?
-	kept = io.load!(layout_of(root))
-	lost = io.load!(lost_of(root)) ?? []
-	first = State.new({})
-	layout = kept ?? State.layout(first)
-	io.write!(|_| { ..first, root, files: found.files, dirs: found.dirs, lost, panes: layout.panes, side: layout.side, message: found.message })
+	kept = io.load!(kept_of(root)) ?? State.kept(State.new({}))
+	layout = kept.layout
+	var $state = { ..State.new({}), root, files: found.files, dirs: found.dirs, lost: kept.lost, panes: layout.panes, side: layout.side, message: found.message }
 	for path in layout.tabs {
-		if found.files.contains(path) {
-			open_file!(io, path)?
+		match File.read!(io, join_path(root, path)) {
+			Ok(bytes) => {
+				$state = with_file($state, path, bytes)
+			}
+			Err(Canceled) => return Err(Canceled)
+			# The file is gone since the last run.
+			Err(_) => {}
 		}
 	}
-	io.write!(|s| { ..s, session: s.session.show(layout.active) })
+	# One write: a copy of a folder that is half open would lose the other tabs.
+	opened = $state
+	io.write!(|_| { ..opened, session: opened.session.show(layout.active) })
 	_ = io.store!(last_root, root)
 	io.latest!("watch", watch!)
 	Ok({})
@@ -226,23 +228,23 @@ read! = |io, path| {
 		return Ok({})
 	}
 	bytes = File.read!(io, join_path(io.read!(|s| s.root), path))?
+	io.write!(|s| with_file(s, path, bytes))
+	Ok({})
+}
+
+with_file : State.Model, Str, List(U8) -> State.Model
+with_file = |s, path, bytes| {
 	(text, access) = match Str.from_utf8(bytes) {
 		Ok(t) => (t, Writable)
 		Err(_) => (Str.from_utf8_lossy(bytes), ReadOnly)
 	}
-	io.write!(
-		|s| {
-			mine = |r| r.path == path
-			opened = s.session.open(path, text, access)
-			{
-				..s,
-				session: opened.update(path, |d| d.check(text, s.others.keep_if(mine).map(place_of))),
-				others: s.others.drop_if(mine),
-				message: if (access == ReadOnly) "${path} is not UTF-8, so it opens read only" else s.message,
-			}
-		},
-	)
-	Ok({})
+	mine = |r| r.path == path
+	{
+		..s,
+		session: s.session.open(path, text, access).update(path, |d| d.check(text, s.others.keep_if(mine).map(place_of))),
+		others: s.others.drop_if(mine),
+		message: if (access == ReadOnly) "${path} is not UTF-8, so it opens read only" else s.message,
+	}
 }
 
 # Writes files, then runs the check. It never writes over a change that the author has not seen.
@@ -445,11 +447,11 @@ last_line = |output| Str.from_utf8_lossy(output).trim().split_on("\n").last() ??
 
 store! : Io(State.Model) => Try({}, [Canceled])
 store! = |io| {
-	(root, layout, lost, key) = io.read!(|s| (s.root, State.layout(s), s.lost.concat(s.session.unsaved()), State.kept_key(s.session, s.panes, s.side, s.lost)))
+	(root, kept, key) = io.read!(|s| (s.root, State.kept(s), State.kept_key(s.session, s.panes, s.side, s.lost)))
 	if root == "" {
 		return Ok({})
 	}
-	is_written = io.store!(lost_of(root), lost).is_ok() and io.store!(layout_of(root), layout).is_ok()
+	is_written = io.store!(kept_of(root), kept).is_ok()
 	io.write!(|s| { ..s, stored: key, message: if (is_written) s.message else "The copy of the unsaved text was not written. Save your files." })
 	Ok({})
 }

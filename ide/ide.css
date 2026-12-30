@@ -25,3 +25,4 @@ scroll { background: transparent; border-radius: 0 }
 .notice { display: flex; align-items: center; gap: 8px; padding: 6px 8px; background: var(--boink-warning); color: var(--boink-warning-text) }
 .notice > label { flex: 1 }
 .empty { padding: 16px; color: var(--boink-text-muted); white-space: normal }
+.item { width: 100% }

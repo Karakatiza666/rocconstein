@@ -1,0 +1,2 @@
+# The rest of the file is as it was.
+cmp <(printf "kept "; cat .Same.roc) Same.roc

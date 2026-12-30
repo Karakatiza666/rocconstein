@@ -1,0 +1,2 @@
+# The two edits of the script, and all other bytes.
+cmp <(sed '17s/^	/	x/' .Arena.rocl; printf '((( "x') Arena.rocl

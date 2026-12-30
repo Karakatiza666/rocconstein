@@ -102,11 +102,11 @@ part = |event| F64.from_str(event) ?? 0.5
 					<column class="panel side">
 						<label class="title">Outline</label>
 						<scroll id="outline" axis="y">
-							{#each State.outline(session) as row (row.key) lazy={{ initial: 40 }}}
-								<row class="line item" class:active={row.is_selected} class:broken={row.is_broken} onclick={|_, ctx| {
+							{#each State.outline(session) as row (State.row_key(row)) lazy={{ initial: 40 }}}
+								<row class="line item" class:active={State.row_key(row) == State.selected_row(session)} class:broken={row.is_broken} onclick={|_, ctx| {
 									session = session.select_item(session.active_path(), row.item)
 									ctx.focus!("#editor")
-								}}><label>{row.title}</label></row>
+								}}><label>{Str.repeat("    ", row.depth)}{row.title}</label></row>
 							{/each}
 						</scroll>
 					</column>

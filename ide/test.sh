@@ -37,7 +37,7 @@ for name in "${names[@]}"; do
 	[ ! -f "ide/tests/$name.steps" ] || cp "ide/tests/$name.steps" "$game/.steps"
 	ok=1
 	if [ -f "ide/tests/$name-2.txt" ]; then
-		play "$name" "ide/tests/$name.txt" "$game" && ok=0 # The first run is killed.
+		play "$name" "ide/tests/$name.txt" "$game" || ! grep "^FAIL" "$work/$name.log" || ok=0 # The first run can be killed.
 		play "$name" "ide/tests/$name-2.txt" "$game" || ok=0
 	else
 		play "$name" "ide/tests/$name.txt" "$game" || ok=0

@@ -44,6 +44,8 @@ State :: [].{
 	## What is kept for each folder.
 	Layout : { tabs : List(Str), active : Str, panes : Panes, side : Str }
 
+	Kept : { layout : Layout, lost : List(Lost) }
+
 	Tab : { path : Str, name : Str, is_active : Bool, is_unsaved : Bool }
 
 	Problem : { key : Str, path : Str, line : U64, col : U64, len : U64, message : Str, is_error : Bool, is_old : Bool }
@@ -63,10 +65,14 @@ State :: [].{
 		stored: "",
 	}
 
-	layout : Model -> Layout
-	layout = |s| { tabs: s.session.tabs(), active: s.session.active_path(), panes: s.panes, side: s.side }
+	## What the next start of the IDE gets.
+	kept : Model -> Kept
+	kept = |s| {
+		layout: { tabs: s.session.tabs(), active: s.session.active_path(), panes: s.panes, side: s.side },
+		lost: s.lost.concat(s.session.unsaved()),
+	}
 
-	## Changes when `layout` or the unsaved text changes.
+	## Changes when `kept` changes.
 	kept_key : Session, Panes, Str, List(Lost) -> Str
 	kept_key = |session, panes, side, lost| {
 		texts = session.documents().map(|d| "${d.path}:${d.revision.to_str()}:${if (d.is_unsaved()) "unsaved" else ""}")
@@ -113,29 +119,15 @@ State :: [].{
 	lost_text : List(Lost) -> Str
 	lost_text = |lost| "The IDE ended with unsaved changes in ${Str.join_with(lost.map(|l| l.path), ", ")}."
 
-	## The key of the selected row of `outline`.
+	## The key of a row of `outline`, and that of the selected row.
+	row_key : Outline.Row -> Str
+	row_key = |row| row.item.to_str()
+
 	selected_row : Session -> Str
 	selected_row = |session| session.selected().map_ok(|at| at.item.to_str()) ?? ""
 
-	OutlineRow : { key : Str, item : U64, title : Str, is_selected : Bool, is_broken : Bool }
-
-	outline : Session -> List(OutlineRow)
-	outline = |session|
-		match session.active() {
-			Ok({ items: Items(doc), .. }) => {
-				selected = session.selected().map_ok(|at| at.item)
-				Outline.rows(doc).map(
-					|row| {
-						key: row.item.to_str(),
-						item: row.item,
-						title: "${Str.repeat("    ", row.depth)}${row.title}",
-						is_selected: selected == Ok(row.item),
-						is_broken: row.is_broken,
-					},
-				)
-			}
-			_ => []
-		}
+	outline : Session -> List(Outline.Row)
+	outline = |session| session.active().map_ok(|d| d.outline) ?? []
 
 	## The problems of the open files, then those of `boink check` in other files.
 	problems : Session, List(Check.Report) -> List(Problem)

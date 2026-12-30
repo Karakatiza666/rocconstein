@@ -1,0 +1,14 @@
+# A newer save stops the check of the older one.
+until 5000 expect count .file 4
+click .file @0
+until 3000 expect count #editor 1
+write "# 1"
+key ctrl+s
+until 3000 expect text #summary "No problems - boink check runs"
+wait 300
+write "2"
+key ctrl+s
+until 5000 expect text #summary "No problems - boink check passes"
+until 3000 expect texts .file "Arena.rocl" "Same.roc" "new.roc" "hunt3/Hunt3.roc" "hunt3/main.roc"
+wait 2500
+expect count .file 5

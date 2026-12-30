@@ -1,0 +1,10 @@
+# The window closes right after a key. quit-2.txt is the next start.
+until 5000 expect count .file 4
+click .file @0
+until 3000 expect count #editor 1
+click .file @1
+until 3000 expect text ".tab.active .show" "Same.roc"
+click #show-preview
+click .file @1
+write "kept "
+close

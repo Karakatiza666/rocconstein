@@ -12,6 +12,7 @@ import Paint
 ## | `disk` | what the file had when the IDE last read or wrote it |
 ## | `outside` | what another program did to the file that `text` does not have |
 ## | `items` | the items of a `.rocl` file |
+## | `outline` | the rows of `items`. Kept, because each row of a panel asks for them |
 ## | `revision` | goes up with each change of the text, so a panel knows when its picture is old |
 ## | `selection` | the caret; the selected item is the one at the caret |
 ## | `reports` | the problems of `boink check`, moved along with each edit |
@@ -23,6 +24,7 @@ Document := {
 	disk : Str,
 	outside : Outside,
 	items : [Items(Doc), NoItems],
+	outline : List(Outline.Row),
 	spans : List(Editor.Span),
 	revision : U64,
 	selection : Editor.Selection,
@@ -45,6 +47,7 @@ Document := {
 			disk: text,
 			outside: Same,
 			items,
+			outline: outline_of(items),
 			spans: Paint.spans(text.to_utf8()),
 			revision: 0,
 			selection: { anchor: 0, caret: 0 },
@@ -69,6 +72,7 @@ Document := {
 			..d,
 			text,
 			items,
+			outline: outline_of(items),
 			reader: reader_errors(items, text),
 			spans: Paint.spans(text.to_utf8()),
 			revision: d.revision + 1,
@@ -111,6 +115,13 @@ Document := {
 			NoItems => Err(NoItem)
 		}
 }
+
+outline_of : [Items(Doc), NoItems] -> List(Outline.Row)
+outline_of = |items|
+	match items {
+		Items(doc) => Outline.rows(doc)
+		NoItems => []
+	}
 
 reader_errors : [Items(Doc), NoItems], Str -> List(Editor.Mark)
 reader_errors = |items, text|

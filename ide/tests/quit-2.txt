@@ -1,0 +1,8 @@
+until 5000 expect text #lost "The IDE ended with unsaved changes in Same.roc."
+until 3000 expect texts "#tabs .show" "Arena.rocl" "Same.roc"
+expect count #preview 1
+click #restore
+until 3000 expect texts "#tabs .show" "Arena.rocl" "Same.roc *"
+key ctrl+s
+until 3000 expect text #message "Saved Same.roc"
+until 5000 expect text #summary "No problems - boink check passes"

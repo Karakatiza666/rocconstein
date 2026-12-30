@@ -38,3 +38,10 @@ expect text #summary "2 problems - boink check failed"
 # The next check passes, so its problems go.
 key f9
 until 5000 expect text #summary "No problems - boink check passes"
+# A damaged file is saved as it is.
+click "#tabs .show" @0
+until 3000 expect text ".tab.active .show" "Arena.rocl"
+key ctrl+end
+write "((( \"x"
+key ctrl+s
+until 3000 expect text #message "Saved Arena.rocl"

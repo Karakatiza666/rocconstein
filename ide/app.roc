@@ -1,10 +1,12 @@
 app [Model, main] {
+	anim: "../packages/anim/main.roc",
 	assets: "../packages/assets/main.roc",
 	core: "../.tmp/roc-boink/packages/core/main.roc",
 	draw: "../packages/draw/main.roc",
 	dvui: "../.tmp/roc-boink/packages/dvui/main.roc",
 	math: "../packages/math/main.roc",
 	pf: platform "../.tmp/roc-boink/platforms/dvui/main.roc",
+	preview: "preview/main.roc",
 	rb: "../packages/core/main.roc",
 	rocco: "../.tmp/rocco/main.roc",
 	rocl: "../.tmp/roc-boink/packages/rocl/main.roc",

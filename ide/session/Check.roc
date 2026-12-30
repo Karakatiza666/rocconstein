@@ -37,8 +37,10 @@ head = |line| {
 		[.. as path, line_text, col_text] =>
 			match (U64.from_str(line_text), U64.from_str(col_text)) {
 				(Ok(line_number), Ok(col)) => {
-					title = named.drop_prefix("✗").drop_prefix("●").trim()
-					Ok({ path: Str.join_with(path, ":").drop_prefix("./"), line: line_number, col, is_error: named.starts_with("✗"), title })
+					title = named.drop_prefix("✗").drop_prefix("●").drop_prefix("○").trim()
+					# `●` is a warning of roc, but an error of boink, which writes its titles in capitals.
+					is_of_boink = title.to_utf8().all(|b| b < 'a' or b > 'z')
+					Ok({ path: Str.join_with(path, ":").drop_prefix("./"), line: line_number, col, is_error: named.starts_with("✗") or (named.starts_with("●") and is_of_boink), title })
 				}
 				_ => Err(NoHead)
 			}
@@ -61,3 +63,6 @@ expect {
 	output = "boink check: using app.roc\n── ✗ type mismatch ───── a b/Place.roc:58:5\n\nThis is text.\n\nx = \"a\"\n    ^^^\n\n── ● unused ──── Yard.rocl:1:2\n\nno mark\n── 1 error and 1 warning ───── app.roc\n"
 	Check.reports(output).map(|r| (r.path, r.line, r.col, r.len, r.is_error, r.title)) == [("a b/Place.roc", 58, 5, 3, Bool.True, "type mismatch"), ("Yard.rocl", 1, 2, 1, Bool.False, "unused")]
 }
+
+# The errors and the warnings of boink.
+expect Check.reports("── ● ASSET ── art/kit.glb:1:1\n\nThe file is cut.\n── ○ EFFECT CYCLE ── A.boink:2:3\n\nThis effect\n").map(|r| (r.title, r.is_error)) == [("ASSET", True), ("EFFECT CYCLE", False)]

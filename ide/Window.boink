@@ -8,6 +8,7 @@ import session.Session
 import "ide.css" as css : Str
 import Command
 import Preview
+import Previews
 import Scene
 import State
 import Work
@@ -24,6 +25,8 @@ Model : {
 	panes : State.Panes,
 	side : Str,
 	world : Scene.World,
+	preview : Previews.State,
+	packs : State.Packs,
 	message : Str,
 	stored : Str,
 }
@@ -95,7 +98,7 @@ part = |event| F64.from_str(event) ?? 0.5
 						<label class="title">Files</label>
 						<scroll axis="y">
 							<column id="files" class="list">
-								{#each State.files_shown(files, session) as file (file.path)}
+								{#each State.files_shown(files, session, State.chosen(preview, session)) as file (file.path)}
 									<row class="line file" class:active={file.is_active} onclick={|_, ctx| Work.open!(file.path, ctx)}><label>{file.name}{if (file.is_unsaved) " *" else ""}</label></row>
 								{/each}
 							</column>
@@ -104,12 +107,15 @@ part = |event| F64.from_str(event) ?? 0.5
 					<column class="panel side">
 						<label class="title">Outline</label>
 						<scroll id="outline" axis="y">
-							{#each State.outline(session) as row (State.row_key(row)) lazy={{ initial: 40 }}}
-								<row class="line item" class:active={State.row_key(row) == State.selected_row(session)} class:broken={row.is_broken} onclick={|_, ctx| {
-									session = session.select_item(session.active_path(), row.item)
-									ctx.focus!("#editor")
-								}}><label>{Str.repeat("    ", row.depth)}{row.title}</label></row>
-							{/each}
+							<column class="list">
+								{#each State.outline(session) as row (State.row_key(row)) lazy={{ initial: 40 }}}
+									<row class="line item" class:active={State.row_key(row) == State.selected_row(session)} class:broken={row.is_broken} onclick={|_, ctx| {
+										preview.chosen.path = ""
+										session = session.select_item(session.active_path(), row.item)
+										ctx.focus!("#editor")
+									}}><label>{Str.repeat("    ", row.depth)}{row.title}</label></row>
+								{/each}
+							</column>
 						</scroll>
 					</column>
 				</split>
@@ -155,10 +161,9 @@ part = |event| F64.from_str(event) ?? 0.5
 							<row class="tab" class:active={side == "preview"}><button id="show-preview" onclick={|_, ctx| model = Work.run!(ShowPreview, model, ctx)}>Preview</button></row>
 						</row>
 						{#if side == "preview"}
-							<Preview bind:session={session} />
-						{:else}
-							<World bind:session={session} bind:world={world} bind:root={root} />
+							<Preview bind:session={session} bind:preview={preview} bind:world={world} bind:packs={packs} bind:others={others} bind:root={root} />
 						{/if}
+						<World bind:session={session} bind:world={world} bind:side={side} bind:root={root} />
 					</column>
 				</split>
 			</split>

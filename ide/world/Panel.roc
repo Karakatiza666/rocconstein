@@ -32,7 +32,7 @@ import Spot
 ## | `trouble` | why `base` is older than the text |
 Panel := {
 	path : Str,
-	base : [NoBase, Base({ doc : Doc, shown : List(Shown) })],
+	base : [NoBase, Base({ doc : Doc, rows : List(Shown.Row), shown : List(Shown) })],
 	seen : U64,
 	shown : List(Shown),
 	eye : Eye,
@@ -104,27 +104,39 @@ Panel := {
 			_ => world
 		}
 		match (w.base, document(w, session)) {
-			(Base(base), Ok(d)) if d.revision != w.seen => { ..w, seen: d.revision, shown: Follow.moved(base, d.doc) }
+			(Base({ doc, shown, .. }), Ok(d)) if d.revision != w.seen => { ..w, seen: d.revision, shown: Follow.moved({ doc, shown }, d.doc) }
 			_ => w
 		}
 	}
 
 	## The rows that roc gave for the text `doc` of the file `path`.
-	arrived : Panel, Session, { path : Str, doc : Doc, rows : List(Shown.Row) } -> Panel
-	arrived = |world, session, news|
+	arrived : Panel, Session, { path : Str, doc : Doc, rows : List(Shown.Row) }, Shown.Known -> Panel
+	arrived = |world, session, news, known|
 		if news.path != world.path {
 			world
 		} else {
-			shown = Shown.of_rows(news.rows, news.doc)
+			shown = Shown.of_rows(news.rows, news.doc, known)
 			eye = match world.base {
 				NoBase => if (world.eyes.any(|e| e.path == world.path)) world.eye else world.eye.fit(shown)
 				Base(_) => world.eye
 			}
-			next = { ..world, base: Base({ doc: news.doc, shown }), shown, eye, trouble: NoTrouble }
+			next = { ..world, base: Base({ doc: news.doc, rows: news.rows, shown }), shown, eye, trouble: NoTrouble }
 			match document(next, session) {
 				Ok(d) => { ..next, seen: d.revision, shown: Follow.moved({ doc: news.doc, shown }, d.doc) }
 				Err(NoDocument) => next
 			}
+		}
+
+	## Other packs are loaded now, so models take the place of boxes, or boxes that of models.
+	loaded : Panel, Session, Shown.Known -> Panel
+	loaded = |world, session, known|
+		match world.base {
+			Base({ doc, rows, .. }) => {
+				shown = Shown.of_rows(rows, doc, known)
+				moved = document(world, session).map_ok(|d| Follow.moved({ doc, shown }, d.doc)) ?? shown
+				{ ..world, base: Base({ doc, rows, shown }), shown: moved }
+			}
+			NoBase => world
 		}
 
 	## roc has no rows for the text. The last good world stays.
@@ -712,7 +724,7 @@ session_of : List(Str) -> Session
 session_of = |lines| Session.new({}).open(yard_path, file(lines), Writable).open("Rules.roc", "x = 1\n", Writable).show(yard_path)
 
 panel_of : List(Str), Session -> Panel
-panel_of = |lines, session| Panel.new({}).resized({ width: 800, height: 600 }).follow(session).arrived(session, { path: yard_path, doc: Doc.read(file(lines)), rows: yard_rows })
+panel_of = |lines, session| Panel.new({}).resized({ width: 800, height: 600 }).follow(session).arrived(session, { path: yard_path, doc: Doc.read(file(lines)), rows: yard_rows }, |_| NotLoaded)
 
 # The panel with the rows of `yard_lines`.
 yard : (Panel, Session)
@@ -936,12 +948,12 @@ expect {
 # Rows of an older text come after a drag: the thing stays where the text has it.
 expect {
 	(panel, session) = dragging(selecting(yard, 4), X, at3(2, 0, 0), 3)
-	place_of(panel.arrived(session, { path: yard_path, doc: Doc.read(file(yard_lines)), rows: yard_rows }), 1) == (-4, 0.5, 6)
+	place_of(panel.arrived(session, { path: yard_path, doc: Doc.read(file(yard_lines)), rows: yard_rows }, |_| NotLoaded), 1) == (-4, 0.5, 6)
 }
 # Rows of another file are dropped.
 expect {
 	(panel, session) = yard
-	panel.arrived(session, { path: "Other.rocl", doc: Doc.read(""), rows: [] }).shown.len() == 8 and panel.failed({ path: "Other.rocl", note: { text: "x", path: "", at: 0 } }).status() == ""
+	panel.arrived(session, { path: "Other.rocl", doc: Doc.read(""), rows: [] }, |_| NotLoaded).shown.len() == 8 and panel.failed({ path: "Other.rocl", note: { text: "x", path: "", at: 0 } }).status() == ""
 }
 
 # A drag beside the things turns the camera and selects nothing. The middle button moves it.

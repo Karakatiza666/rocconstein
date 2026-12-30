@@ -1,0 +1,4 @@
+head -c 5000 art/props/kit.glb > cut; mv cut art/props/kit.glb; printf -- '── ● ASSET ── art/props/kit.glb:1:1\n\n1 | \n    ^\n\nThe file is cut: it has 5000 of 316312 bytes.\n\nThe plugin `packs` reports this.\n' >&2; exit 1
+printf -- '── ● ASSET ── art/props/kit.glb:1:1\n\n1 | \n    ^\n\nThe file is cut: it has 5000 of 316312 bytes.\n\nThe plugin `packs` reports this.\n' >&2; exit 1
+printf -- '── ● ASSET ── art/props/kit.glb:1:1\n\n1 | \n    ^\n\nThe file is cut: it has 5000 of 316312 bytes.\n\nThe plugin `packs` reports this.\n' >&2; exit 1
+printf -- '── ● ASSET ── art/props/kit.glb:1:1\n\n1 | \n    ^\n\nThe file is cut: it has 5000 of 316312 bytes.\n\nThe plugin `packs` reports this.\n' >&2; exit 1

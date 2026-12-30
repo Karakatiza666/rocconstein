@@ -1,0 +1,48 @@
+# The pictures, the fonts, the sounds and the shaders in the preview, a damaged file of each kind,
+# and a file that another program changes.
+until 5000 expect count .file 10
+click text "art/ui/ship.png"
+until 5000 expect count #picture 1
+expect text #preview "art/ui/ship.png"
+expect text #facts "16 x 16 pixels, 193 bytes, shown 16 times as large"
+# The picture does not go to the editor.
+expect count #editor 0
+click text "art/ui/Bold.ttf"
+until 5000 expect text #facts "23 KB"
+expect count #picture 1
+click text "art/sounds/coin.wav"
+until 5000 expect text #facts "0.45 s, mono, 14 KB"
+expect text #play "Play"
+click #play
+expect text #play "Stop"
+until 3000 expect text #play "Play"
+click text "shaders/boxes.wgsl"
+until 5000 expect count #editor 1
+until 5000 expect text #verdict "The compiler of the GPU takes this file."
+expect texts "#entries label" "compute main, workgroup 64" "group 0, binding 0: <storage, read> params : Params" "group 0, binding 1: <storage, read_write> boxes : array<Box>" "group 0, binding 2: <storage, read_write> instances : array<Instance>"
+# A mistake on line 1, while the author types.
+write "oops "
+until 5000 expect count .broken 1
+key ctrl+z
+until 5000 expect text #verdict "The compiler of the GPU takes this file."
+# Another program writes the picture that was empty.
+click text "shaders/empty.png"
+until 5000 expect text #failed "shaders/empty.png is empty."
+expect count #picture 0
+key f9
+until 5000 expect text #facts "32 x 24 pixels, 93 bytes, shown 12 times as large"
+expect count #failed 0
+# It damages the others.
+click text "art/ui/ship.png"
+until 5000 expect count #picture 1
+key f9
+until 5000 expect count #failed 1
+expect count #picture 0
+click text "art/ui/Bold.ttf"
+until 5000 expect count #failed 1
+click text "art/sounds/coin.wav"
+until 5000 expect count #failed 1
+# A row of the outline or a text goes back to the item.
+click text "Yard.rocl"
+until 5000 expect text #preview "Select an asset in the list of files, or an item with a model or a prefab."
+expect count #failed 0

@@ -34,8 +34,11 @@ Shown := {
 
 	Row : Level.Row(Str)
 
-	of_rows : List(Row), Doc -> List(Shown)
-	of_rows = |rows, doc|
+	## What is known of the model of a pack, by its id. `radius`: of the model with the scale 1.
+	Known : U32 -> [Loaded(F32), NotLoaded]
+
+	of_rows : List(Row), Doc, Known -> List(Shown)
+	of_rows = |rows, doc, known|
 		rows.fold(
 			List.with_capacity(rows.len()),
 			|out, row| {
@@ -43,7 +46,7 @@ Shown := {
 					Row(i) if row.line == 0 => out.get(i).map_ok(|o| o.line) ?? 0
 					_ => row.line.to_u64()
 				}
-				{ drawn, shape, label } = choose(row, |{}| model_name(doc, line))
+				{ drawn, shape, label } = choose(row, known, |{}| model_name(doc, line))
 				out.append({ number: row.number, owner: row.owner, line, at: row.at, drawn, shape, label })
 			},
 		)
@@ -51,8 +54,8 @@ Shown := {
 	## How a thing looks. This is the one place that decides it, also for the looks that a game may
 	## export later, and for the models of a loaded pack. `model_of` gives the name of the model of a
 	## pack, as the text has it.
-	choose : Row, ({} -> Str) -> { drawn : [Model(Look), Marker(U32), Hidden, Nothing], shape : Shape, label : Str }
-	choose = |row, model_of| {
+	choose : Row, Known, ({} -> Str) -> { drawn : [Model(Look), Marker(U32), Hidden, Nothing], shape : Shape, label : Str }
+	choose = |row, known, model_of| {
 		kind = match row.kind {
 			Kind(text) => tag(text)
 			Plain => ""
@@ -69,12 +72,17 @@ Shown := {
 				{ drawn: Model({ ..look, colour: seen }), shape: look_shape(look), label }
 			}
 			(Show(look), _) => {
+				name = model_of({})
+				title = if (name == "") label else name
+				match known(look.model) {
+					Loaded(radius) => return { drawn: Model(look), shape: body ?? Ball(radius * look.sx.abs().max(look.sy.abs()).max(look.sz.abs())), label: title }
+					NotLoaded => {}
+				}
 				h = match body {
 					Ok(shape) => half_size(shape)
 					Err(NoShape) => { x: 0.5 * look.sx.abs(), y: 0.5 * look.sy.abs(), z: 0.5 * look.sz.abs() }
 				}
-				name = model_of({})
-				{ drawn: Model(Look.box(h.x, h.y, h.z, if (kind == "") pack_colour else tag_colour(kind))), shape: Box(h), label: if (name == "") label else name }
+				{ drawn: Model(Look.box(h.x, h.y, h.z, if (kind == "") pack_colour else tag_colour(kind))), shape: Box(h), label: title }
 			}
 			(NoLook, Ok(shape)) => { drawn: Hidden, shape, label }
 			(NoLook, Err(NoShape)) if label == "" => { drawn: Nothing, shape: Ball(0), label }
@@ -263,7 +271,7 @@ box_body = Body(Phys.solid(Box({ hx: 1, hy: 2, hz: 3 }), Phys.identity))
 
 chosen : Shown.Row -> (Str, Shown.Shape, Str)
 chosen = |row| {
-	c = Shown.choose(row, |{}| "Props.crate")
+	c = Shown.choose(row, |_| NotLoaded, |{}| "Props.crate")
 	(Str.inspect(c.drawn), c.shape, c.label)
 }
 
@@ -281,6 +289,15 @@ expect chosen({ ..plain, body: box_body, look: Show(Look.box(1, 2, 3, grey)) }) 
 # A model of a pack is a box with the size of the body and the name of the model.
 expect chosen({ ..plain, body: box_body, look: Show(Look.model({ id: 65539 })), name: "c" }) == (model_text(Look.box(1, 2, 3, pack_colour)), Box({ x: 1, y: 2, z: 3 }), "Props.crate")
 expect chosen({ ..plain, look: Show(Look.model({ id: 65539 }).scale(2)) }) == (model_text(Look.box(1, 1, 1, pack_colour)), Box({ x: 1, y: 1, z: 1 }), "Props.crate")
+# A loaded model has its own look, and a ray hits its body, else the ball around it.
+expect {
+	look = Look.model({ id: 65539 }).scale(2)
+	of = |body| {
+		c = Shown.choose({ ..plain, look: Show(look), body }, |id| if (id == 65539) Loaded(1.5) else NotLoaded, |{}| "Props.crate")
+		(Str.inspect(c.drawn), c.shape, c.label)
+	}
+	of(NoBody) == (model_text(look), Ball(3), "Props.crate") and of(box_body) == (model_text(look), Box({ x: 1, y: 2, z: 3 }), "Props.crate")
+}
 expect chosen({ ..plain, body: box_body }) == ("Hidden", Box({ x: 1, y: 2, z: 3 }), "")
 expect chosen({ ..plain, kind: Kind("Kind.Start") }) == ("Marker(${tag_colour("Start").to_str()})", Ball(Shown.marker_size), "Start")
 expect chosen({ ..plain, name: "spot" }) == ("Marker(${place_colour.to_str()})", Ball(Shown.marker_size), "spot")
@@ -294,7 +311,7 @@ expect {
 	doc = Doc.read("y : Level({})\ny = Level.new({})\n\ta = Thing.new({}).look(Look.model(Props.crate).scale(2))\n\tb = Thing.new({})\n\t\tLook.model(names.barrel)\n\tc = Thing.new({})\n\t\td = Thing.new({}).look(Look.model(Props.x))\n")
 	model = Show(Look.model({ id: 65539 }))
 	rows = [{ ..plain, line: 3, look: model }, { ..plain, line: 0, owner: Row(0) }, { ..plain, line: 4, look: model }, { ..plain, line: 6, look: model }]
-	Shown.of_rows(rows, doc).map(|s| (s.line, s.label)) == [(3, "Props.crate"), (3, ""), (4, "names.barrel"), (6, "")]
+	Shown.of_rows(rows, doc, |_| NotLoaded).map(|s| (s.line, s.label)) == [(3, "Props.crate"), (3, ""), (4, "names.barrel"), (6, "")]
 }
 
 shown_at : Shown.Shape, Pose.Flat -> Shown

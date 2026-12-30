@@ -17,6 +17,7 @@ if [ ! -f "$platform" ] || [ -n "${HOST:-}" ]; then
 	sed 's/"libhost\.a"/"libhost-gpu.a"/' "$dir/main.roc" > "$platform"
 fi
 mkdir -p ../.tmp/ide
-cp -f "$gpu/libwgpu_native.so" "$gpu/wgpu-native.md" ../.tmp/ide/
+# A program that runs keeps its old library.
+cp --remove-destination "$gpu/libwgpu_native.so" "$gpu/wgpu-native.md" ../.tmp/ide/
 "$boink/zig-out/bin/boink" build --roc="$boink/tools/roc/roc" --target=$target --opt=speed --specialize=yes \
 	--replace-dep ../.tmp/roc-boink/platforms/dvui/main.roc "$platform" --output=../.tmp/ide/ide app.roc

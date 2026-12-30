@@ -1,0 +1,32 @@
+# The models, their clips and the prefabs in the preview, and a model file that is damaged.
+until 5000 expect count .file 10
+click text "art/props/kit.glb"
+until 9000 expect texts "#models button" "floor" "wall" "pillar" "step" "crate" "raft" "lamp" "coin"
+expect texts "#models .active" "floor"
+until 20000 expect count #no-picture 0
+expect attr #world a11y "The asset"
+click text "crate"
+expect texts "#models .active" "crate"
+expect count #clips 0
+click text "art/knight/knight.glb"
+until 9000 expect texts "#clips button" "n1_h_melee_attack_slice_diagonal" "idle" "jump_idle" "running_a" "walking_a"
+expect count #models 0
+click text "walking_a"
+expect texts "#clips .active" "walking_a"
+click text "walking_a"
+expect texts "#clips .active"
+# The prefab of an item.
+click text "Yard.rocl"
+until 5000 expect count #editor 1
+click text "    home"
+expect text #preview "hut(4)"
+until 20000 expect count #no-picture 0
+# Another program damages a model.
+click text "art/props/kit.glb"
+until 5000 expect count #models 1
+key f9
+until 9000 expect text #no-picture "art/props/kit.glb: The file is cut: it has 5000 of 316312 bytes."
+# The world panel has its own picture again.
+key ctrl+one
+expect attr #world a11y "The world of the level"
+expect count #preview 0

@@ -22,16 +22,16 @@ Rows :: [].{
 
 	## Moves the things to the new numbers at once, and asks roc after a pause. The next edit cancels
 	## the run.
-	read! : Session, Str, Io({}), Writer(Panel) => Try({}, [Canceled])
-	read! = |session, root, io, panel| {
+	read! : Session, Str, Shown.Known, Io({}), Writer(Panel) => Try({}, [Canceled])
+	read! = |session, root, known, io, panel| {
 		panel.write!(|p| p.follow(session))
 		io.sleep!(pause_ms)?
 		path = panel.read!(|p| p.path)
 		match session.document(path) {
 			Ok({ items: Items(doc), .. }) =>
-				match eval!(io, root, path, doc, session) {
+				match level!(io, root, path, doc, session) {
 					Ok(rows) => {
-						panel.write!(|p| p.arrived(session, { path, doc, rows }))
+						panel.write!(|p| p.arrived(session, { path, doc, rows }, known))
 						Ok({})
 					}
 					Err(Canceled) => Err(Canceled)
@@ -41,6 +41,21 @@ Rows :: [].{
 					}
 				}
 			_ => Ok({})
+		}
+	}
+
+	## The things of a prefab of the file `path`, alone in a level: `call` is `hut(4)`, and `level`
+	## the type of the level.
+	prefab! : Session, Str, { path : Str, call : Str, level : Str }, Shown.Known, Io({}) => Try(List(Shown), [Canceled, No(Str)])
+	prefab! = |session, root, { path, call, level }, known, io| {
+		# At the end of the text, so that the lines of the file keep their numbers.
+		own = "preview_of_the_ide"
+		added = "\n\n${own} : ${level}\n${own} = Level.new({})\n\t${call}\n"
+		with_level = session.update(path, |d| { ..d, text: "${d.text}${added}" })
+		match eval!(io, root, path, "${own}.build()", with_level) {
+			Ok(rows) => Ok(Shown.of_rows(rows, Doc.read(with_level.document(path).map_ok(|d| d.text) ?? ""), known))
+			Err(Canceled) => Err(Canceled)
+			Err(No(why)) => Err(No(note_of(session, path, why).text))
 		}
 	}
 }
@@ -58,9 +73,15 @@ Why : { text : Str, problem : [At(Report.Problem), Nowhere] }
 told : Str -> [Canceled, No(Why)]
 told = |text| No({ text, problem: Nowhere })
 
-eval! : Io({}), Str, Str, Doc, Session => Try(List(Shown.Row), [Canceled, No(Why)])
-eval! = |io, root, path, doc, session| {
+level! : Io({}), Str, Str, Doc, Session => Try(List(Shown.Row), [Canceled, No(Why)])
+level! = |io, root, path, doc, session| {
 	name = Panel.level_of(doc) ? |_| told("${path} has no level.")
+	eval!(io, root, path, name, session)
+}
+
+# `name`: the expression for the built level in the module of the file.
+eval! : Io({}), Str, Str, Str, Session => Try(List(Shown.Row), [Canceled, No(Why)])
+eval! = |io, root, path, name, session| {
 	parts = path.split_on("/")
 	dir = Str.join_with([root].concat(parts.drop_last(1)), "/")
 	inside = Str.join_with(parts.drop_last(1).map(|p| "${p}/"), "")

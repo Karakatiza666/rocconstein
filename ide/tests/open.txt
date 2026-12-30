@@ -25,4 +25,4 @@ until 3000 expect texts "#tabs .show" "Arena.rocl" "Same.roc *"
 key ctrl+page_up
 expect text ".tab.active .show" "Arena.rocl"
 key ctrl+two
-expect text #preview "The preview of an asset comes here. Open: Arena.rocl"
+expect text #preview "fixed(1.5, 1.45, 0.2)"

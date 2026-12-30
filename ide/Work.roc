@@ -7,9 +7,11 @@ import pf.Desktop
 import pf.File
 import pf.Process
 import pf.Task
+import preview.Target
 import session.Check
 import session.Session
 import Command
+import Packs
 import State
 
 ## What the IDE does with the disk, `boink` and the stored state, and the commands.
@@ -63,11 +65,23 @@ Work :: [].{
 		}
 	}
 
-	## Shows a file, and reads it when it is not open.
+	## Shows a text in the editor, and reads it when it is not open. An asset goes to the preview.
 	open! : Str, Ctx(State.Model) => {}
 	open! = |path, ctx| {
-		ctx.focus!("#editor")
-		ctx.run!(|io| open_file!(io, path))
+		is_asset = Target.kind_of(path).is_ok()
+		if !is_asset {
+			ctx.focus!("#editor")
+		}
+		ctx.run!(
+			|io|
+				if is_asset {
+					io.write!(|s| { ..s, side: "preview", preview: { ..s.preview, chosen: { path, beside: State.beside(s.session) }, model: "", motion: "" } })
+					Ok({})
+				} else {
+					io.write!(|s| { ..s, preview: { ..s.preview, chosen: { path: "", beside: "" } } })
+					open_file!(io, path)
+				},
+		)
 	}
 
 	## Shows a place that a problem names.
@@ -156,6 +170,7 @@ open_root! = |io, given| {
 	io.write!(|_| { ..opened, session: opened.session.show(layout.active) })
 	_ = io.store!(last_root, root)
 	io.latest!("watch", watch!)
+	io.latest!("packs", Packs.load!)
 	Ok({})
 }
 
@@ -164,7 +179,7 @@ most_dirs : U64
 most_dirs = 400
 
 is_source : Str -> Bool
-is_source = |name| name.ends_with(".rocl") or name.ends_with(".roc")
+is_source = |name| [".rocl", ".roc", ".wgsl"].any(|end| name.ends_with(end)) or Target.kind_of(name).is_ok()
 
 # Folders of tools and of built files.
 is_skipped : Str -> Bool
@@ -173,7 +188,7 @@ is_skipped = |name| name.starts_with(".") or ["node_modules", "zig-out", "target
 join_path : Str, Str -> Str
 join_path = |dir, name| if (dir == "") name else "${dir}/${name}"
 
-# The source files below `root` and their folders. A link to a folder is not followed.
+# The files of the list below `root` and their folders. A link to a folder is not followed.
 scan! : Io(State.Model), Str => Try({ files : List(Str), dirs : List(Str), message : Str }, [Canceled])
 scan! = |io, root| {
 	var $files = []
@@ -375,6 +390,14 @@ rescan! = |io, root| {
 # Tells the session what an open file has on the disk.
 reread! : Io(State.Model), Str, Str => Try({}, [Canceled])
 reread! = |io, root, path| {
+	if Target.kind_of(path).is_ok() {
+		io.write!(|s| { ..s, preview: { ..s.preview, stamp: s.preview.stamp + 1 } })
+		# The packs have the old file.
+		if io.read!(|s| s.packs.names.any(|n| n.from == path)) {
+			io.latest!("check", check!)
+		}
+		return Ok({})
+	}
 	if io.read!(|s| s.session.document(path).is_err()) {
 		return Ok({})
 	}
@@ -420,6 +443,7 @@ check! = |io| {
 					}
 				},
 			)
+			io.latest!("packs", Packs.load!)
 			Ok({})
 		}
 		Err(Canceled) => Err(Canceled)

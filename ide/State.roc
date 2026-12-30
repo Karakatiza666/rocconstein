@@ -1,9 +1,13 @@
 import core.Editor
 import rocl.Doc
+import preview.Names
+import preview.Target
+import rocco.RoccoAssets
 import session.Check
 import session.Document
 import session.Outline
 import session.Session
+import Previews
 import Scene
 
 ## The state of the window, and what the window shows of it.
@@ -19,6 +23,8 @@ State :: [].{
 	## | `others` | the reports of `boink check` about files that are not open |
 	## | `side` | the panel at the right: `world` or `preview` |
 	## | `world` | the world panel: its picture and its state |
+	## | `preview` | what the preview shows |
+	## | `packs` | the names of the assets in the packs, why the packs are not readable, and the loads that run |
 	## | `message` | the last thing that the IDE did or could not do |
 	## | `stored` | the `kept_key` of what is stored |
 	Model : {
@@ -32,9 +38,13 @@ State :: [].{
 		panes : Panes,
 		side : Str,
 		world : Scene.World,
+		preview : Previews.State,
+		packs : Packs,
 		message : Str,
 		stored : Str,
 	}
+
+	Packs : { names : List(Names.Name), trouble : Str, branches : List(RoccoAssets.Branch) }
 
 	Lost : { path : Str, disk : Str, text : Str }
 
@@ -65,6 +75,8 @@ State :: [].{
 		panes: { left: 0.18, files: 0.4, center: 0.6, upper: 0.78 },
 		side: "world",
 		world: Scene.world({}),
+		preview: Previews.start,
+		packs: { names: [], trouble: "", branches: [] },
 		message: "",
 		stored: "",
 	}
@@ -83,8 +95,20 @@ State :: [].{
 		Str.join_with(texts.concat(session.tabs()).concat([session.active_path(), Str.inspect(panes), side, lost.len().to_str()]), "\n")
 	}
 
-	files_shown : List(Str), Session -> List(Tab)
-	files_shown = |files, session| files.map(|path| tab(session, path, path))
+	files_shown : List(Str), Session, Str -> List(Tab)
+	files_shown = |files, session, asset| files.map(|path| if (asset == "") tab(session, path, path) else { path, name: path, is_active: path == asset, is_unsaved: tab(session, path, path).is_unsaved })
+
+	## The asset file that the author chose, `""` when another row of the outline is selected since.
+	chosen : Previews.State, Session -> Str
+	chosen = |preview, session| if (preview.chosen.beside == State.beside(session)) preview.chosen.path else ""
+
+	## The place in the text that the author looks at.
+	beside : Session -> Str
+	beside = |session| "${session.active_path()} ${State.selected_row(session)}"
+
+	## What the preview shows.
+	target : Previews.State, Session, Packs -> Target
+	target = |preview, session, packs| Target.of(State.chosen(preview, session), session, packs.names)
 
 	tabs : Session -> List(Tab)
 	tabs = |session| session.tabs().map(|path| tab(session, path, path.split_on("/").last() ?? path))

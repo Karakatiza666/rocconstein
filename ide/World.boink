@@ -1,5 +1,7 @@
 <script lang="roc" component>
 import core.Input
+import core.Io
+import core.Writer
 import dvui.Dvui
 import session.Session
 import world.Panel
@@ -7,7 +9,8 @@ import Rows
 import Scene
 
 # The world of the level in the active file. README.md, "The world panel", has the keys.
-Binds : { session : Session, world : Scene.World, root : Str }
+# The canvas is there for the preview too, because each new canvas would make all GPU objects again.
+Binds : { session : Session, world : Scene.World, side : Str, root : Str }
 
 point : Input.PointerEvent -> Panel.Point
 point = |e| { x: e.local.x.to_f32_wrap(), y: e.local.y.to_f32_wrap() }
@@ -36,52 +39,84 @@ snap_name = |snap| if (snap == 0) "Grid off" else "Grid ${snap.to_str()}"
 
 next_snap : F64 -> F64
 next_snap = |snap| if (snap == 0.5) 1 else if (snap == 1) 0 else if (snap == 0) 0.1 else 0.5
+
+is_level : Scene.World -> Bool
+is_level = |world|
+	match world.focus {
+		Level => True
+		_ => False
+	}
+
+show_level! : Str, Io({}), Writer(Scene.World) => Try({}, [Canceled])
+show_level! = |side, _, world| {
+	if side == "world" {
+		world.write!(|w| { ..w, focus: Level })
+	}
+	Ok({})
+}
 </script>
 
-<column class="panel">
+<column class="panel" class:there={Scene.is_drawn(world.focus)} class:away={!Scene.is_drawn(world.focus)}>
+	<boink:effect key={side} at={world} run={|io, w| show_level!(side, io, w)} />
 	<boink:effect key={""} at={world.scene} run={Scene.open!} />
-	<boink:effect key={Rows.key(session)} at={world.panel} run={|io, panel| Rows.read!(session, root, io, panel)} />
-	{#if world.panel.jumps > 0}
-		<boink:effect key={world.panel.jumps.to_str()} do={|ctx| ctx.focus!("#editor")} />
+	<boink:effect key={Rows.key(session)} at={world.panel} run={|io, panel| Rows.read!(session, root, world.scene.known(), io, panel)} />
+	{#if side == "world"}
+		{#if world.panel.jumps > 0}
+			<boink:effect key={world.panel.jumps.to_str()} do={|ctx| ctx.focus!("#editor")} />
+		{/if}
+		<boink:key event="shortcut" keys="alt+1" on={|_| world.panel = world.panel.look(Front)} />
+		<boink:key event="shortcut" keys="alt+2" on={|_| world.panel = world.panel.look(Side)} />
+		<boink:key event="shortcut" keys="alt+3" on={|_| world.panel = world.panel.look(Top)} />
+		<boink:key event="shortcut" keys="f6" on={|_| world.panel = world.panel.fly_to(session)} />
+		<boink:key event="shortcut" keys="f7" on={|_| world.panel = world.panel.with_marks(!world.panel.are_marks_on)} />
+		<row class="bar">
+			<button id="look-front" tooltip="Alt+1" onclick={|_| world.panel = world.panel.look(Front)}>Front</button>
+			<button id="look-side" tooltip="Alt+2" onclick={|_| world.panel = world.panel.look(Side)}>Side</button>
+			<button id="look-top" tooltip="Alt+3" onclick={|_| world.panel = world.panel.look(Top)}>Top</button>
+			<button id="fly" tooltip="Fly to the selected item (F6)" onclick={|_| world.panel = world.panel.fly_to(session)}>Go to</button>
+			<button id="marks" tooltip="Show or hide the markers and labels (F7)" onclick={|_| world.panel = world.panel.with_marks(!world.panel.are_marks_on)}>{if (world.panel.are_marks_on) "Labels on" else "Labels off"}</button>
+			<button id="snap" tooltip="The step of a drag" onclick={|_| world.panel = world.panel.with_snap(next_snap(world.panel.snap))}>{snap_name(world.panel.snap)}</button>
+		</row>
+		{#if world.panel.status() != ""}
+			<button id="trouble" class="sentence" onclick={|_| {
+				session = go(session, world.panel.trouble_note())
+				world.panel = world.panel.jumped()
+			}}>{world.panel.status()}</button>
+		{/if}
 	{/if}
-	<boink:key event="shortcut" keys="alt+1" on={|_| world.panel = world.panel.look(Front)} />
-	<boink:key event="shortcut" keys="alt+2" on={|_| world.panel = world.panel.look(Side)} />
-	<boink:key event="shortcut" keys="alt+3" on={|_| world.panel = world.panel.look(Top)} />
-	<boink:key event="shortcut" keys="f6" on={|_| world.panel = world.panel.fly_to(session)} />
-	<boink:key event="shortcut" keys="f7" on={|_| world.panel = world.panel.with_marks(!world.panel.are_marks_on)} />
-	<row class="bar">
-		<button id="look-front" tooltip="Alt+1" onclick={|_| world.panel = world.panel.look(Front)}>Front</button>
-		<button id="look-side" tooltip="Alt+2" onclick={|_| world.panel = world.panel.look(Side)}>Side</button>
-		<button id="look-top" tooltip="Alt+3" onclick={|_| world.panel = world.panel.look(Top)}>Top</button>
-		<button id="fly" tooltip="Fly to the selected item (F6)" onclick={|_| world.panel = world.panel.fly_to(session)}>Go to</button>
-		<button id="marks" tooltip="Show or hide the markers and labels (F7)" onclick={|_| world.panel = world.panel.with_marks(!world.panel.are_marks_on)}>{if (world.panel.are_marks_on) "Labels on" else "Labels off"}</button>
-		<button id="snap" tooltip="The step of a drag" onclick={|_| world.panel = world.panel.with_snap(next_snap(world.panel.snap))}>{snap_name(world.panel.snap)}</button>
-	</row>
-	{#if world.panel.status() != ""}
-		<button id="trouble" class="sentence" onclick={|_| {
-			session = go(session, world.panel.trouble_note())
-			world.panel = world.panel.jumped()
-		}}>{world.panel.status()}</button>
-	{/if}
-	<canvas id="world" class="world" gpu={Scene.canvas} a11y="The world of the level" shapes={Dvui.shapes_wire(world.panel.shapes(session))}
-		onpointerdown|capture={|e| world.panel = world.panel.pressed(session, button(e), e.mods.shift, point(e))}
-		onpointermove={|e| {
+	<canvas id="world" class="world" gpu={Scene.canvas} a11y={if (is_level(world)) "The world of the level" else "The asset"} shapes={if (is_level(world)) Dvui.shapes_wire(world.panel.shapes(session)) else ""}
+		onpointerdown|capture={|e| if is_level(world) {
+			world.panel = world.panel.pressed(session, button(e), e.mods.shift, point(e))
+		} else {
+			world.focus = Scene.pressed(world.focus, point(e))
+		}}
+		onpointermove={|e| if is_level(world) {
 			(panel, moved) = world.panel.pointed(session, point(e))
 			world.panel = panel
 			session = moved
+		} else {
+			world.focus = Scene.pointed(world.focus, point(e))
 		}}
-		onpointerup={|e| {
+		onpointerup={|e| if is_level(world) {
 			(panel, moved) = world.panel.released(session, point(e))
 			world.panel = panel
 			session = moved
+		} else {
+			world.focus = Scene.released(world.focus)
 		}}
-		onpointercancel={|e| {
+		onpointercancel={|e| if is_level(world) {
 			(panel, moved) = world.panel.released(session, point(e))
 			world.panel = panel
 			session = moved
+		} else {
+			world.focus = Scene.released(world.focus)
 		}}
-		onwheel={|e| world.panel = world.panel.zoomed(e.dy.to_f32_wrap() / 40)} />
-	{#if note(world.panel, session) != ""}
+		onwheel={|e| if is_level(world) {
+			world.panel = world.panel.zoomed(e.dy.to_f32_wrap() / 40)
+		} else {
+			world.focus = Scene.zoomed(world.focus, e.dy.to_f32_wrap() / 40)
+		}} />
+	{#if side == "world" and note(world.panel, session) != ""}
 		<button id="note" class="sentence" onclick={|_| {
 			session = go(session, world.panel.note(session))
 			world.panel = world.panel.jumped()

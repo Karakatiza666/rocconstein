@@ -1,11 +1,116 @@
 <script lang="roc" component>
+import core.Io
+import core.Writer
+import preview.Names
+import preview.Target
+import session.Check
 import session.Session
+import Previews
+import Scene
+import Stands
+import State
 
-# The preview of an asset (R6c). README.md, "A new panel", has what it can use.
-Binds : { session : Session }
+# The asset that the author looks at. README.md, "The preview", has the kinds.
+Binds : { session : Session, preview : Previews.State, world : Scene.World, packs : State.Packs, others : List(Check.Report), root : Str }
+
+aim! : Session, State.Packs, Io({}), Writer(Previews.State) => Try({}, [Canceled])
+aim! = |session, packs, _, preview| {
+	target = preview.read!(|p| State.target(p, session, packs))
+	if preview.read!(|p| p.target) != target {
+		preview.write!(|p| { ..p, target })
+	}
+	Ok({})
+}
+
+# The end of `Props.crate`, for a button.
+short : Str -> Str
+short = |name| name.split_on(".").last() ?? name
+
+title : Target -> Str
+title = |target|
+	match target {
+		Nothing => "Select an asset in the list of files, or an item with a model or a prefab."
+		File({ path, .. }) => path
+		Wgsl(path) => path
+		Named({ name, from, .. }) => "${name} of ${from}"
+		Prefab({ call, .. }) => call
+		Unused(name) => name
+	}
+
+models : State.Packs, Previews.State -> List(Names.Name)
+models = |packs, preview|
+	match (preview.target, Stands.choice(packs, preview)) {
+		# An item names one model.
+		(File(_), Ok(c)) if c.models.len() > 1 => c.models
+		_ => []
+	}
+
+clips : State.Packs, Previews.State -> List(Names.Name)
+clips = |packs, preview| Stands.choice(packs, preview).map_ok(|c| c.clips) ?? []
+
+model_name : State.Packs, Previews.State -> Str
+model_name = |packs, preview| Stands.choice(packs, preview).map_ok(|c| c.model.name) ?? ""
+
+says : Scene.World -> Str
+says = |world|
+	match world.focus {
+		Says(why) => why
+		_ => ""
+	}
 </script>
 
-<label id="preview" class="empty">{match session.active() {
-	Ok(d) => "The preview of an asset comes here. Open: ${d.path}"
-	Err(NotOpen) => "The preview of an asset comes here."
-}}</label>
+<column class="preview" class:whole={!Scene.is_drawn(world.focus)}>
+	<boink:effect key={"${State.beside(session)} ${preview.chosen.path} ${packs.names.len().to_str()} ${session.active().map_ok(|d| d.revision.to_str()) ?? ""}"} at={preview} run={|io, p| aim!(session, packs, io, p)} />
+	<boink:effect key={Previews.key(preview, session)} at={preview} run={|io, p| Previews.read!(root, session, io, p)} />
+	<boink:effect key={Stands.key(packs, preview, others, world.scene, session)} at={world} run={|io, w| Stands.show!({ packs: packs, preview: preview, others: others, session: session, root: root }, io, w)} />
+	<boink:effect key={if (preview.is_playing) "on" else "off"} at={preview} run={Previews.play!} />
+	<label id="preview">{title(preview.target)}</label>
+	{#if says(world) != ""}
+		<label id="no-picture">{says(world)}</label>
+	{/if}
+	{#if !models(packs, preview).is_empty()}
+		<row id="models" class="picks">
+			{#each models(packs, preview) as m (m.name)}
+				<button class:active={m.name == model_name(packs, preview)} onclick={|_| preview.model = m.name}>{short(m.name)}</button>
+			{/each}
+		</row>
+	{/if}
+	{#if !clips(packs, preview).is_empty()}
+		<row id="clips" class="picks">
+			{#each clips(packs, preview) as c (c.name)}
+				<button class:active={c.name == preview.motion} onclick={|_| preview.motion = if (preview.motion == c.name) "" else c.name}>{short(c.name)}</button>
+			{/each}
+		</row>
+	{/if}
+	{#match preview.shown}
+		{:case Waits(why)}
+			<label id="waits" class="facts">{why}</label>
+		{:case Failed(why)}
+			<label id="failed">{why}</label>
+		{:case Picture(p)}
+			<column class="panel">
+				<label id="facts" class="facts">{p.facts}</label>
+				<scroll>
+					<column class="shown"><image id="picture" src={p.name} width={Px(p.width.to_u32_wrap())} height={Px(p.height.to_u32_wrap())} /></column>
+				</scroll>
+			</column>
+		{:case Sound(s)}
+			<column class="panel">
+				<label id="facts" class="facts">{s.facts}</label>
+				<row class="picks"><button id="play" onclick={|_| preview.is_playing = !preview.is_playing}>{if (preview.is_playing) "Stop" else "Play"}</button></row>
+			</column>
+		{:case Wgsl(w)}
+			<column class="panel">
+				<label id="verdict" class:broken={w.problem != ""}>{if (w.problem == "") "The compiler of the GPU takes this file." else if (w.line == 0) w.problem else "Line ${w.line.to_str()}: ${w.problem}"}</label>
+				<scroll>
+					<column id="entries" class="list">
+						{#each w.facts as fact (fact)}
+							<row class="line"><label>{fact}</label></row>
+						{/each}
+					</column>
+				</scroll>
+			</column>
+		{:case _}
+			<row></row>
+	{/match}
+</column>

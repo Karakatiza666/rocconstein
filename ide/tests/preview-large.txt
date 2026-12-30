@@ -1,0 +1,16 @@
+# A picture of 8192 x 8192 pixels does not stop the window: the editor takes a key while other
+# threads decode.
+until 5000 expect count .file 10
+click text "Yard.rocl"
+until 5000 expect count #editor 1
+# The picture stays while the caret is in this row, where the click of `focus` puts it.
+click text "yard"
+key f9
+until 30000 expect text #summary "No problems - boink check passes"
+click text "shaders/empty.png"
+until 5000 expect text #waits "Reads shaders/empty.png."
+focus #editor
+write "x"
+expect text ".tab.active .show" "Yard.rocl *"
+expect text #waits "Reads shaders/empty.png."
+until 20000 expect text #facts "8192 x 8192 pixels, 92 MB, shown at 1/22 of its size"

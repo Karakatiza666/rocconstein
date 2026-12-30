@@ -1,0 +1,2 @@
+python3 -c "import struct,zlib; c=lambda t,b: struct.pack('>I',len(b))+t+b+struct.pack('>I',zlib.crc32(t+b)); open('shaders/empty.png','wb').write(bytes([137,80,78,71,13,10,26,10])+c(b'IHDR',struct.pack('>IIBBBBB',32,24,8,2,0,0,0))+c(b'IDAT',zlib.compress((bytes(1)+bytes([200,90,40])*32)*24))+c(b'IEND',b''))"
+head -c 120 art/ui/Bold.ttf > b && mv b art/ui/Bold.ttf; printf 'no picture' > art/ui/ship.png; printf 'RIFF' > art/sounds/coin.wav

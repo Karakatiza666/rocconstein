@@ -361,7 +361,7 @@ request (on a roc-boink host with the frame counter `largest`, after 0.0.9; else
 `b0`, `pile` and `prophunt` also move the time on by 60 to 100 ms once: that turn owes 5 steps or
 more, runs `max_steps` and must allocate as a turn of one step.
 
-`tests/dots`, `tests/cove`, `tests/trek`, `tests/save` and `tests/crane` are browser checks of the
+`tests/dots`, `tests/cove`, `tests/trek` and `tests/save` are browser checks of the
 later examples. CI does not run them yet, so run them by hand.
 
 `python3 -I tests/names.py` checks that every name in code marks of the docs exists in the code, in

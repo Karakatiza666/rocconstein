@@ -165,6 +165,7 @@ jobs:
           - { check: crowd, args: "450" }
           - { check: rays, args: "600" }
           - { check: cull, args: "600" }
+          - { check: crane, args: "" }
     steps:
       - uses: actions/checkout@v4
       - name: Fetch roc-boink at its pin

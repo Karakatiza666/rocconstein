@@ -16,13 +16,9 @@ mkdir -p .tmp/gpu .tmp/cache
 checkout "$boink" gpu
 roc=${ROC:-$root/tools/roc/roc}
 export XDG_CACHE_HOME=$root/.tmp/cache
-# -j1: nightly-2026-12-16 can segfault when its threads lower with --specialize=yes. It also
-# crashes at random: one retry then.
-for attempt in 1 2; do
-	status=0
-	scripts/roc-ok.sh "$roc" test -j1 --specialize=yes --no-cache tests/gpu/main.roc > .tmp/gpu/dump.txt 2>&1 || status=$?
-	[ "$attempt" = 1 ] && grep -q 'in the Roc compiler' .tmp/gpu/dump.txt || break
-done
+# -j1: roc can crash when it uses several threads (roc-lang/roc#14885).
+status=0
+scripts/roc-ok.sh "$roc" test -j1 --specialize=yes --no-cache tests/gpu/main.roc > .tmp/gpu/dump.txt 2>&1 || status=$?
 # A case that crashes, or a module that does not compile, must not pass as fewer cases.
 [ "$status" = 0 ] || { grep -v 'CASE {' .tmp/gpu/dump.txt | tail -40 >&2; echo "gpu: roc test of tests/gpu failed ($status)" >&2; exit 1; }
 export PW="$boink/tools/playwright/node_modules/playwright/index.mjs" PLAYWRIGHT_BROWSERS_PATH="$boink/tools/ms-playwright"

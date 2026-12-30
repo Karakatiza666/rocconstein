@@ -71,7 +71,7 @@ jobs:
         run: |
           set -euo pipefail
           pin=$(cat .roc-version)
-          for f in packages/*/main.roc examples/prophunt/hunt/main.roc examples/prophunt3d/hunt3/main.roc examples/rays/field/main.roc tests/gpu/main.roc tests/shaders/main.roc tests/interop/main.roc tests/determinism/platform/main.roc tests/determinism/app.roc tests/copies/platform/main.roc tests/copies/cases/*/app.roc; do
+          for f in packages/*/main.roc examples/prophunt/hunt/main.roc examples/prophunt3d/hunt3/main.roc examples/rays/field/main.roc tests/gpu/main.roc tests/shaders/main.roc tests/interop/main.roc tests/rig/main.roc tests/determinism/platform/main.roc tests/determinism/app.roc tests/copies/platform/main.roc tests/copies/cases/*/app.roc; do
             grep -qF "roc: \"$pin\"" "$f" || { echo "$f does not pin $pin" >&2; exit 1; }
           done
       - name: Fetch roc-boink at its pin
@@ -83,6 +83,10 @@ jobs:
         run: python3 -I scripts/package-toml.py && python3 -I scripts/package-toml.py --self-test
       - name: The docs gate (limits, README rows, "Use", CHANGELOG) and its self-test
         run: python3 -I tests/docs.py && python3 -I tests/docs.py --self-test
+      - name: Rigs move crates and characters, and each mutant fails a test
+        run: |
+          timeout 590 scripts/roc-ok.sh tools/roc/roc test -j1 --specialize=yes tests/rig/main.roc
+          timeout 1200 python3 -I tests/mutants.py --roc tools/roc/roc tests/rig
       - name: A user package cannot call the engine methods of Pen
         run: python3 -I tests/p5/run.py --roc tools/roc/roc
       - name: Fetch Zig

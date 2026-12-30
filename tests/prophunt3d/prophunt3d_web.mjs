@@ -109,6 +109,31 @@ function probe() {
   };
 }
 
+// The clock of the test, for the start: a turn of the loop runs only when the test asks for it,
+// and a step only when the test gives the time of one. So the worlds that load on the GPU take no
+// steps, and a slow adapter counts at the same step as a fast one. `testFree` gives the page its
+// own clock back.
+function clock() {
+  const raf = window.requestAnimationFrame.bind(window);
+  const real = performance.now.bind(performance);
+  let now = real();
+  let ahead = null;
+  let queued = [];
+  performance.now = () => (ahead === null ? now : real() + ahead);
+  window.requestAnimationFrame = (f) => (ahead === null ? queued.push(f) : raf(() => f(performance.now())));
+  // One turn, `ms` after the one before. The page then gets a turn of its own loop, for the
+  // answers of the Workers and the GPU.
+  window.testTurn = async (ms) => {
+    now += ms;
+    for (const f of queued.splice(0)) f(now);
+    await new Promise((r) => setTimeout(r, 0));
+  };
+  window.testFree = () => {
+    ahead = now - real();
+    for (const f of queued.splice(0)) raf(() => f(performance.now()));
+  };
+}
+
 // No WebGPU: the page sees no `navigator.gpu`.
 function noGpu() {
   Object.defineProperty(Navigator.prototype, 'gpu', { get: () => undefined, configurable: true });
@@ -125,6 +150,7 @@ if (RUN === 'nogpu') await page.addInitScript(noGpu);
 else await page.addInitScript(present);
 await page.addInitScript(probe);
 await page.addInitScript(copyProbe);
+if (RUN !== 'nogpu') await page.addInitScript(clock);
 await page.goto(url);
 const text = (id) => page.evaluate((id) => document.getElementById(id)?.textContent ?? '', id);
 const hud = async () => Object.fromEntries(((await text('hud')).match(/[a-z]+ \d+/g) ?? []).map((s) => s.split(' ')).map(([k, v]) => [k, Number(v)]));
@@ -134,10 +160,35 @@ check(await until(async () => (await page.$(`#${MODE}`)) !== null, 30000), 'the 
 await page.click(`#${MODE}`);
 await page.focus('canvas');
 
+const loaded = async () => {
+  const h = await hud();
+  return h.steps >= 240 && (RUN === 'nogpu' || (h.fxgpu === 1 && h.curtains === 1 && h.fxsteps > 60));
+};
+const turn = (ms) => page.evaluate((ms) => window.testTurn(ms), ms);
+// Turns of one step each until the gameplay world is at step `n`. A turn can hold its step, for a
+// Worker that has not answered, so the count is that of the world.
+const stepTo = async (n) =>
+  until(async () => {
+    if ((await hud()).steps >= n) return true;
+    await turn(1000 / 60);
+    return false;
+  }, 120000);
+if (RUN !== 'nogpu') {
+  // The GPU effects world and the curtains load in a task: turns with no time, so with no step.
+  const there = await until(async () => {
+    await turn(0);
+    const h = await hud();
+    return h.fxgpu === 1 && h.curtains === 1;
+  }, 600000);
+  check(there, `the effects world and the curtains load, before any step (${await text('hud')}, note "${await text('note')}")`);
+  check(await stepTo(240), `240 steps of warm-up (${await text('hud')})`);
+}
+
 // The depth probe, before the hunter moves or looks: at the start the camera looks along +z at
 // the green lamp, with the magenta divider behind it.
 check(await until(async () => (await hud()).steps > 60, 120000), `60 steps (${await text('hud')}, note "${await text('note')}")`);
 if (RUN !== 'nogpu') {
+  await turn(0);
   await sleep(300);
   const [mid, left, right, sky] = await page.evaluate(() => window.boinkPresented([[0.5, 0.5], [0.4, 0.5], [0.6, 0.5], [0.02, 0.3]]));
   console.log(`pixels: middle ${mid}, left ${left}, right ${right}, sky ${sky}`);
@@ -146,6 +197,19 @@ if (RUN !== 'nogpu') {
   check(green(mid), `the near lamp hides the divider that is drawn after it (middle ${mid})`);
   check(magenta(left) && magenta(right), `the divider shows beside the lamp (${left}; ${right})`);
   check(Math.abs(sky[1] - Math.round(0.7 * 255)) <= 3 && !green(sky) && !magenta(sky), `the sky in a corner (${sky})`);
+}
+
+// The view of the start, before any look: everything of the room is in view. `stage` draws no mesh
+// that is out of view, so the count of the draws is exact only here, at a step that the test fixes.
+if (RUN !== 'nogpu') {
+  await page.evaluate(() => Object.assign(window.probe, { on: true, list: [] }));
+  check(await stepTo(280), '40 steps in the view of the start');
+  const still = await page.evaluate(() => window.probe.list.filter((t) => t.draws > 0));
+  check(still.length >= 30 && still.every((t) => t.draws === 10), `10 indexed draws in each drawing turn in the view of the start: room, props, marker, three thirds of the debris, two curtains (${JSON.stringify(still.reduce((m, t) => ({ ...m, [t.draws]: (m[t.draws] ?? 0) + 1 }), {}))})`);
+  await page.evaluate(() => {
+    window.probe.on = false;
+    window.testFree();
+  });
 }
 
 // A weak sanity check of the pixels at the start, before the hunter is pushed: some point of a grid
@@ -177,21 +241,6 @@ if (RUN !== 'nogpu') {
   check(orange > 0, `the debris shows in the pixels (${orange} of ${fine.length} points orange)`);
 }
 
-// The GPU effects world and the curtains load in a task: the CPU world runs until then.
-const loaded = async () => {
-  const h = await hud();
-  return h.steps > 240 && (RUN === 'nogpu' || (h.fxgpu === 1 && h.curtains === 1 && h.fxsteps > 60));
-};
-// The view of the start, before the pointer lock: everything of the room is in view. `stage` draws
-// no mesh that is out of view, so the count of the draws is exact only here. (The click for the lock
-// can turn the camera: on a slow adapter the mouse moves to it after the lock.)
-if (RUN !== 'nogpu') {
-  check(await until(loaded, 120000), `the effects world and the curtains loaded, before any look (${await text('hud')})`);
-  await page.evaluate(() => Object.assign(window.probe, { on: true, list: [] }));
-  check(await until(async () => (await page.evaluate(() => window.probe.list.filter((t) => t.draws > 0).length)) >= 30, 60000), '30 drawing turns in the view of the start');
-  const still = await page.evaluate(() => window.probe.list.filter((t) => t.draws > 0));
-  check(still.every((t) => t.draws === 10), `10 indexed draws in each drawing turn in the view of the start: room, props, marker, three thirds of the debris, two curtains (${JSON.stringify(still.reduce((m, t) => ({ ...m, [t.draws]: (m[t.draws] ?? 0) + 1 }), {}))})`);
-}
 // The pointer lock: a click on the canvas asks for it (the click also fires once).
 const box = await page.$eval('canvas', (c) => {
   const r = c.getBoundingClientRect();

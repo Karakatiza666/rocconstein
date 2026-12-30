@@ -190,7 +190,6 @@ Stats : {
 	late_inputs : U32,
 	bursts : U32,
 	mirrors : U32,
-	fx_gpu : U32,
 	fx_steps : U32,
 }
 
@@ -204,9 +203,10 @@ Sheet : Cloth(GpuDevice.Buffer, Encoder.Pipeline)
 Groups : { a : { positions : U64, normals : U64 }, b : { positions : U64, normals : U64 } }
 
 # `fixed` is in a box: a load writes it once, so a turn does not copy it into the new model.
-# `cloths` is the two curtains and a third cloth that stays as it was loaded. They are a list and
-# not the payload of a tag: a `match` holds a tag until its branch ends, so a write to a cloth of
-# it would copy the cloth's lists. `List.replace` gives a cloth up.
+# `cloths` is the two curtains and a third cloth that stays as it was loaded. A step changes a
+# cloth in place only if nothing else holds it, and Roc holds a tag or a record until the end of
+# the branch or function that takes it apart. So `apart` takes the `Drape` apart, and `take`
+# gives a cloth up from the list.
 Drawn : { left_groups : Groups, right_groups : Groups, streams : Streams.Handles, indices : U64, count : U32 }
 Drape : { fixed : [Loading, On(Box(Drawn))], cloths : List(Sheet), placed : Bool }
 
@@ -851,7 +851,7 @@ seal = |w, post, mail, events| {
 	# The readbacks of the effects world are in since the start of the turn (`match_phase`).
 	(fx5, post4, found) = Link.fx(fx4, post3, mail, events)
 	debris1 = if (hit) (debris + burst_size) % debris_count else debris
-	stats1 = { ..stats, bursts: if (hit) stats.bursts + 1 else stats.bursts, mirrors: mirror1.count().to_u32_wrap(), fx_gpu: if (fx5.caps().determinism == Device) 1 else 0, fx_steps: fx5.now().to_u32_wrap() }
+	stats1 = { ..stats, bursts: if (hit) stats.bursts + 1 else stats.bursts, mirrors: mirror1.count().to_u32_wrap(), fx_steps: fx5.now().to_u32_wrap() }
 	({ phys: { ports, armed, a: a1, b: b1, fx: fx5, mirror: mirror1, filled: True, serving, debris: debris1 }, game: g, stats: stats1, things: t, me: m, marks: k, room, bits, drape: drape1, debris_gpu, near: near1 }, post4, found)
 }
 
@@ -909,7 +909,8 @@ burst = |s, score, dir, next, k|
 # The curtains: their first positions once, then one step each. Each mirrors the bodies of the
 # gameplay world near it.
 sway : Drape, Sim(Port), Encoder, List((Phys.Body, Phys.Shape)) -> (Drape, Encoder, List((Phys.Body, Phys.Shape)))
-sway = |{ fixed, cloths, placed }, world, list, near| {
+sway = |drape, world, list, near| {
+	(fixed, cloths, placed) = apart(drape)
 	if cloths.is_empty() {
 		return ({ fixed, cloths, placed }, list, near)
 	}
@@ -935,16 +936,22 @@ sway = |{ fixed, cloths, placed }, world, list, near| {
 blow : List(Sheet), U64, Sim(Port), List((Phys.Body, Phys.Shape)), { x : F32, y : F32, z : F32 }, Encoder -> (List(Sheet), Encoder)
 blow = |cloths, i, world, near, wind, list|
 	match cloths.get(2) {
-		Ok(holder) =>
-			match cloths.replace(i, holder) {
-				Ok({ list: held, prev }) => {
-					(cloth, list1) = prev.mirror_all(world, near).set_wind(wind).step(list, step_dt)
-					(held.set(i, cloth) ?? [], list1)
-				}
-				Err(_) => ([], list)
-			}
+		Ok(holder) => {
+			{ list: held, prev } = take(cloths, i, holder)
+			(cloth, list1) = prev.mirror_all(world, near).set_wind(wind).step(list, step_dt)
+			(held.set(i, cloth) ?? [], list1)
+		}
 		Err(_) => (cloths, list)
 	}
+
+# Cloth `i` out of the list, with `holder` in its place.
+take : List(Sheet), U64, Sheet -> { list : List(Sheet), prev : Sheet }
+take = |cloths, i, holder| cloths.replace(i, holder) ?? { list: [], prev: holder }
+
+# The parts of the curtains. It is a function of its own, so the `Drape` is gone before a cloth
+# changes.
+apart : Drape -> ([Loading, On(Box(Drawn))], List(Sheet), Bool)
+apart = |{ fixed, cloths, placed }| (fixed, cloths, placed)
 
 step_dt : F32
 step_dt = 0.016666668
@@ -1033,12 +1040,16 @@ game = {
 		Game.hud("hidererrmm", hud_of(|s| s.hider_err_mm)),
 		Game.hud("lateinputs", hud_of(|s| s.late_inputs)),
 		Game.hud("mirrors", hud_of(|s| s.mirrors)),
-		Game.hud("fxgpu", hud_of(|s| s.fx_gpu)),
+		Game.hud("fxgpu", |w| fx_on_gpu(w.phys)),
 		Game.hud("fxsteps", hud_of(|s| s.fx_steps)),
 		Game.hud("curtains", |w| curtains_on(w.drape)),
 	],
 	merge: Actions.merge,
 }
+
+# 1 when the effects world is on the GPU. It is read from the world, so it shows with no step.
+fx_on_gpu : Worlds -> U64
+fx_on_gpu = |p| if (p.fx.caps().determinism == Device) 1 else 0
 
 curtains_on : Drape -> U64
 curtains_on = |d|
@@ -1134,7 +1145,7 @@ start_world = |{}| {
 			predicted: List.repeat(empty_seen, ring),
 			last_pad: Hunt3.idle,
 		},
-		stats: { compared: 0, different: 0, net_holds: 0, lost: 0, contacts: 0, looks: 0, sparks: 0, snapshots: 0, corrections: 0, err_mm: 0, hider_err_mm: 0, late_inputs: 0, bursts: 0, mirrors: 0, fx_gpu: 0, fx_steps: 0 },
+		stats: { compared: 0, different: 0, net_holds: 0, lost: 0, contacts: 0, looks: 0, sparks: 0, snapshots: 0, corrections: 0, err_mm: 0, hider_err_mm: 0, late_inputs: 0, bursts: 0, mirrors: 0, fx_steps: 0 },
 		things: spawn_range(Store.with_capacity3(40), Hunt3.room, Hunt3.specs.len(), hunter),
 		me: spawn_range(Store.with_capacity3(1), hunter, hunter + 1, 0),
 		marks: Store.with_capacity3(1).spawn3(marker).0,
@@ -1369,7 +1380,7 @@ view =
 					number("hidererrmm", |m| "hidererrmm ${m.kit.game.user.stats.hider_err_mm.to_str()} "),
 					number("lateinputs", |m| "lateinputs ${m.kit.game.user.stats.late_inputs.to_str()} "),
 					number("mirrors", |m| "mirrors ${m.kit.game.user.stats.mirrors.to_str()} "),
-					number("fxgpu", |m| "fxgpu ${m.kit.game.user.stats.fx_gpu.to_str()} "),
+					number("fxgpu", |m| "fxgpu ${fx_on_gpu(m.kit.game.user.phys).to_str()} "),
 					number("fxsteps", |m| "fxsteps ${m.kit.game.user.stats.fx_steps.to_str()} "),
 					number("curtains", |m| "curtains ${curtains_on(m.kit.game.user.drape).to_str()}"),
 				],

@@ -241,6 +241,10 @@ more, runs `max_steps` and must allocate as a turn of one step.
 `tests/dots`, `tests/cove`, `tests/trek`, `tests/save` are browser checks of the
 later examples. CI does not run them yet, so run them by hand.
 
+`python3 -I tests/names.py` checks that every name in code marks of the docs exists in the code, in
+the READMEs here and in the design document of roc-boink. It needs the roc-boink checkout, so CI does
+not run it.
+
 Run `scripts/fetch-roc-boink.sh` before the checks on your machine. For the browser checks and
 `tests/gpu/run.sh`, run `scripts/fetch-tools.sh` in the checkout first. The browser checks also
 need `zig build -Droc=tools/roc/roc host` there. Each runs as `tests/<name>/run.sh .tmp/roc-boink`.
@@ -268,20 +272,17 @@ x86_64, aarch64 and wasm32: it builds one scene program for each target and comp
 of every step with `tests/determinism/golden.txt`. It needs Zig 0.17.0, Node, and `qemu-aarch64`
 for arm64 on another host. CI runs x64 and wasm32.
 
-`tests/copies/run.sh [x64] [wasm32]` checks that game state is updated in place. Its host
-(`tests/copies/platform/host/host.zig`) keeps the model in a box and calls one turn at a time, as a
-roc-boink host does, and counts the Roc allocations of each turn less the new box. Each case of
-`tests/copies/app.roc` (the B0 game with 1 to 8 steps a turn; a `Loop` with an `Inline` world, a
-cosmetic world, mirrors and a store that follows the bodies, with 1, 5 and 8 steps a turn) runs
-with two entity counts, 10 times apart. After the warm-up, the counts must be at most the bounds of
-`tests/copies/bounds.txt` and the same for both entity counts. A row with `known:` is a copy that
-is there today: it may grow with the entity count, and the check fails when it is gone, so that its
-row becomes 0 0 0.
+`tests/copies/run.sh [x64] [wasm32] [PACKAGE...]` checks that game state is updated in place. Its
+host (`tests/copies/platform/host/host.zig`) keeps the model in a box and calls one turn at a time,
+as a roc-boink host does, and counts the Roc allocations of each turn less the new box. Each folder
+of `tests/copies/cases` has a case program (`app.roc`) and its bounds (`bounds.txt`), which run
+with two entity counts, 10 times apart. After the warm-up, the counts must be at most the bounds and
+the same for both entity counts.
 
 | To add | Change |
 | --- | --- |
-| a copy case | a part of `Model` and a case in `tests/copies/app.roc`, and its row in `tests/copies/bounds.txt` |
-| a copy mutant | one entry in `tests/copies/mutants.py` |
+| a copy case | a case in `app.roc` of the folder of its package in `tests/copies/cases`, and its row in `bounds.txt` |
+| a copy mutant | one entry in `mutants.py` of that folder |
 
 ## License
 

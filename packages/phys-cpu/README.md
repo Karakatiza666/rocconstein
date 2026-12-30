@@ -68,7 +68,7 @@ A step can run in parts for a pool of workers (stage 2 of docs/design/perf/cpu-p
 | No part | a step with fewer than `pairs` (512) tested pairs keys, or fewer than `points` (1,024) points or 2 parts for the solve, runs that phase in place |
 | Part sizes | a narrow part closes at a weight of 256 (a pair weighs 1, 8 with a mesh or loaded geometry); a solve part at 512 points, an island is never cut; at most 64 parts. Never from the core count |
 | Loaded geometry | a narrow part holds the triangles near each pair, so a lane needs no `Load` |
-| Lists | the parts are written into the answers of the last fork (kept in the world), so a step allocates no new part list after the first steps (`tests/copies` case `physf`) |
+| Lists | the parts are written into the answers of the last fork (kept in the world), so a step allocates no new part list after the first steps (`tests/copies/cases/phys-worker`) |
 | Replayed steps | the steps of a `Correct` record run in place, with no part |
 
 ## Determinism

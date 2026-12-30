@@ -41,6 +41,8 @@ const run = async (name, options, pictures = true) => {
   // The first cells enter the simulation some steps after the start. Until then there is no land and
   // no walker, and the picture is all sky.
   await until(async () => Number((await game.state())[3]) > 0, 60000);
+  // The simulation can have its cells before the page has its first picture.
+  if (pictures) check(await until(() => game.page.evaluate(() => window.boinkFrames?.length > 0), 60000), `${name}: the first picture`);
   let [open, looks, clear] = [0, 0, 0];
   const done = await until(async () => {
     if (pictures) {
@@ -74,7 +76,8 @@ const run = async (name, options, pictures = true) => {
   return { game, state: state.join(' '), seen };
 };
 
-// The files of the cells: `answer(res, body, ms)` sends one, `ms` after the first of them.
+// The files of the cells: `answer(res, body, ms, seen, name)` sends one, `ms` after the first of
+// them.
 const server = (answer) => {
   const seen = { files: new Set(), bytes: 0, cut: 0 };
   let first = 0;
@@ -84,7 +87,7 @@ const server = (answer) => {
     if (!seen.files.has(name)) seen.bytes += body.length;
     seen.files.add(name);
     res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': body.length, 'cache-control': 'no-store' });
-    answer(res, body, Date.now() - first, seen);
+    answer(res, body, Date.now() - first, seen, name);
     return true;
   };
   return { seen, serve };
@@ -102,9 +105,16 @@ if (part === 'land') {
   check(slow.state === fast.state, `the same world with slow files (${slow.state}, ${fast.state})`);
   await slow.game.close();
 
-  // For 5 s the server sends the half of each file and closes the connection.
-  const broken = server((res, body, ms, seen) => {
-    if (ms < 6000 || ms > 11000) return void res.end(body);
+  // The server sends the half of a file and closes the connection: at the first request for every
+  // second file, and at each request for 5 s. The first answer for the other files has damaged bytes.
+  // So no cell comes without a second try.
+  const asked = new Set();
+  const broken = server((res, body, ms, seen, name) => {
+    const again = asked.has(name);
+    asked.add(name);
+    const isQuiet = ms < 6000 || ms > 11000;
+    if (again && isQuiet) return void res.end(body);
+    if (isQuiet && asked.size % 2 === 0) return void res.end(body.map((b) => b ^ 0x55));
     seen.cut++;
     res.write(body.subarray(0, body.length >> 1), () => res.destroy());
   });

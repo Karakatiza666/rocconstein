@@ -107,4 +107,7 @@ expect {
 # Both ends at one place: no NaN.
 expect drawn(1, { x: 0, y: 5, z: 0 }).all(|(look, at)| look.sy.is_finite() and at.y.is_finite() and at.qw.is_finite())
 
+# A piece of no length has no direction, and is not drawn.
+expect piece(of_length(1), Vec3.zero, Vec3.zero, 0, |n, _, _| n + 1) == 0
+
 expect Rope.between(Ref.of("a"), Ref.of("b"), 2).on_line(4).text() == "the rope from a to b (line 4)"

@@ -906,8 +906,9 @@ expect {
 	near(at(sail(0), 0), (0, 2, 0)) and near(at(sail(quarter), 0), (-2, 0, 0)) and near(at(sail(quarter), quarter), (0, -2, 0))
 }
 expect {
-	both = Rig.new({}).parts([Part.box(1, 1, 1).slide(X, reach).hinge(Y, slew).slide(X, reach).named(boom)]).build()
-	near(both.pose(both.start(Phys.identity, { slew: quarter, arm: { luff: 0, reach: 2 } }), boom), (2, 0, -2))
+	# A quarter turn about y, then a twelfth about the new x: +z is now half up and to +x.
+	both = Rig.new({}).parts([Part.box(1, 1, 1).slide(X, reach).hinge(Y, slew).turn(X, -0.5235988).slide(Z, reach).named(boom)]).build()
+	near(both.pose(both.start(Phys.identity, { slew: quarter, arm: { luff: 0, reach: 2 } }), boom), (3.7320508, 1, 0))
 }
 
 # A second `on` and a second `centre` move the part further.
@@ -915,6 +916,17 @@ expect {
 	rig : Rig.Built(State)
 	rig = Rig.new({}).parts([Part.ball(1).on(1, 0, 0).on(2, 1, 0).centre(0, 0, 1).centre(0, 0, 1).named(boom)]).build()
 	near(rig.pose(rig.start(Phys.identity, start_state), boom), (3, 1, 2))
+}
+
+# A part with no joint moves with its owner, and a fixed turn alone moves nothing. Two parts with
+# one name have the keys of their places.
+expect {
+	lamp = Ref.of("lamp")
+	rig = Rig.new({}).parts([
+		Part.ball(1).turn(X, 1).named(mast),
+		Part.ball(1).hinge(Y, slew).named(boom).parts([Part.ball(1).named(lamp), Part.ball(1).named(lamp)]),
+	]).build()
+	rig.rows().map(|row| (row.key, row.moves)) == [("mast", False), ("boom", True), ("/boom#0/lamp#0", True), ("/boom#0/lamp#1", True)]
 }
 
 hinge_joint : F32, [Free, Within({ lo : F32, hi : F32 })] -> Part.Joint(F32)
@@ -1003,6 +1015,13 @@ expect {
 	looks = crane.scenery(m, 1, [], |l, look, at| l.append((look, at)))
 	(half.qy - 0.38268343).abs() < 0.001 and looks.len() == 4 + 8 and near((looks.get(3) ?? (Look.ball(1, 0), Phys.identity)).1, (0, 6, 2))
 		and crane.scenery_all([m, m], 1, 0, |n, _, _| n + 1) == 24
+}
+
+# From 3 to -3 radians, half of the way is at pi and not at 0.
+expect {
+	turned = |angle| crane.start(Phys.identity, { ..start_state, slew: angle })
+	half = crane.drawn({ ..turned(-3), before: turned(3).shown }, 0.5, mast)
+	(half.qy.abs() - 1).abs() < 0.001 and half.qw.abs() < 0.001
 }
 
 # A save holds the numbers. The handles in it wait for a world that resumed.

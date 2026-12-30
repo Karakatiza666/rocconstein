@@ -46,9 +46,11 @@ Mapper(a) :: {
 	listening : [Off, AnyDevice, Keyboard, Pads],
 	heard : Source.Source,
 	later : Actions(a),
+	fresh : Bool,
 }.{
 
-	## The device that the player used last.
+	## The device that the player used last. Before any input it is `Touch` on a phone or a tablet
+	## (`Controls.touch_first`) and `KeyboardMouse` elsewhere.
 	Device : [KeyboardMouse, Gamepad(U64, Source.Family), Touch]
 
 	## Call it at run time (`init!` or a load task). It reads every device.
@@ -74,6 +76,7 @@ Mapper(a) :: {
 		listening: Off,
 		heard: Unbound,
 		later: Actions.none,
+		fresh: True,
 	}
 
 	seat : Mapper(a), Seat -> Mapper(a)
@@ -170,13 +173,13 @@ nothing = { level: False, edge: False, up: False, x: 0, y: 0, kind: 0 }
 frame : Mapper(a), Bindings(a), c, U64 -> { mapper : Mapper(a), first : Actions(a), later : Actions(a) }
 	where [c.more_word : c, U64 -> U32]
 frame = |m, bindings, c, gap_ns| {
-	{ on, on_before, clock: before_clock, held, muted, down: was, since, before, sum, sens, latched, toggles, raw: _, seat, device, pads, lost: _, listening, heard, later: _ } = m
+	{ on, on_before, clock: before_clock, held, muted, down: was, since, before, sum, sens, latched, toggles, raw: _, seat, device, pads, lost: _, listening, heard, later: _, fresh } = m
 	clock = before_clock + gap_ns
 	dt = gap_ns.min(100_000_000).to_f32() / 1_000_000_000
 	rows = bindings.row_list()
 	areas = bindings.area_list()
 	live = live_layers(on, bindings.modal_bits())
-	seen = see_devices(c, seat, device)
+	seen = see_devices(c, seat, first_device(c, fresh, device))
 	nintendo = seen.family == Nintendo
 
 	# A held source of a context that came on or went off waits for its release.
@@ -449,6 +452,7 @@ frame = |m, bindings, c, gap_ns| {
 		listening,
 		heard,
 		later,
+		fresh: False,
 	}
 	{ mapper, first, later }
 }
@@ -477,7 +481,7 @@ hear = |m, c, gap_ns| {
 		}
 	}
 	found = Source.of_code($code)
-	seen = see_devices(c, m.seat, m.device)
+	seen = see_devices(c, m.seat, first_device(c, m.fresh, m.device))
 	mapper = {
 		..m,
 		clock: m.clock + gap_ns,
@@ -491,6 +495,7 @@ hear = |m, c, gap_ns| {
 		listening: if (found == Unbound) m.listening else Off,
 		heard: found,
 		later: Actions.none,
+		fresh: False,
 	}
 	{ mapper, first: Actions.none, later: Actions.none }
 }
@@ -509,6 +514,11 @@ first_bit = |c, at, count| {
 	}
 	$found
 }
+
+# In the first frame the machine says which device a player has (bit 2 of word 22,
+# `Controls.touch_first`). It is a word of the input block, so a tape keeps it.
+first_device : c, Bool, Mapper.Device -> Mapper.Device where [c.more_word : c, U64 -> U32]
+first_device = |c, fresh, device| if (fresh and c.more_word(22).bitwise_and(4) != 0) Touch else device
 
 # The connected gamepads of the seat, the family of the first of them, and the device used last.
 see_devices : c, Seat, Mapper.Device -> { pads : U64, family : Source.Family, device : Mapper.Device }
@@ -1419,6 +1429,25 @@ expect {
 }
 
 expect Seat.joining(pad_press(idle, 1, 9), 1) == Ok(1) and Seat.joining(pad_press(idle, 1, 9), 2) == Err(NoOne)
+
+# A phone starts with touch. A connected gamepad takes over at its first press, not before, and
+# after a key the phone does not take the device back. A machine without the fact starts with keys.
+expect {
+	phone = put_word(idle, 22, 4)
+	a = run(simple, [phone])
+	b = step_on(a, simple, pad_on(phone, 0, 1))
+	c = step_on(b, simple, pad_press(pad_on(phone, 0, 1), 0, 0))
+	d = step_on(c, simple, press_key(phone, KeyW))
+	e = step_on(d, simple, phone)
+	a.mapper.device() == Touch and b.mapper.device() == Touch and c.mapper.device() == Gamepad(0, PlayStation) and d.mapper.device() == KeyboardMouse and e.mapper.device() == KeyboardMouse
+}
+
+# A key in the first frame of a phone wins, and a frame of no time does not start again.
+expect {
+	a = run(simple, [press_key(put_word(idle, 22, 4), KeyW)])
+	b = step_on(a, simple, put_word(idle, 22, 4))
+	a.mapper.device() == KeyboardMouse and b.mapper.device() == KeyboardMouse and run(simple, [idle]).mapper.device() == KeyboardMouse
+}
 
 # The device used last, and a gamepad that goes away.
 expect {

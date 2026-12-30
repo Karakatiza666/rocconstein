@@ -320,6 +320,12 @@ Store(e) :: {
 		$s
 	}
 
+	## Remove each entity for which `f` is True, at once and with no word to the game. An old id
+	## answers `Gone`. In a step, let `alive` answer False, so that the entity also gives its body
+	## back.
+	drop_if : Store(e), (e -> Bool) -> Store(e)
+	drop_if = |s, f| drop_below(s, s.items.len(), f)
+
 	## Append an entity, and give its id. A slot that the sweep freed is used again.
 	spawn : Store(e), e -> (Store(e), Store.Id) where [e.pose : e -> Store.Pose]
 	spawn = |s, item| {
@@ -554,6 +560,17 @@ between3 = |a, b, t| {
 pop : List(a) -> List(a)
 pop = |l| if (l.len() <= 1) l.clear() else l.drop_last(1)
 
+drop_below : Store(e), U64, (e -> Bool) -> Store(e)
+drop_below = |s, n, f| if n == 0 {
+	s
+} else {
+	i = n - 1
+	match s.items.get(i).map_ok(f) {
+		Ok(True) => drop_below(remove(s, i), i, f)
+		_ => drop_below(s, i, f)
+	}
+}
+
 # Remove the entity at dense index `i`: the last one moves into its place.
 remove : Store(e), U64 -> Store(e)
 remove = |s, i| {
@@ -666,6 +683,13 @@ expect {
 expect {
 	(s, _) = dots(3)
 	kill(s, [0, 1, 2]).sweep().len() == 0
+}
+
+# `drop_if` removes as the sweep does, also entities that are alive.
+expect {
+	(s, ids) = dots(4)
+	left = s.drop_if(|d| d.x == 1 or d.x == 3)
+	xs(left) == [0, 2] and ids.map(|id| left.get(id).is_ok()) == [True, False, True, False] and xs(s.drop_if(|_| False)) == [0, 1, 2, 3] and s.drop_if(|_| True).len() == 0
 }
 
 # An id stays valid while its entity moves; a removed one answers Gone.

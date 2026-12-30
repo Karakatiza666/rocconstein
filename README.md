@@ -147,6 +147,7 @@ Each example is a folder of `examples/` with a `README.md` that says how to run 
 | `cloth` | a curtain of `cloth` |
 | `crowd` | `crowd`: two crowds that cross a maze |
 | `rays` | rays through a linear BVH (`Lbvh`) on the GPU |
+| `crane` | rigs of `scene`: a crane that carries a walker, a windmill and doors |
 | `cull` | 262,144 shapes culled on the GPU with `cull` and drawn with indirect draws |
 
 ## Use
@@ -337,7 +338,8 @@ copy follows a checkout that they link.
 
 ### What the examples take from the adapter
 
-The games on `Kit` (`dots`, `cove`, `trek`, `pile`, `prophunt`, `prophunt3d`, `solid`, `sparks`) write their world, keys, phases and picture, and the adapter does the rest. An example
+The games on `Kit` (`dots`, `cove`, `trek`, `pile`, `prophunt`, `prophunt3d`, `solid`, `sparks`
+and `crane`) write their world, keys, phases and picture, and the adapter does the rest. An example
 keeps the pipelines and GPU stores that are its own subject. The other examples use the adapter in
 parts: `RoccoFrame`, `RoccoGpu` for the device and canvas, `RoccoInput`, `RoccoText` and
 `RoccoWorker`.
@@ -359,7 +361,7 @@ request (on a roc-boink host with the frame counter `largest`, after 0.0.9; else
 `b0`, `pile` and `prophunt` also move the time on by 60 to 100 ms once: that turn owes 5 steps or
 more, runs `max_steps` and must allocate as a turn of one step.
 
-`tests/dots`, `tests/cove`, `tests/trek`, `tests/save` are browser checks of the
+`tests/dots`, `tests/cove`, `tests/trek`, `tests/save` and `tests/crane` are browser checks of the
 later examples. CI does not run them yet, so run them by hand.
 
 `python3 -I tests/names.py` checks that every name in code marks of the docs exists in the code, in

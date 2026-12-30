@@ -1,12 +1,13 @@
 // A tape of a built game in headless Chromium with WebGPU: record from the start of the page, with
 // the load and the menu, play the tape in a new page, and compare the hash of each command list.
-//   node tape.mjs <checkout> <dist> <cove|dots> <tape file>
-// Exit 1 when a turn differs, or when the tape has more than 100 KB a minute.
+//   node tape.mjs <checkout> <dist> <cove|dots> <tape file> [tape of another build]
+// Exit 1 when a turn differs, when the tape has more than 100 KB a minute, or when the page plays the
+// tape of another build.
 import http from 'node:http';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-const [boink, dist, game, tapeFile] = process.argv.slice(2).map((a, i) => (i === 2 ? a : path.resolve(a)));
+const [boink, dist, game, tapeFile, otherTape] = process.argv.slice(2).map((a, i) => (i === 2 ? a : path.resolve(a)));
 const { browserEnv } = await import(path.join(boink, 'scripts/browser-env.mjs'));
 // Gives headless Chromium a canvas that presents. Without it the GPU device is lost.
 const { present } = await import(path.join(boink, 'tests/e2e/gpu_present.mjs'));
@@ -87,6 +88,16 @@ const [played, still, waits, differs] = await player.evaluate(() => [testTape.tu
 const perMinute = (bytes.length / played) * 3600;
 const failed = still !== 0 || differs !== '' || played < TURNS || perMinute > 100000 || errors.length > 0;
 console.log(`${failed ? 'FAIL' : 'PASS'} tape of ${game}: ${played} turns played (${loaded} in the load and the menu), ${still} left${still ? `, it waits for ${waits || 'a turn'}` : ''}, ${differs || 'all hashes equal'}, ${bytes.length} bytes, ${Math.round(perMinute / 1000)} KB a minute at 60 turns a second${errors.length ? `, errors: ${errors.slice(0, 3).join(' | ')}` : ''}`);
+await player.close();
+
+let taken = false;
+if (otherTape) {
+  const page = await open('other build', (t) => (window.tapeToPlay = t), readFileSync(otherTape).toString('base64'));
+  await page.waitForFunction(() => window.testTape?.refused(), null, { timeout: 60000 }).catch(() => {});
+  const [turns, refused] = await page.evaluate(() => [testTape.turns(), testTape.refused()]);
+  taken = turns !== 0 || !refused.startsWith('the tape is of another build of the game (');
+  console.log(`${taken ? 'FAIL' : 'PASS'} a tape of another build on ${game}: ${turns} turns played, ${refused || 'not refused'}`);
+}
 await browser.close();
 server.close();
-process.exit(failed ? 1 : 0);
+process.exit(failed || taken ? 1 : 0);

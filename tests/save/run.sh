@@ -2,7 +2,8 @@
 # Saves, rollback and tapes of real games. `boink test`: rollback.roc (a rewind without physics
 # repeats no cue) and examples/cove/saves_checks.roc. In headless Chromium: web.mjs (a save of
 # examples/cove/saves.roc in IndexedDB), worker.mjs (a world in a Web Worker), gpu.mjs (a
-# world on the GPU) and tape.mjs (a tape of examples/cove and of examples/dots gives equal hashes).
+# world on the GPU) and tape.mjs (a tape of examples/cove and of examples/dots gives equal hashes,
+# and each game refuses the tape of the other).
 # Usage: tests/save/run.sh [checkout]. The checkout is a roc-boink checkout with a built boink and
 # web host (`zig build host`) and its tools/ (node, Playwright, Chromium). It defaults to
 # .tmp/roc-boink; a given one is linked there.
@@ -41,7 +42,9 @@ failed=0
 timeout 900 "$node" tests/save/web.mjs "$boink" .tmp/save/saves || failed=1
 timeout 900 "$node" tests/save/worker.mjs "$boink" .tmp/save/worker || failed=1
 timeout 900 "$node" tests/save/gpu.mjs "$boink" .tmp/save/gpu || failed=1
+other=
 for game in cove dots; do
-	timeout 900 "$node" tests/save/tape.mjs "$boink" ".tmp/save/$game" "$game" ".tmp/save/$game.tape" || failed=1
+	timeout 900 "$node" tests/save/tape.mjs "$boink" ".tmp/save/$game" "$game" ".tmp/save/$game.tape" $other || failed=1
+	other=.tmp/save/$game.tape
 done
 exit $failed

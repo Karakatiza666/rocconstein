@@ -4,7 +4,6 @@ import dvui.Dvui
 import dvui.Theme
 import session.Check
 import session.Outline
-import session.Outline
 import session.Session
 import "ide.css" as css : Str
 import Command

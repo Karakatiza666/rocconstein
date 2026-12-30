@@ -624,9 +624,10 @@ label_height = 17
 
 marks : Camera.Camera, Panel -> List(Dvui.Shape)
 marks = |camera, world| {
+	view = Camera.view_proj(camera, world.size.width / world.size.height)
 	seen : Vec3.Vec3 -> Try({ x : F32, y : F32, depth : F32 }, [Outside])
 	seen = |p|
-		match Camera.project(camera, p, world.size) {
+		match Camera.project_with(view, p, world.size) {
 			Screen(s) if s.x > -50 and s.y > -50 and s.x < world.size.width + 50 and s.y < world.size.height + 50 => Ok(s)
 			_ => Err(Outside)
 		}

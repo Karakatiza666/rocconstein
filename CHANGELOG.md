@@ -26,7 +26,7 @@ for a picture, and packages for content, sound, saves and large worlds. roc-boin
 | `input` | breaking: a bindings table (`Binding`), gamepads, touch areas, rebinding, menus, rumble. A map that leaves an action of its list without a binding is an error |
 | `game` | physics worlds as phases (`Bodies`, `Body`, `Owners`, `Loop`), `Chase`, `Stride`, `Reload`, `Replay` |
 | `phys`, `phys-cpu` | velocity at spawn, the grounded flag, walking rules, joints `Ball`, `Hinge` and `Rope`, geometry loaded in a step, the state of a world in a save |
-| `math` | `Camera.viewport` and `Camera.unproject`, `Pose.flat` and `Pose.of_flat` |
+| `math` | `Camera.viewport` and `Camera.unproject`, `Camera.project_with` for many points, `Pose.flat` and `Pose.of_flat` |
 | `gpu` | `Gfx`, the render types as data, and `Gen`, kernels from Roc functions |
 | `particles`, `cloth`, `fluid`, `crowd`, `cull` | they draw on a `stage`, and take the types of `gpu` |
 | `lint` | `lint.py`, a check of the source for the forms that copy the lists of a game |

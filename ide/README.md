@@ -53,7 +53,7 @@ The panel shows the level of the active `.rocl` file: the constant with the type
 
 - A drag writes only the numbers of the `.at` or the `.turn` of that line, and it is one step to undo. The caret goes to the number.
 - One line can make many things. An item in a `for` has gray handles, and a sentence says which line to change, as in "`post` is in the `for` of line 29. Change line 31 to move it." The same holds for a part of a prefab, for an item with no `.at`, and for a number that is code, as `.at(x, 0, 3)`. A click on the sentence goes to that place.
-- A level with 1,000 lines still moves, but a frame of a drag can take 45 ms. 1,000 things of one `for` stay under 33 ms.
+- A level with 1,000 lines moves with frames under 33 ms. The frame that opens such a file, or shows its world first, can take 45 ms.
 - Things move at once, also at an undo and while you type a number. 100 ms after the last edit, `roc` computes the level again, with the texts of the editor. Its files are in `.boink/world` of the game.
 - While the text has an error, the last good world stays, and a sentence names the line. The items that the error does not reach still move.
 - The IDE does not have the code of the game, so it cannot ask how a `Kind` looks. A thing shows its own `Look`, else the shape of its body. A body of a kind has a color of that kind, and a thing with no shape is a dot with an arrow. The names of the kinds and of the items are beside them.

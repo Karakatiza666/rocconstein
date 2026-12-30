@@ -84,8 +84,12 @@ Camera := [].{
 	## `y` down from the top left corner, and `depth` 0 at `near` to 1 at `far`. The point can
 	## be off the target. A point behind the eye gives `Behind`.
 	project : Camera.Camera, Vec3.Vec3, { width : F32, height : F32 } -> [Screen({ x : F32, y : F32, depth : F32 }), Behind]
-	project = |cam, p, { width, height }| {
-		clip = Mat4.mul_vec(view_proj(cam, width / height), { x: p.x, y: p.y, z: p.z, w: 1.0 })
+	project = |cam, p, size| project_with(view_proj(cam, size.width / size.height), p, size)
+
+	## As `project`, for many points: `seen` is the `view_proj` of the camera and the target.
+	project_with : Mat4.Mat4, Vec3.Vec3, { width : F32, height : F32 } -> [Screen({ x : F32, y : F32, depth : F32 }), Behind]
+	project_with = |seen, p, { width, height }| {
+		clip = Mat4.mul_vec(seen, { x: p.x, y: p.y, z: p.z, w: 1.0 })
 		if clip.w <= 0.0 {
 			Behind
 		} else {

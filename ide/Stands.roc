@@ -78,7 +78,8 @@ Stands :: [].{
 						at = { x: -centre.x, y: -centre.y, z: -centre.z, qx: 0, qy: 0, qz: 0, qw: 1 }
 						thing = { number: 0, owner: Level, line: 0, at, drawn: Model(Look.model({ id: model.id })), shape: Ball(ball), label: model.name }
 						stand = Scene.stand([thing], motion(clip))
-						Asset({ ..stand, eye: { ..stand.eye, target: { x: 0, y: 0, z: 0 } } })
+						# The ball fills the height of the picture.
+						Asset({ ..stand, eye: { ..stand.eye, target: { x: 0, y: 0, z: 0 }, away: (ball * 2.4).max(0.05) } })
 					}
 					(_, why) => Says(why)
 				}

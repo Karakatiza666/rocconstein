@@ -63,7 +63,7 @@ Scene := {
 				is_resized = size != panel.size
 				sized = if (is_resized) panel.resized(size) else panel
 				next = sized.step(seconds)
-				{ scene: scene.draw(next.eye.camera(), next.models(), Still, input), focus, panel: next, has_news: is_resized or panel.is_flying() }
+				{ scene: scene.draw(sun, next.eye.camera(), next.models(), Still, input), focus, panel: next, has_news: is_resized or panel.is_flying() }
 			}
 			Says(_) => { scene, focus, panel, has_news: False }
 			Asset(s) => {
@@ -71,7 +71,7 @@ Scene := {
 					Plays(a) => Plays(a.advance(seconds))
 					Still => Still
 				}
-				{ scene: scene.draw(s.eye.camera(), s.items, anim, input), focus: Asset({ ..s, anim }), panel, has_news: False }
+				{ scene: scene.draw(front_sun, s.eye.camera(), s.items, anim, input), focus: Asset({ ..s, anim }), panel, has_news: False }
 			}
 		}
 	}
@@ -86,10 +86,10 @@ Scene := {
 		{ commands: w.scene.stage.commands(), changed: if (w.has_news) anything else 0, run: if (moves) Continue else Idle, on_arrival: False }
 	}
 
-	## Things in the middle of the picture.
+	## Things in the middle of the picture. The camera is in front of a model.
 	stand : List(Shown), [Still, Plays(Anim)] -> Stand
 	stand = |things, anim| {
-		eye: { ..Eye.start, pitch: -0.35 }.fit(things),
+		eye: { ..Eye.start, yaw: Eye.start.yaw + 3.14159, pitch: -0.35 }.fit(things),
 		items: things.keep_oks(
 			|s|
 				match s.drawn {
@@ -182,9 +182,9 @@ Scene := {
 		}
 
 	## `anim` moves the first item.
-	draw : Scene, Camera.Camera, List(Scene.Item), [Still, Plays(Anim)], Frame.Input -> Scene
-	draw = |{ gpu, stage, models, library }, camera, items, anim, input| {
-		begun = stage.turn().begin(Deep(camera), RoccoFrame.size(input)).light(sun).light(sky)
+	draw : Scene, Stage.Light, Camera.Camera, List(Scene.Item), [Still, Plays(Anim)], Frame.Input -> Scene
+	draw = |{ gpu, stage, models, library }, light, camera, items, anim, input| {
+		begun = stage.turn().begin(Deep(camera), RoccoFrame.size(input)).light(light).light(sky)
 		match gpu {
 			On(parts) => {
 				empty_frame = models.begin(library, begun.eye_of())
@@ -226,6 +226,10 @@ room = Library.defaults
 
 sun : Stage.Light
 sun = Sun({ toward: { x: 0.45, y: 0.8, z: -0.4 }, colour: { x: 2.1, y: 2, z: 1.8 }, casts: True })
+
+# For an asset, which the camera sees from the other side.
+front_sun : Stage.Light
+front_sun = Sun({ toward: { x: -0.45, y: 0.8, z: 0.4 }, colour: { x: 2.1, y: 2, z: 1.8 }, casts: True })
 
 sky : Stage.Light
 sky = Ambient({ up: { x: 0.5, y: 0.56, z: 0.65 }, down: { x: 0.28, y: 0.26, z: 0.24 } })

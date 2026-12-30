@@ -104,6 +104,8 @@ The encoder makes an Opus sound from each file. For each sound it looks for the 
 
 Keep the source as WAV or FLAC. An Ogg file with Opus goes into the pack as it is. An MP3 or Ogg Vorbis file loses quality when it is encoded again, so the bake keeps it when this saves little, and it warns when it does encode one.
 
+A game in the browser gets no decoder for Opus, because the browser has one. A desktop or phone app gets a decoder with its first Opus sound: 120 KB on Android, and 120 to 190 KB on a desktop. An app with less than about 140 KB of WAV files (215 KB on Windows) is smaller without it. That is 3 seconds at 22 kHz in mono. For such an app, give each sound the quality `Exact`. Then no sound is Opus, and the app has no decoder.
+
 The length stays exact to the sample. A loop repeats the part that the file names, in the chunk `smpl` of a WAV file or in the comments `LOOPSTART` and `LOOPLENGTH` of a FLAC or Ogg file. Without these it repeats the whole sound.
 
 ## Limits

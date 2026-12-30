@@ -12,11 +12,11 @@
 # | any other word, option or command | the word is in the code, or in a Roc block of the same doc |
 #
 # Fenced blocks are not read: `tests/docs.py` and the compiler have them.
-import os, re, subprocess, sys
+import glob, os, re, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BOINK = os.path.join(ROOT, ".tmp", "roc-boink")
-BOINK_DOCS = ("docs/design/rocco-boink-design.md", "packages/rocco/README.md")
+BOINK_DOCS = ("docs/design/*-boink-design.md", "packages/rocco/README.md")
 EXTENSIONS = "roc|md|py|sh|json|toml|txt|zst|wgsl|scm|mjs|js|css|html|zig|tsv|boink|rocl|glb|png|jpg|wav|tex|wasm"
 # Names that a doc makes up for an app: the modules that the asset plugin writes and their members,
 # a field of an example, and the file names of the art that a plugin reads.
@@ -133,7 +133,8 @@ def main(argv):
         sys.exit("names: no roc-boink checkout at .tmp/roc-boink (scripts/fetch-roc-boink.sh)")
     code = Code([ROOT, BOINK])
     docs = [(ROOT, p, read(ROOT, p)) for p in git_files(ROOT) if os.path.basename(p) == "README.md"]
-    docs += [(BOINK, p, read(BOINK, p)) for p in BOINK_DOCS if os.path.isfile(os.path.join(BOINK, p))]
+    found = [os.path.relpath(p, BOINK) for pattern in BOINK_DOCS for p in glob.glob(os.path.join(BOINK, pattern))]
+    docs += [(BOINK, p, read(BOINK, p)) for p in found]
     bad = check(code, docs)
     if "--self-test" in argv:
         # One mutant: a function that no module has, in an otherwise correct text.

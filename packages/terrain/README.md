@@ -29,7 +29,7 @@ terrain1 = Terrain.new(conf).install(made, parts)
 Ground.phase("ground", ground_lens, sim_lens, |w| w.zone, |x| x.cache.cells)
 ```
 
-A game on `Kit` of roc-boink does all this with the field `stream` of its spec and `Show.terrain`. `examples/trek` is such a game.
+A game on `Kit` of roc-boink does all this with the field `stream` of its spec and `Show.terrain`. `examples/trek` is such a game. `Show.height_at` gives a camera the height of the ground, and says when the ground is not loaded there.
 
 With no worker services, `cells.next()` names a cell and its slot. Run the lane, give the answer to `cells.deliver`, and call `terrain.upload_answer(stage, slot, answer)`.
 
@@ -48,6 +48,10 @@ With no worker services, `cells.next()` names a cell and its slot. Run the lane,
 | Draws | one for all tiles in the picture, and one in each shadow cascade, which also has the tiles out of the picture that are near enough to cast into it |
 
 A file of an authored cell has the layout of an answer of the lane (`stream/Lane.roc`), with these two sections.
+
+## A land from files
+
+The plugin `assets` makes the cells from height pictures (option `lands`), and `Kit.land` of roc-boink loads them by distance. The heights in a file are rounded. The bound of the error is an option of the bake. The host decodes a cell into the two sections above, so the picture, the collider and `height_at` have the same heights. Samples on the edges of cells are equal at all levels. The slopes for the light come from the mean of near heights, where the ground is smooth, so the rounding does not show.
 
 ## Haze
 

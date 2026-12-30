@@ -4,7 +4,7 @@
 // - `late`: each answer of the cell services waits this many ms, `[least, most]`,
 // - `cut`: `[from, to]` in ms of real time from the first job: answers in it come empty, as those
 //   of a load that fails.
-// - `init`: scripts that run first in the page.
+// - `init`: scripts that run first in the page, and `serve`: see `open`.
 import { open, sleep, until } from '../dots/page.mjs';
 
 function probe({ speed, late, cut }) {
@@ -58,7 +58,7 @@ function probe({ speed, late, cut }) {
 
 export async function walk(dist, options = {}) {
   const o = { speed: 1, late: null, cut: null, init: [], width: 1280, height: 860, ...options };
-  const game = await open(dist, { width: o.width, height: o.height, init: [...o.init, { content: `(${probe})(${JSON.stringify(o)})` }] });
+  const game = await open(dist, { width: o.width, height: o.height, init: [...o.init, { content: `(${probe})(${JSON.stringify(o)})` }], serve: o.serve });
   return { ...game, state: async () => (await game.text('state')).split(' ') };
 }
 export { sleep, until };

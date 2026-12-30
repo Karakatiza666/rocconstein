@@ -41,4 +41,5 @@ and its adapter: `scripts/rocco-adapter.sh`. Then, in this folder:
 ```
 
 `tests/trek/run.sh` walks 2 km in a headless browser. With `GPU=hw` it takes the GPU of the machine
-and also checks the time of each frame.
+and also checks the time of each frame. The part `land` of this test walks 2 km over the same hills
+from files: `tests/trek/land` has the bake of a height picture and the field `stream` for it.

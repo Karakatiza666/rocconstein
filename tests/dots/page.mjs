@@ -29,14 +29,16 @@ export async function until(probe, ms = 30000) {
 }
 
 // Serve the site in `dir` and open it. `init` are scripts that run before those of the page, and
-// `files` are scripts that the server has besides the site: path to text.
-export async function open(dir, { width, height, init = [], args = [], files = {} }) {
+// `files` are scripts that the server has besides the site: path to text. `serve(name, res, body)` can
+// answer in the place of the server, and then returns true.
+export async function open(dir, { width, height, init = [], args = [], files = {}, serve = () => false }) {
   const missing = new Set();
   const server = http.createServer((req, res) => {
     const name = decodeURIComponent(new URL(req.url, 'http://x').pathname);
     const file = path.join(dir, name.endsWith('/') ? `${name}index.html` : name);
     try {
       const body = files[name] ?? readFileSync(file);
+      if (serve(name, res, body)) return;
       res.writeHead(200, { 'content-type': TYPES[path.extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-store' }).end(body);
     } catch {
       missing.add(name);

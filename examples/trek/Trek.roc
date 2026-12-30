@@ -45,7 +45,7 @@ Trek :: [].{
 			cells: { dims: Flat, edge: Hills.edge, radii: [96, 192, 384, 768, 1536], keep: 1, capacity: 512, in_flight: 8, data_bytes: Terrain.data_bytes, solid_bytes: 0, lanes: [], only: All },
 			zone: |w| w.zone,
 			seed: |w| w.seed,
-			lanes!: |io| RoccoWorker.open_cells!(io, Trek.maker, 2),
+			from: Kit.workers(|io| RoccoWorker.open_cells!(io, Trek.maker, 2)),
 			ground: Kit.ground(Hills.terrain),
 		},
 	}

@@ -1,5 +1,7 @@
 // The walk over streamed land in headless Chromium: node web.mjs <dist of the test app> [part]. The
-// pilot of app.roc runs 2 km. `part` is `worlds` for the first two checks or `frames` for the third:
+// pilot of app.roc runs 2 km. `part` is `worlds` for the first two checks or `frames` for the third.
+// `land` is for the app of the folder land, whose cells are files. It has the first two checks, with a
+// server that is slow or cuts its answers.
 // - the world at the last step has the same hash with fast cells, with slow ones, and after 5 s in
 //   which every load fails. In that time the game stands still and shows its message,
 // - the bottom of the picture, where the ground is, never has the colour of the sky,
@@ -60,16 +62,57 @@ const run = async (name, options, pictures = true) => {
   const seen = await game.page.evaluate(() => window.probe);
   check(done, `${name}: the walk ends (step ${state[0]}, ${Math.round(state[1])} m, ${state[2]} crates, ${state[3]} cells of ground, ${seen.cells} answers, ${seen.failed} failed)`);
   check(Number(state[1]) > 2000, `${name}: the walk is over 2 km`);
+  check(Number(state[2]) > 0, `${name}: the crates of the cells are there`);
   if (pictures) {
     // SwiftShader draws slower than the walk runs, so few of its pictures get read.
     check(clear > looks / 2 && clear >= (hardware ? 20 : 1), `${name}: ${clear} of ${looks} pictures show the sky`);
     check(open === 0, `${name}: no sky where the ground is, in those pictures (${open} pixels)`);
   }
-  check(game.errors.length === 0, `${name}: no error (${game.errors.slice(0, 3).join('; ')})`);
+  // The browser writes a line for each request that fails.
+  const errors = game.errors.filter((e) => !(options.cutsAreFine && /ERR_/.test(e)));
+  check(errors.length === 0, `${name}: no error (${errors.slice(0, 3).join('; ')})`);
   return { game, state: state.join(' '), seen };
 };
 
-if (part !== 'frames') {
+// The files of the cells: `answer(res, body, ms)` sends one, `ms` after the first of them.
+const server = (answer) => {
+  const seen = { files: new Set(), bytes: 0, cut: 0 };
+  let first = 0;
+  const serve = (name, res, body) => {
+    if (!name.endsWith('.cells')) return false;
+    first ||= Date.now();
+    if (!seen.files.has(name)) seen.bytes += body.length;
+    seen.files.add(name);
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': body.length, 'cache-control': 'no-store' });
+    answer(res, body, Date.now() - first, seen);
+    return true;
+  };
+  return { seen, serve };
+};
+
+if (part === 'land') {
+  const plain = server((res, body) => res.end(body));
+  const fast = await run('files', { ...quick, serve: plain.serve });
+  const memory = await fast.game.page.evaluate(() => window.probe.memory);
+  console.log(`${plain.seen.files.size} files, ${(plain.seen.bytes / 1000).toFixed(0)} KB, wasm memory ${(memory / 1e6).toFixed(1)} MB`);
+  await fast.game.close();
+
+  const late = server((res, body) => setTimeout(() => res.end(body), 40 + Math.random() * 860));
+  const slow = await run('slow files', { ...quick, serve: late.serve });
+  check(slow.state === fast.state, `the same world with slow files (${slow.state}, ${fast.state})`);
+  await slow.game.close();
+
+  // For 5 s the server sends the half of each file and closes the connection.
+  const broken = server((res, body, ms, seen) => {
+    if (ms < 6000 || ms > 11000) return void res.end(body);
+    seen.cut++;
+    res.write(body.subarray(0, body.length >> 1), () => res.destroy());
+  });
+  const cut = await run('cut files', { ...quick, serve: broken.serve, cutsAreFine: true });
+  check(broken.seen.cut > 0, `the server cut ${broken.seen.cut} answers`);
+  check(cut.state === fast.state, 'the same world after the cut answers');
+  await cut.game.close();
+} else if (part !== 'frames') {
   const fast = await run('fast cells', quick);
   await fast.game.close();
   const slow = await run('slow cells', { ...quick, late: [40, 900] });
@@ -99,7 +142,7 @@ if (part !== 'frames') {
   await cut.close();
 }
 
-if (hardware && part !== 'worlds') {
+if (hardware && part !== 'worlds' && part !== 'land') {
   // A read of the picture stops the page, so this walk has none.
   const real = await run('real time', {}, false);
   const times = real.seen.turns.map(([t]) => t);

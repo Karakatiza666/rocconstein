@@ -1,12 +1,15 @@
 # scene
 
-The things of a level, prefabs and scripted actions as constants. A `.rocl` file lowers to these types.
+The things of a level, prefabs, rigs and scripted actions as constants. A `.rocl` file lowers to these types.
 
 | Module | Use |
 | --- | --- |
 | `Level` | the things of a level, and `Level.build`, which makes one list of rows |
 | `Thing` | a wall, a prop, a mover, a spawn, or a group of things |
 | `Ref` | the name of a thing |
+| `Rig` | parts that joints move: a crane, a door, a windmill |
+| `Part` | a part of a rig, its joints and the parts that it owns |
+| `Rope` | a rope between two parts, for the picture |
 | `Do` | what an entity does over time |
 
 ## A level
@@ -43,6 +46,77 @@ The game reads the rows with `enter_all`, or with `enter` in parts. A row with a
 
 `tests/copies/cases/scene` has a level of 42 things and its game.
 
+## Rigs
+
+A rig is a tree. The owner of a part carries it, and the joints of the part move it against its owner.
+
+```roc
+Door : { open : F32 }
+
+open : Game.Lens(Door, F32, b, c)
+open = |s, b, f| {
+	(a, c) = f(s.open, b)
+	({ open: a }, c)
+}
+
+door : Rig.Built(Door)
+door = Rig.new({}).parts([
+	Part.box(0.1, 1.2, 0.1).on(0, 1.2, 0).parts([
+		Part.box(0.7, 1.2, 0.05).hinge(Y, open).limits(0, 1.9).speed(1.5).centre(0.8, 0, 0),
+	]),
+]).build()
+```
+
+| Step | Code |
+| --- | --- |
+| The new world | `door: door.start(place, { open: 0 })`, `door_to: { open: 0 }` |
+| Among the phases | `Rig.phase("door", door, moving, sim, \|w\| w.door_to)` |
+| Open it | `g.edit(\|w\| { ..w, door_to: { open: 1.9 } })` |
+| Draw it | `.models_with(w.door, \|models, m, alpha\| door.scenery(m, alpha, models, Models.one))` |
+| Ask it | `door.arrived(m, state)`, `door.reached(m, state)`, `door.pose(m, name)`, `door.is_jammed(m, name)` |
+
+`moving` and `sim` are lenses of the world. The pose of a part is `owner * on * joints * centre`, with the joints in the order of the source. `on` is measured from the centre of the owner.
+
+| Joint | What the value of the state does |
+| --- | --- |
+| with `speed` | it is a target. The joint goes there at this speed, in radians or metres a second |
+| with no `speed` | the joint has it at once, for a value that the game animates itself |
+| with `limits` | the joint stays inside. The state keeps the value that the game wrote |
+| a `hinge` with no limits | it turns the short way round |
+
+### Many copies
+
+One definition and one phase move all doors of a level. The world has a list of targets and a list of `Rig.Moving`, in the same order:
+
+```roc
+places : List(Phys.Pose)
+places = List.repeat({}, 30).map_with_index(|_, i| { ..Phys.identity, x: 3 * i.to_f32() })
+
+world = { doors: places.map(|at| door.start(at, { open: 0 })), doors_to: places.map(|_| { open: 0 }) }
+```
+
+`Rig.phase_all("doors", door, doors, sim, |w| w.doors_to)` moves them, and `door.scenery_all(all, alpha, models, Models.one)` draws them. To open door 7: `doors_to.set(7, { open: 1.9 }) ?? []`. A door with no target stands still.
+
+### Bodies in the way
+
+A part pushes each body that can move, whatever its mass, and carries what stands on it.
+
+| A body between a part and a wall | Result |
+| --- | --- |
+| The joint has a `speed` | the joint goes back a little, waits half a second and tries again. The body goes a few centimetres into the wall or the floor before that |
+| `.crushes()` after the joint | the part goes through the body, as a press does. Ask `is_jammed` and do the damage |
+| The joint has no `speed` | the part goes through |
+
+A rig goes through walls, so give the joints `limits`. Two rigs that move into each other can stop each other. Give them layers and masks with `tune` when they shall not.
+
+### Saves and changes
+
+`Rig.Moving` has a codec: save it with `Save.value`, and the state too. With the state of the physics world in the save, the loaded game goes on with the same bits. Without it, the rig gets new bodies where it stood.
+
+A `Rig.Moving` of an older form of the rig is adapted in the next step. A joint keeps its value when a joint of the same kind is in the part with the same name, or in the same place of the tree for a part with no name. A new joint starts at the value of the state. So name the parts whose place in the tree may change.
+
+`tests/copies/cases/rig` has a crane, doors, a lift and a press, and what they do to crates and walkers. `examples/crane` is a yard in the browser.
+
 ## Scripted actions
 
 ```roc
@@ -61,10 +135,14 @@ The entity keeps a `Do.Cursor`, and its step calls `patrol.run`. A save holds th
 | Changed plan and an old save | the cursor holds a row number, so the entity can go on at another action |
 | Owner | gives the place at the start. A dynamic prop does not carry what it owns |
 | Look of a body with a hull or a mesh | none until the thing has a `look` |
+| Physics bodies of a rig | one for each part with a shape. `phys-cpu` takes 4,096 bodies in all. When the world is full, the rig moves without bodies until there is room for all of them |
+| Rays of a rig | up to 8 of the `asks_cap` of the world in a step, only while a part pushes a body |
+| Rope | drawn only: straight when it is taut, 8 pieces when it hangs. It pulls nothing |
+| Closed linkages, inverse kinematics | none |
 | Row numbers in a save | they change when the level gets or loses a thing. A save that must outlive a change of the level holds the name of the thing |
 | A level as bytes | save `Built.rows()` and read it with `Level.of_rows`, which checks numbers, owners and sizes. `k` needs a codec, and the package `save` takes at most 65,536 rows |
 | Loaded geometry in saved rows | the handle is right only if the new world loads the same geometry in the same order |
 
 ## Determinism
 
-Rows, plans and waits give the same result on every target: the turns use `math`, and a wait is a whole number of steps.
+Rows, plans and waits give the same result on every target: the turns and joints use `math`, and a wait is a whole number of steps.

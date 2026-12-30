@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `scene`: rigs. `Rig`, `Part` and `Rope` declare a crane, a door or a windmill as a tree of parts with hinges and slides. `Rig.phase` moves the parts to the values that the game sets, drives their kinematic bodies, and stops a joint that would crush a body. `scene` depends on `core` for this. `examples/crane` shows them.
 - `plugins/assets`, `gltf`, `stream`: the option `lands` bakes a PNG with 16 bits, or a folder of tiles, into the cells of a large world at each level, as `Packed` files that load by distance. `Kit.land` of the adapter takes the constant that it makes. The largest error of a height is 1/32 of `spacing`, or the `error` of the land. A land of real terrain at 1 m has 250 to 520 KB for each square kilometre at level 0. `stream` has `Land` for the index of such a world, and `Cells` has `has_next`, `has_only` and `edge`.
 - `assets`: a pack is ready with the small levels of its textures. `Library.next_detail` gives the large levels after that, a set of maps at a time, with `begin_detail`, `finish_detail` and `retry_detail`. A loader now gives the textures to `finish` (`Loaded.textures`), `Freed` has textures in place of sheet slots, and `NewSheet` and `Upload.Layer` have the `first` level. `Library.restart` starts a new library in which jobs of the old one end in the trash.
 - `draw`: `Models.sheet_kit` takes a `blur`, and `Models.sheet_group` gives the group of a slot. `gpu`: `Gfx.Sampler` has an optional `lod_min`.

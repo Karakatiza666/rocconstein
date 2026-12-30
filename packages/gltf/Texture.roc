@@ -47,14 +47,14 @@ Texture :: [].{
 	).list
 
 	## One run of the tool.
-	run : Texture.Spec -> { args : List(Str), input : List(U8) }
+	run : Texture.Spec -> { tool : Str, args : List(Str), input : List(U8) }
 	run = |spec| {
 		small = |n| n.to_u32_wrap()
 		parts = spec.parts.join_map(|p| [p.channels, small(p.left), small(p.top), small(p.width), small(p.height), small(p.bytes.len())])
 		numbers = [small(spec.width), small(spec.height), Texture.levels_of(spec), first_small(spec), spec.fill, small(spec.parts.len())].concat(parts)
 		start = List.with_capacity(4 * numbers.len() + spec.parts.fold(0.U64, |sum, p| sum + p.bytes.len()))
 		head = numbers.fold(start, |out, n| out.append(n.to_u8_wrap()).append(n.shr_zf_wrap(8).to_u8_wrap()).append(n.shr_zf_wrap(16).to_u8_wrap()).append(n.shr_zf_wrap(24).to_u8_wrap()))
-		{ args: ["picture", name_of(spec.role)], input: spec.parts.fold(head, |out, p| out.concat(p.bytes)) }
+		{ tool: "boink-pack", args: ["picture", name_of(spec.role)], input: spec.parts.fold(head, |out, p| out.concat(p.bytes)) }
 	}
 
 	## The slices in the output of a run, each with its size: that of the small levels, when a sheet
@@ -108,7 +108,7 @@ test_spec = { role: Mask, width: 128, height: 32, levels: All, fill: 0xFF000001,
 expect [(1, 1), (1024, 16), (5, 8192)].map(|(width, height)| Texture.levels_of({ ..test_spec, width, height })) == [1, 11, 14] and Texture.levels_of({ ..test_spec, levels: One }) == 1
 
 expect {
-	{ args, input } = Texture.run(test_spec)
+	{ args, input, .. } = Texture.run(test_spec)
 	word = |k| U32.from_le_bytes(input, 4 * k) ?? 0
 	args == ["picture", "mask"] and List.repeat(0.U64, 18).map_with_index(|_, k| word(k)) == [128, 32, 8, 1, 0xFF000001, 2, 6, 1, 2, 3, 4, 2, 1, 0, 0, 128, 32, 1] and input.drop_first(72) == [9, 8, 7]
 }

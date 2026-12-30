@@ -13,7 +13,7 @@ input = { name: "yard", folder: "art/yard", files: [{ path: "art/yard/crate.glb"
 baked = Bake.pack(input, outputs)
 ```
 
-The second argument has the outputs of the encoders for `Bake.runs(input)`, in the same order. The asset plugin gets them from the tool `boink-pack`. With `[]` the pack works in the same way and its meshes and animations are about five times as large.
+The second argument has the outputs of the encoders for `Bake.runs(input)`, in the same order. The asset plugin gets them from the tools `boink-pack` and `boink-sound`. With `[]` the pack works in the same way and its meshes and animations are about five times as large. A picture and a sound need their output. An empty output for a sound keeps its file.
 
 | Result | Meaning |
 | --- | --- |
@@ -26,7 +26,7 @@ The second argument has the outputs of the encoders for `Bake.runs(input)`, in t
 | --- | --- |
 | `.glb` | A model, its clips, markers, sockets and masks |
 | `.png` | An image for sprites, at most 1,024 x 1,024 pixels (the option `page`) |
-| `.wav`, `.mp3`, `.ogg` | A sound. Ogg must have Vorbis. A sound longer than 10 seconds is played from its file |
+| `.wav`, `.flac`, `.mp3`, `.ogg` | A sound. Ogg has Vorbis or Opus. A sound longer than 10 seconds is played from its file |
 | `.ttf`, `.otf`, `.woff2` | A font |
 | `.json`, `.bin` | Data |
 
@@ -91,9 +91,24 @@ The textures of models lose what a player does not see. The device then makes th
 
 A photo is large as an image for sprites. Put it on a model instead.
 
+## Sounds
+
+The encoder makes an Opus sound from each file. For each sound it looks for the smallest size at which the difference to the file is below a limit, so you choose no bit rate. A sound that is smaller without Opus, as a click, stays without it. The option `sounds` sets the quality of a single sound:
+
+| Quality | For |
+| --- | --- |
+| `Low` | Sounds in the background |
+| `Normal` | Everything else, also without the option |
+| `High` | Music that is the point of the game |
+| `Exact` | A sound that must not change by one sample |
+
+Keep the source as WAV or FLAC. An Ogg file with Opus goes into the pack as it is. An MP3 or Ogg Vorbis file loses quality when it is encoded again, so the bake keeps it when this saves little, and it warns when it does encode one.
+
+The length stays exact to the sample. A loop repeats the part that the file names, in the chunk `smpl` of a WAV file or in the comments `LOOPSTART` and `LOOPLENGTH` of a FLAC or Ogg file. Without these it repeats the whole sound.
+
 ## Limits
 
-A file that needs one of these is refused, and the message says what to do: compressed meshes, sparse accessors, data in other files, `.gltf` files, a scale that differs along the axes of a joint, Opus sounds.
+A file that needs one of these is refused, and the message says what to do: compressed meshes, sparse accessors, data in other files, `.gltf` files, a scale that differs along the axes of a joint.
 
 These parts are left out with a warning: blend shapes, more than 4 joints for a vertex, a second set of texture coordinates in one material, points and lines.
 

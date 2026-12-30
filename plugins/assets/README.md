@@ -36,6 +36,7 @@ Import the module (`import Hero`) and give `Hero.pack` to `Library`. The module 
 | --- | --- |
 | `folder` | The folder with the packs, `art` without it |
 | `files` | How to read single files: `Gltf.Options` of the package [gltf](../../packages/gltf/README.md), which also lists what a file can have |
+| `sounds` | The quality of single sounds, as `{ file: "art/music.flac", quality: High }`: `Low`, `Normal`, `High` or `Exact`. `Normal` without it |
 | `lands` | The grounds of large worlds, from height pictures: see below |
 | `page` | The largest side of a sheet for sprites, 1,024 without it |
 | `needs` | Packs that load together with another one |
@@ -82,6 +83,8 @@ A world has at most 268 million texels, such as 16 km x 16 km at 1 m. The packs 
 ## Limits
 
 The encoders in the runner of the plugins make meshes, animations and textures small. They take less time in `boink dev`. The files are then larger: animations and photos by a tenth, and textures with few colours by several times. boink keeps their output until the source changes.
+
+Sounds become small Opus files. Their encoder is the program `boink-sound`, which boink downloads once, at the first sound. Without a network, the build says where to put the file.
 
 The build writes `packs.index` and the pack files into the assets of the app. A folder is baked again only when one of its files, the options or the plugin changed. Put files that change often into small folders. All files of a folder must fit into the memory of the plugin, which is 1 GiB.
 

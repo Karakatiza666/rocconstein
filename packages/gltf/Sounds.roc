@@ -1,13 +1,23 @@
 ## The lengths of sound files.
 Sounds :: [].{
 
-	## The length of a WAV, an MP3 or an Ogg Vorbis file in nanoseconds.
+	## Whether a file looks like a sound that the encoder reads. The encoder finds the other mistakes.
+	check : List(U8) -> Try({}, [Refused(Str)])
+	check = |bytes| {
+		is_known = ["RIFF", "OggS", "fLaC"].any(|head| bytes.starts_with(head.to_utf8()))
+		if (is_known) Ok({}) else mp3(bytes).map_ok(|_| {})
+	}
+
+	## The length of a WAV, an MP3 or an Ogg Vorbis file in nanoseconds. Each host plays these files, and no
+	## other ones without the encoder.
 	length_ns : List(U8) -> Try(U64, [Refused(Str)])
 	length_ns = |bytes| {
 		(frames, rate) = if bytes.starts_with("RIFF".to_utf8()) and bytes.sublist({ start: 8, len: 4 }) == "WAVE".to_utf8() {
 			wav(bytes)?
 		} else if bytes.starts_with("OggS".to_utf8()) {
 			ogg(bytes)?
+		} else if bytes.starts_with("fLaC".to_utf8()) {
+			return Err(Refused("a FLAC file needs the encoder of sounds"))
 		} else {
 			mp3(bytes)?
 		}
@@ -80,13 +90,13 @@ mp3 = |bytes| {
 			# Other bytes can stand behind the last frame, and a few in front of the first one.
 			Err(_) => {
 				if $rate == 0 and $at > tag + 65536 {
-					return Err(Refused("the file is not a WAV, an MP3 or an Ogg Vorbis file"))
+					return Err(Refused("the file is not a WAV, a FLAC, an MP3 or an Ogg file"))
 				}
 				$at = $at + 1
 			}
 		}
 	}
-	if ($rate == 0) Err(Refused("the file is not a WAV, an MP3 or an Ogg Vorbis file")) else Ok(($frames, $rate))
+	if ($rate == 0) Err(Refused("the file is not a WAV, a FLAC, an MP3 or an Ogg file")) else Ok(($frames, $rate))
 }
 
 mp3_frame : List(U8), U64 -> Try({ size : U64, samples : U64, rate : U64 }, [None])
@@ -132,3 +142,5 @@ expect {
 }
 
 expect [[], [1, 2, 3], List.repeat(0, 100000), List.repeat(255, 1000), "RIFF....WAVE".to_utf8(), "OggS".to_utf8(), test_wav(0, 0)].all(|b| Sounds.length_ns(b).is_err())
+
+expect ["RIFF", "OggS", "fLaC"].all(|head| Sounds.check(head.to_utf8()).is_ok()) and Sounds.check([0]).is_err() and Sounds.length_ns("fLaC".to_utf8()).is_err()

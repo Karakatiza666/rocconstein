@@ -10,12 +10,13 @@ import plugin.BoinkPlugin exposing [Batch, Config, Diag, Emitted, Env, Op, Plugi
 Assets :: [].{
 
 	## `folder`: the folder with the packs, `art` without it. `files` and `page` are those of
-	## `Bake.Options`, with paths from the folder of the app. `lands`: the grounds of large worlds.
-	## `needs`: packs that load together
+	## `Bake.Options`, and so is `sounds`, with paths from the folder of the app. `lands`: the
+	## grounds of large worlds. `needs`: packs that load together
 	## with another one. `shorthand`: the name that the app gives the package `assets`.
 	Options : {
 		folder ?: Str,
 		files ?: List({ file : Str, how : Gltf.Options }),
+		sounds ?: List({ file : Str, quality : Bake.Quality }),
 		lands ?: List(Land.Spec),
 		page ?: U32,
 		needs ?: List({ pack : Str, needs : List(Str) }),
@@ -25,7 +26,7 @@ Assets :: [].{
 	plugin : Plugin(Assets.Options, Assets.Options)
 	plugin = {
 		name: "packs",
-		version: "3",
+		version: "4",
 		configure: configure,
 		needs: runs_of,
 		emit: emit,
@@ -50,27 +51,34 @@ batch_of = |folder, file| match file.drop_prefix("${folder}/").split_on("/") {
 	_ => folder
 }
 
+# The files in the options, each with the name of its option.
+named_files : Assets.Options -> List((Str, Str))
+named_files = |options| (options.?files ?? []).map(|s| ("files", s.file)).concat((options.?sounds ?? []).map(|s| ("sounds", s.file)))
+
+missing_text : (Str, Str) -> Str
+missing_text = |(option, file)| "The option `${option}` names `${file}`, which does not exist."
+
 input_of : Assets.Options, Batch -> Bake.Input
-input_of = |options, batch| { name: Names.value(batch.name.split_on("/").last() ?? ""), folder: batch.name, files: batch.files.drop_if(|f| lands_of(options, batch.name).any(|l| Land.owns(l, f.path))), options: { files: options.?files ?? [], page: options.?page ?? 1024 } }
+input_of = |options, batch| { name: Names.value(batch.name.split_on("/").last() ?? ""), folder: batch.name, files: batch.files.drop_if(|f| lands_of(options, batch.name).any(|l| Land.owns(l, f.path))), options: { files: options.?files ?? [], sounds: options.?sounds ?? [], page: options.?page ?? 1024 } }
 
 # The lands whose heights are in a folder.
 lands_of : Assets.Options, Str -> List(Land.Spec)
 lands_of = |options, folder| (options.?lands ?? []).keep_if(|l| batch_of(folder_of(options), l.file) == folder)
 
-# The encoders of the plugin runner make the meshes and animations small and cut the lands into
+# The encoders make the meshes, animations, pictures and sounds small and cut the lands into
 # cells. `emit` tells what is wrong with a file. The runs of the lands are the first ones.
 runs_of : Assets.Options, Batch -> Try(List(Op), List(Diag))
 runs_of = |options, batch| {
 	lands = lands_of(options, batch.name).map_try(|l| Land.run(l, batch.files)) ? |p| [diag(Error, p.file, p.text)]
-	Ok(lands.concat(Bake.runs(input_of(options, batch))).map(|{ args, input }| { tool: "boink-pack", args, input }))
+	Ok(lands.map(|{ args, input }| { tool: "boink-pack", args, input }).concat(Bake.runs(input_of(options, batch))))
 }
 
 emit : Assets.Options, Batch, List(List(U8)) -> Try(Emitted, List(Diag))
 emit = |options, batch, results| {
-	settings = options.?files ?? []
-	missing = settings.keep_if(|s| batch_of(folder_of(options), s.file) == batch.name and !batch.files.any(|f| f.path == s.file))
+	is_missing = |file| batch_of(folder_of(options), file) == batch.name and !batch.files.any(|f| f.path == file)
+	missing = named_files(options).keep_if(|(_, file)| is_missing(file))
 	if !missing.is_empty() {
-		return Err(missing.map(|s| diag(Error, "", "The option `files` names `${s.file}`, which does not exist.")))
+		return Err(missing.map(|m| diag(Error, "", missing_text(m))))
 	}
 	input = input_of(options, batch)
 	if input.name == "" {
@@ -164,12 +172,9 @@ join = |options, list| {
 	fail = |text| Err([diag(Error, "", text)])
 	packs = list.keep_oks(|f| read_facts(f.facts))
 	names = packs.map(|p| p.entry.name)
-	match (options.?lands ?? []).find_first(|l| !packs.any(|p| p.batch == batch_of(folder_of(options), l.file))) {
-		Ok(l) => return fail("The option `lands` names `${l.file}`, which does not exist.")
-		Err(_) => {}
-	}
-	match (options.?files ?? []).find_first(|s| !packs.any(|p| p.batch == batch_of(folder_of(options), s.file))) {
-		Ok(s) => return fail("The option `files` names `${s.file}`, which does not exist.")
+	named = named_files(options).concat((options.?lands ?? []).map(|l| ("lands", l.file)))
+	match named.find_first(|(_, file)| !packs.any(|p| p.batch == batch_of(folder_of(options), file))) {
+		Ok(m) => return fail(missing_text(m))
 		Err(_) => {}
 	}
 	match packs.find_first(|p| packs.any(|q| q.batch != p.batch and q.entry.name == p.entry.name)) {
@@ -293,6 +298,8 @@ expect {
 		and first_text(emit({ files: [{ file: "art/yard/no.glb", how: {} }] }, yard, [])).contains("`art/yard/no.glb`, which does not exist")
 		and first_text(join({ files: [{ file: "art/hall/no.glb", how: {} }] }, list)).contains("`art/hall/no.glb`, which does not exist")
 		and first_text(join({ lands: [{ file: "art/hall/no.png", how: { low: 0, high: 1, spacing: 1 } }] }, list)).contains("`art/hall/no.png`, which does not exist")
+		and first_text(emit({ sounds: [{ file: "art/yard/no.wav", quality: High }] }, yard, [])).contains("`sounds` names `art/yard/no.wav`")
+		and first_text(join({ sounds: [{ file: "art/hall/no.wav", quality: Low }] }, list)).contains("`sounds` names `art/hall/no.wav`")
 		and first_text(join({ needs: [{ pack: "yard", needs: ["cellar"] }] }, list)).contains("`cellar`")
 		and first_text(join({}, [facts_for(yard), { ..facts_for(yard), facts: facts_for(yard).facts.replace_first("art/yard", "art/Yard") }])).contains("Two folders")
 		and first_text(emit({}, test_batch("art/--", []), [])).contains("no letter")

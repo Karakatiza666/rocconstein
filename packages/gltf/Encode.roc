@@ -3,13 +3,14 @@ import Coat
 import Mesh
 import Png
 
-## The input for the encoders of meshes and animations, and what they give back. The encoders are
-## the tool `boink-pack` of roc-boink (hostlib/pack/tool.zig, which has the format), because Roc
-## code in a plugin is too slow for them. An encoder may round what a player cannot see.
+## The input for the encoders of meshes, animations and sounds, and what they give back. The encoders
+## are the tools `boink-pack` and `boink-sound` of roc-boink (hostlib/pack/tool.zig and
+## hostlib/opus/main.zig, which have the formats), because Roc code in a plugin is too slow for them.
+## An encoder may round what a player cannot see or hear.
 Encode :: [].{
 
-	## One run of the tool.
-	Run : { args : List(Str), input : List(U8) }
+	## One run of a tool.
+	Run : { tool : Str, args : List(Str), input : List(U8) }
 
 	## What the tool must know of a model: its row in the pack, the numbers of its vertices and
 	## indices, and the texels that the texture coordinates of each of its materials span.
@@ -22,7 +23,7 @@ Encode :: [].{
 	mesh : { vertices : List(U8), skinned : List(U8), indices : List(U8) }, List(Encode.Shape) -> Encode.Run
 	mesh = |{ vertices, skinned, indices }, shapes| {
 		numbers = [size(shapes), size(vertices), size(skinned), size(indices)].concat(shapes.join_map(mesh_numbers))
-		{ args: ["mesh"], input: bytes_of(numbers).concat(vertices).concat(skinned).concat(indices) }
+		{ tool: packs, args: ["mesh"], input: bytes_of(numbers).concat(vertices).concat(skinned).concat(indices) }
 	}
 
 	## The clips are in the order of their keys. The encoder measures the error of a clip at the
@@ -33,7 +34,7 @@ Encode :: [].{
 		numbers = [size(models), size(clips), size(keys), size(joints), size(skinned)]
 			.concat(models.join_map(|{ row, vertices, .. }| [row.first_vertex, vertices, row.first_joint, row.extent.to_bits()]))
 			.concat(clips.join_map(|{ row, first_joint }| [row.samples, row.joints, first_joint, if (row.loops) 1 else 0, row.extent.to_bits()]))
-		{ args: ["motion"], input: bytes_of(numbers).concat(keys).concat(joints).concat(skinned) }
+		{ tool: packs, args: ["motion"], input: bytes_of(numbers).concat(keys).concat(joints).concat(skinned) }
 	}
 
 	## The output of `mesh`: the bytes of three slices, which overlap, and the place and length of
@@ -42,6 +43,31 @@ Encode :: [].{
 	slices = |output| {
 		number = |k| U32.from_le_bytes(output, 4 * k).map_ok(|n| n.to_u64()).map_err(|_| Broken)
 		Ok({ bytes: output.drop_first(24), vertices: (number(0)?, number(1)?), skinned: (number(2)?, number(3)?), indices: (number(4)?, number(5)?) })
+	}
+
+	sound : List(U8), [Low, Normal, High, Exact] -> Encode.Run
+	sound = |bytes, quality| {
+		name = match quality {
+			Low => "low"
+			Normal => "normal"
+			High => "high"
+			Exact => "exact"
+		}
+		{ tool: "boink-sound", args: [name], input: bytes }
+	}
+
+	## The output of `sound`: the bytes for the pack, which are the file itself when Opus is not
+	## smaller, the length, and a warning or "". `Refused` has the reason why the file is no sound.
+	sound_of : List(U8) -> Try({ bytes : List(U8), ns : U64, warning : Str }, [Refused(Str), Broken])
+	sound_of = |output| {
+		form = U32.from_le_bytes(output, 0).map_err(|_| Broken)?
+		ns = U64.from_le_bytes(output, 4).map_err(|_| Broken)?
+		len = U32.from_le_bytes(output, 12).map_err(|_| Broken)?.to_u64()
+		text = Str.from_utf8(output.sublist({ start: 16, len })).map_err(|_| Broken)?
+		if form == 0 {
+			return Err(Refused(text))
+		}
+		Ok({ bytes: output.drop_first(16 + len), ns, warning: text })
 	}
 
 	## The texels of the largest map of a material in the rectangle of its texture coordinates, or
@@ -54,6 +80,9 @@ Encode :: [].{
 		{ wide: most(|s| s.width) * (rect.u1 - rect.u0), high: most(|s| s.height) * (rect.v1 - rect.v0) }
 	}
 }
+
+packs : Str
+packs = "boink-pack"
 
 size : List(_a) -> U32
 size = |list| list.len().to_u32_wrap()
@@ -109,6 +138,13 @@ expect [1.F64, 15.9, 16, 31, 32, 100].map(|size_| grid_of(Mesh.extent_for(size_)
 expect bytes_of([1, 0x04030201]) == [1, 0, 0, 0, 1, 2, 3, 4]
 
 expect Encode.slices(bytes_of([0, 2, 0, 0, 1, 1]).concat([8, 9])) == Ok({ bytes: [8, 9], vertices: (0, 2), skinned: (0, 0), indices: (1, 1) }) and Encode.slices([1, 2, 3]) == Err(Broken)
+
+expect [Low, Normal, High, Exact].map(|q| Encode.sound([1], q)) == ["low", "normal", "high", "exact"].map(|name| { tool: "boink-sound", args: [name], input: [1] })
+
+expect {
+	reply = |form, text| bytes_of([form, 7, 1, text.count_utf8_bytes().to_u32_wrap()]).concat(text.to_utf8()).concat([8, 9])
+	Encode.sound_of(reply(2, "loud")) == Ok({ bytes: [8, 9], ns: 4294967303, warning: "loud" }) and Encode.sound_of(reply(0, "no")) == Err(Refused("no")) and Encode.sound_of(reply(1, "").take_first(15)) == Err(Broken)
+}
 
 # The larger map of two counts, over the part of it that is used.
 expect {

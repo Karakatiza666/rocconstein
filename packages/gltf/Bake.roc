@@ -23,9 +23,14 @@ Bake :: [].{
 
 	File : { path : Str, bytes : List(U8) }
 
-	## `files`: how to read single files, by their path. `page`: the largest side of a sheet for
+	## `files`: how to read single files, by their path. `sounds`: the quality of single sounds,
+	## `Normal` without it. `page`: the largest side of a sheet for
 	## sprites, 1,024 without it. Give the `Book` of `text` the same page.
-	Options : { files ?: List({ file : Str, how : Gltf.Options }), page ?: U32 }
+	Options : { files ?: List({ file : Str, how : Gltf.Options }), sounds ?: List({ file : Str, quality : Bake.Quality }), page ?: U32 }
+
+	## How close a sound in the pack is to its file. `High` is for music that is the point of the
+	## game, and `Low` for sounds in the background. `Exact` changes no sample.
+	Quality : [Low, Normal, High, Exact]
 
 	## A message about a file.
 	Problem : { file : Str, text : Str }
@@ -50,16 +55,17 @@ Bake :: [].{
 
 	## The extensions of the files that a pack can hold.
 	extensions : List(Str)
-	extensions = [".glb", ".png", ".wav", ".mp3", ".ogg", ".ttf", ".otf", ".woff2", ".json", ".bin"]
+	extensions = [".glb", ".png", ".wav", ".flac", ".mp3", ".ogg", ".ttf", ".otf", ".woff2", ".json", ".bin"]
 
 	Input : { name : Str, folder : Str, files : List(Bake.File), options : Bake.Options }
 
 	## The runs of the encoders for a folder, for `pack`. None for a folder that `pack` refuses.
 	runs : Bake.Input -> List(Encode.Run)
 	runs = |{ folder, files, options, name: _ }| {
+		qualities = options.?sounds ?? []
 		settings = options.?files ?? []
 		page = page_of(options) ?? 0
-		read = sources_of(folder, files).keep_if(|s| s.kind == Glb or s.kind == Picture).map_try(|s| read_source(s, page, settings).map_ok(|asset| { path: s.path, asset })) ?? []
+		read = sources_of(folder, files).keep_if(|s| s.kind == Glb or s.kind == Picture or s.kind == Sound).map_try(|s| read_source(s, page, settings).map_ok(|asset| { path: s.path, asset })) ?? []
 		(pools, shapes, clips) = read.fold(
 			(no_pools, [], []),
 			|acc, { path, asset }| match asset {
@@ -84,12 +90,14 @@ Bake :: [].{
 				Meshes => Encode.mesh({ vertices: pools.vertices, skinned: pools.skinned, indices: pools.indices }, models)
 				Motions => Encode.motion({ keys: pools.keys, joints: pools.joints, skinned: pools.skinned }, models, motions ?? [])
 			},
-		).concat(textures_of(read, page).map(Texture.run))
+		)
+			.concat(textures_of(read, page).map(Texture.run))
+			.concat(sounds_of(read).map(|s| Encode.sound(s.bytes, qualities.find_first(|q| q.file == s.path).map_ok(|q| q.quality) ?? Normal)))
 	}
 
 	## Bake the files of the folder `folder` into the pack `name`. `encoded` has the outputs of
-	## `runs` for the same input. An empty output for a mesh or an animation leaves it as it is, and
-	## a picture needs its output. The same input gives the same bytes. The name of an asset is the path of its file in the folder.
+	## `runs` for the same input. An empty output for a mesh, an animation or a sound leaves it as it
+	## is, and a picture needs its output. The same input gives the same bytes. The name of an asset is the path of its file in the folder.
 	pack : Bake.Input, List(List(U8)) -> Try(Bake.Packed, List(Bake.Problem))
 	pack = |{ name, folder, files, options }, encoded| {
 		settings = options.?files ?? []
@@ -120,7 +128,7 @@ Bake :: [].{
 Asset : [
 	Scene(Gltf.Made),
 	Picture({ name : Str, image : Atlas.Image }),
-	Sound({ name : Str, bytes : List(U8), ns : U64 }),
+	Sound({ name : Str, bytes : List(U8) }),
 	Font({ name : Str, bytes : List(U8) }),
 	Data({ name : Str, bytes : List(U8) }),
 ]
@@ -149,7 +157,7 @@ kind_of : Str -> Kind
 kind_of = |path| match ending(path).with_ascii_lowercased() {
 	".glb" => Glb
 	".png" => Picture
-	".wav" | ".mp3" | ".ogg" => Sound
+	".wav" | ".flac" | ".mp3" | ".ogg" => Sound
 	".ttf" | ".otf" | ".woff2" => Font
 	_ => Data
 }
@@ -175,7 +183,10 @@ read_source = |{ path, bytes, kind, name }, page, settings| {
 			}
 			Ok(Picture({ name, image: { width, height, id: Files.id_of(bytes), bytes } }))
 		}
-		Sound => Ok(Sound({ name, bytes, ns: Sounds.length_ns(bytes)? }))
+		Sound => {
+			Sounds.check(bytes)?
+			Ok(Sound({ name, bytes }))
+		}
 		Font => Ok(Font({ name, bytes }))
 		Data => Ok(Data({ name, bytes }))
 	}
@@ -262,12 +273,7 @@ assembled = |name, read, page, encoded| {
 			_ => Err({})
 		},
 	)
-	sounds = read.keep_oks(
-		|{ path, asset }| match asset {
-			Sound(s) => Ok({ path, name: s.name, bytes: s.bytes, ns: s.ns })
-			_ => Err({})
-		},
-	)
+	sounds = sounds_of(read)
 	fonts = read.keep_oks(
 		|{ path, asset }| match asset {
 			Font(f) => Ok({ path, name: f.name, bytes: f.bytes })
@@ -282,7 +288,24 @@ assembled = |name, read, page, encoded| {
 	)
 	kinds = encoded_kinds(pools, motions_of(clips.map(|c| { path: c.path, row: c.row }), models.map(|m| { path: m.path, row: m.row })))
 	(f1, blocks) = blocks_of(pools, kinds.map2(encoded, |kind, output| (kind, output)).keep_if(|(_, output)| !output.is_empty()), Files.new(0))
-	(f2, sound_rows) = sounds.fold(
+	texture_count = Sheets.textures(sheets).len()
+	pages_from = |first_sheet| Atlas.pages(pictures.map(|p| p.image), page.to_u64(), first_sheet)
+	picture_count = texture_count + pages_from(0).textures.len()
+	outputs = encoded.drop_first(kinds.len())
+	if outputs.len() != picture_count + sounds.len() {
+		return Err([{ file: "", text: "The encoders have not run for each picture and sound of the pack ${name}." }])
+	}
+	heard = sounds.map2(outputs.drop_first(picture_count), encoded_sound)
+	unheard = heard.keep_oks(
+		|r| match r {
+			Err(problem) => Ok(problem)
+			Ok(_) => Err({})
+		},
+	)
+	if !unheard.is_empty() {
+		return Err(unheard)
+	}
+	(f2, sound_rows) = heard.keep_oks(|r| r).fold(
 		(f1, []),
 		|(f, list), s| {
 			(next, section) = f.raw(s.bytes)
@@ -291,16 +314,11 @@ assembled = |name, read, page, encoded| {
 	)
 	(f3, font_rows) = stored(f2, fonts.map(|f| f.bytes))
 	(f4, data_rows) = stored(f3, data.map(|d| d.bytes))
-	texture_count = Sheets.textures(sheets).len()
-	outputs = encoded.drop_first(kinds.len())
 	broken = |Damaged(id)| [{ file: file_with(read, id), text: "A picture of the file is damaged, or has a form that the encoder does not read." }]
 	textures = sheets.finish(outputs.take_first(texture_count), { first: f4, later: Files.new(if (f4.bytes().is_empty()) 0 else 1) }) ? broken
 	mesh_bytes = textures.files.first.bytes()
-	pages = Atlas.pages(pictures.map(|p| p.image), page.to_u64(), textures.sheets.len().to_u32_wrap())
-	if outputs.len() != texture_count + pages.textures.len() {
-		return Err([{ file: "", text: "The encoder has not run for each picture of the pack ${name}." }])
-	}
-	atlas = Atlas.finish(pages.textures, outputs.drop_first(texture_count), textures.files.later) ? broken
+	pages = pages_from(textures.sheets.len().to_u32_wrap())
+	atlas = Atlas.finish(pages.textures, outputs.take_first(picture_count).drop_first(texture_count), textures.files.later) ? broken
 	model_rows = models.map(
 		|m| match m.group {
 			Ok(g) => { ..m.row, sheet: textures.firsts.get(g) ?? Pack.no_sheet }
@@ -343,7 +361,25 @@ assembled = |name, read, page, encoded| {
 	}
 	match Pack.write_index({ packs: [entry] }) {
 		Err(BadIndex(why)) => Err([{ file: "", text: sentence("the ${why}") }])
-		Ok(_) => Ok({ entry, files: files.map(|f| { path: f.path, bytes: f.bytes }), names, warnings: $warnings })
+		Ok(_) => Ok({ entry, files: files.map(|f| { path: f.path, bytes: f.bytes }), names, warnings: $warnings.concat(heard.keep_oks(|r| r).keep_if(|s| s.warning != "").map(|s| { file: s.path, text: sentence(s.warning) })) })
+	}
+}
+
+sounds_of : List(Read) -> List({ path : Str, name : Str, bytes : List(U8) })
+sounds_of = |read| read.keep_oks(
+	|{ path, asset }| match asset {
+		Sound(s) => Ok({ path, name: s.name, bytes: s.bytes })
+		_ => Err({})
+	},
+)
+
+encoded_sound : { path : Str, name : Str, bytes : List(U8) }, List(U8) -> Try({ path : Str, bytes : List(U8), ns : U64, warning : Str }, Bake.Problem)
+encoded_sound = |{ path, bytes, name: _ }, output| {
+	made = if (output.is_empty()) Sounds.length_ns(bytes).map_ok(|ns| { bytes, ns, warning: "" }) else Encode.sound_of(output)
+	match made {
+		Ok(s) => Ok({ path, bytes: s.bytes, ns: s.ns, warning: s.warning })
+		Err(Refused(why)) => Err({ file: path, text: sentence(why) })
+		Err(Broken) => Err({ file: path, text: "The output of the encoder of sounds is broken." })
 	}
 }
 
@@ -575,6 +611,10 @@ floats = |list| list.join_map(|x| le32(x.to_bits()))
 test_png : U8 -> List(U8)
 test_png = |shade| Png.encode({ width: 4, height: 4, rgba: List.repeat(shade, 64) })
 
+# A WAV file of 8 kHz with `size` bytes of silence in 16 bits.
+test_wav : U32 -> List(U8)
+test_wav = |size| "RIFF....WAVEfmt ".to_utf8().concat([16.U32, 0x0001_0001, 8000, 16000, 0x0010_0002].join_map(le32)).concat("data".to_utf8()).concat(le32(size)).concat(List.repeat(0, size.to_u64()))
+
 # The binary parts of `hero`, in the order of its buffer views.
 hero_parts : List(List(U8))
 hero_parts = [
@@ -703,6 +743,30 @@ expect {
 		and p.entry.sheets.join_map(|s| s.variants.join_map(|v| v.layers.map(|l| (body_of(p, l), l.codec, l.size)))) == [([2], Packed, 84), ([3], Packed, 84), ([4], Packed, 64)]
 }
 
+# Each sound is a run with its quality, behind those of the pictures. Its output goes into the pack, or the file
+# where the output is empty.
+expect {
+	second = test_wav(8000)
+	input : Bake.Input
+	input = {
+		name: "yard",
+		folder: "art/yard",
+		files: [{ path: "art/yard/boom.wav", bytes: test_wav(16000) }, { path: "art/yard/coin.png", bytes: test_png(7) }, { path: "art/yard/tick.flac", bytes: second }],
+		options: { sounds: [{ file: "art/yard/tick.flac", quality: High }] },
+	}
+	reply = |form, text| [form, 5, 2, text.count_utf8_bytes().to_u32_wrap()].join_map(le32).concat(text.to_utf8())
+	picture = [0, 0, 0, 0, 1]
+	said = |outputs| problem_of(Bake.pack(input, outputs))
+	p = Bake.pack(input, [picture, reply(2, "it is loud").concat([1, 2, 3]), []])?
+	Bake.runs(input).map(|r| (r.tool, r.args)) == [("boink-pack", ["picture", "pixels"]), ("boink-sound", ["normal"]), ("boink-sound", ["high"])]
+		and Bake.runs(input).last().map_ok(|r| r.input) == Ok(second)
+		and p.entry.sounds.map(|s| (body_of(p, s.section), s.ns, s.mode)) == [([1, 2, 3], 8_589_934_597, Memory), (second, 500_000_000, Memory)]
+		and p.warnings == [{ file: "art/yard/boom.wav", text: "It is loud." }]
+		and said([picture, reply(0, "it has no sound"), []]) == "art/yard/boom.wav: It has no sound."
+		and said([picture, [1], []]).starts_with("art/yard/boom.wav: The output")
+		and said([picture, []]).contains("have not run") and said([picture]).contains("have not run") and said([picture, [], [], []]).contains("have not run")
+}
+
 # A damaged picture names its file, and a picture without an output is no pack.
 expect {
 	input : Bake.Input
@@ -711,7 +775,7 @@ expect {
 	good = [0, 0, 0, 0, 1]
 	said : List(List(U8)) -> Str
 	said = |outputs| problem_of(Bake.pack(input, [[], []].concat(outputs)))
-	said([good, [0, 0, 0, 0], good]).starts_with("art/yard/hero.glb: A picture") and said([good, good, [0, 0, 0, 0]]).starts_with("art/yard/coin.png: A picture") and said([good, good]).contains("has not run") and said([]).contains("has not run")
+	said([good, [0, 0, 0, 0], good]).starts_with("art/yard/hero.glb: A picture") and said([good, good, [0, 0, 0, 0]]).starts_with("art/yard/coin.png: A picture") and said([good, good]).contains("have not run") and said([]).contains("have not run")
 }
 
 # The runs of the encoders: the model with its 4 vertices and 6 indices, steps of 4 for its positions, 10 bits

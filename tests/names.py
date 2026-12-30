@@ -26,7 +26,7 @@ EXAMPLES |= {"RPAK", "RSAV", "List.with_capacity", "Lint.system", "Lint.gpu"}
 # Files that a build or a user writes, or that lie in another project, so neither repository has them.
 MADE = {"dist/VERSION", "roc-boink/rocco", "DIR2", "Knight.glb", "Font.ttf", "ui/Main", "0_0.png", "X_Z.png"}
 MADE |= {"addons/kaykit_character_pack_adventures/Characters/gltf/Knight.glb"}
-MADE |= {"art/castle/walls/brick.glb", "art/coin.png", "art/hero/hero.glb", "art/vale/ground.png"}
+MADE |= {"art/castle/walls/brick.glb", "art/coin.png", "art/music.flac", "art/hero/hero.glb", "art/vale/ground.png"}
 
 
 def git_files(root):

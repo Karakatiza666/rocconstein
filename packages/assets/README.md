@@ -171,7 +171,7 @@ A `Packed` section starts with one byte for the kind of the coder and one byte f
 | 3 | a picture without loss |
 | 4 | vertices and indices |
 | 5 | joints and keys |
-| 6 | sound |
+| 6 | not used: a sound is an audio file, see below |
 | 7 | heights of a terrain |
 
 The sections of kind 4 for `Vertices`, `Skinned` and `Indices` of a pack overlap: each vertex block needs the triangles, so it lies around the section of the indices, and the file has the triangles once. Each section still decodes without the others.
@@ -256,7 +256,7 @@ Lod is `first_index` (`u32`, in the `Indices` block), `index_count` (`u32`) and 
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| section | Section | An audio file |
+| section | Section | A WAV, MP3 or Ogg Vorbis file, or an Opus sound in the form of `hostlib/opus/slice.zig` of roc-boink |
 | ns | `u64` | Length in nanoseconds |
 | streamed | `flag` | 0: decoded into memory, 1: streamed |
 

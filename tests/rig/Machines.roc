@@ -65,7 +65,7 @@ Machines :: [].{
 	## A door with a second leaf, for a save of `door`.
 	wide_door : Rig.Built(Machines.State)
 	wide_door = Rig.new({}).parts([
-		Part.box(1, 1, 0.1).on(0, 1, 4).slide(X, reach).limits(-3, 3).named(Ref.of("new")),
+		Part.box(1, 1, 0.1).on(0, 1, 4).slide(X, reach).limits(-3, 3).speed(0.5).named(Ref.of("new")),
 		Part.box(1, 1.5, 0.1).on(0, 1.5, 0).slide(X, open).limits(-1, 0).speed(1).named(names.leaf),
 	]).build()
 
@@ -77,10 +77,10 @@ Machines :: [].{
 	comb = |n, bodies| {
 		part = |i| if (i < bodies) Part.box(0.1, 0.5, 0.1) else Part.new({})
 		arm = |first, count| {
-			links = List.repeat({}, count - 1).map_with_index(|_, k| part(first + k + 1).on(0, 0.5, 0).hinge(X, luff).speed(0.2).centre(0, 0.5, 0))
-			whole = links.fold_rev(Part.new({}), |link, inner| link.parts([inner]))
+			link = |k| part(first + k).on(0, 0.5, 0).hinge(X, luff).speed(0.2).centre(0, 0.5, 0)
+			whole = List.repeat({}, count - 2).map_with_index(|_, k| link(k + 1)).fold_rev(link(count - 1), |outer, inner| outer.parts([inner]))
 			part(first).on((first // 8).to_f32() - (n // 16).to_f32(), 0, 20).hinge(Y, slew).speed(0.6).centre(0, 0.5, 0).parts([whole])
 		}
-		Rig.new({}).parts(List.repeat({}, n // 8).map_with_index(|_, i| arm(i * 8, 7))).build()
+		Rig.new({}).parts(List.repeat({}, n // 8).map_with_index(|_, i| arm(i * 8, 8))).build()
 	}
 }

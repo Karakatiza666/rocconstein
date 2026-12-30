@@ -26,7 +26,7 @@ import yard.Yard
 # | --- | --- | --- |
 # | 0 | rig | a step of a game with one rig of `n` parts in arms of 8. All parts turn, and 1,000 of them have a body |
 # | 1 | copies | the same with a door for each 4 of `n`, all by one phase, that open and shut |
-# | 2 | draw | the looks and places of a rig of `n` parts, between two steps |
+# | 2 | draw | the looks and places of a rig of `n` parts and of a crane with a slack rope, between two steps |
 # | 3 | pass | `Rig.Built.step` alone for `n` parts with no body |
 
 Model : { state : Yard.State, events : List(Phys.Event), now : U64, comb : Rig.Built(Machines.State), sheet : List(F32), n : U64, rules : Box(Rules) }
@@ -39,11 +39,12 @@ main = App.{ cases: 4, init, turn }
 
 init : U64, U64 -> Model
 init = |case, n| {
-	comb = Machines.comb(if (case == 1) 8 else n, if (case == 0) 1000 else 0)
+	comb = Machines.comb(if (case == 1) 8 else n, if (case == 0) 1000 else if (case == 2) n else 0)
 	world = Yard.new(Phys.config(4096), comb, Phys.identity, [])
-	doors = if (case == 1) List.repeat({}, n // 4).map_with_index(|_, i| Machines.door.start({ ..Phys.identity, x: (i % 50).to_f32() * 5, y: 10, z: (i // 50).to_f32() }, Machines.home)) else []
+	crane = Machines.crane.start(Phys.identity, { ..Machines.home, reach: -1 })
+	doors = if (case == 1) List.repeat({}, n // 4).map_with_index(|_, i| Machines.door.start({ ..Phys.identity, x: (i % 50).to_f32() * 5, y: 10, z: (i // 50).to_f32() }, Machines.home)) else if (case == 2) [crane] else []
 	user = { ..world, doors, door_goals: doors.map(|_| Machines.home) }
-	{ state: Game.start(Yard.rules(comb), user), events: List.with_capacity(1024), now: 1000000000, comb, sheet: List.with_capacity(2 * n + 2), n, rules: Box.box(Yard.rules(comb)) }
+	{ state: Game.start(Yard.rules(comb), user), events: List.with_capacity(1024), now: 1000000000, comb, sheet: List.with_capacity(2 * n + 32), n, rules: Box.box(Yard.rules(comb)) }
 }
 
 turn : Model, U64 -> Model
@@ -55,7 +56,11 @@ turn = |m, case| match case {
 
 pictured : Model -> Model
 pictured = |{ state, events, now, comb, sheet, n, rules }| {
-	sheet2 = comb.scenery(state.user.rig, 0.5, sheet.clear(), |l, _, at| l.append(at.x))
+	parts = comb.scenery(state.user.rig, 0.5, sheet.clear(), |l, _, at| l.append(at.x))
+	sheet2 = Machines.crane.scenery_all(state.user.doors, 0.5, parts, |l, _, at| l.append(at.y))
+	if sheet2.len() < n + 4 {
+		crash "a part has no look"
+	}
 	{ state, events, now, comb, sheet: sheet2, n, rules }
 }
 

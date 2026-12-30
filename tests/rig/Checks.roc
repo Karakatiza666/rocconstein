@@ -85,9 +85,10 @@ expect {
 	half.user.sim.pose(id) == Ok(Machines.crane.pose(half.user.rig, Machines.names.boom))
 }
 
-# The boom goes through the wall at x = 1.8, and its own parts overlap: nothing stops it.
+# The platform goes through the middle of the wall at x = 1.8, 3 m above the floor, and the parts of
+# the crane overlap: nothing stops it.
 expect {
-	after = run(Machines.crane, begin(Machines.crane, Phys.identity, []), 121, out_there)
+	after = run(Machines.crane, begin(Machines.crane, { ..Phys.identity, z: -4.5 }, []), 121, { ..out_there, reach: 0 })
 	after.user.begun > 0 and near(Machines.crane.reached(after.user.rig, Machines.home).slew, 1.2, 0.001)
 }
 
@@ -110,7 +111,10 @@ leaf_x = |built, state| built.pose(state.user.rig, Machines.names.leaf).x
 # A crate that can slide is pushed: the door shuts.
 expect {
 	shut = run(Machines.door, opened(Machines.door, [Yard.crate(0.3, 0.2, 0.3, 0)]), 150, Machines.home)
+	# The door that has opened again touches nothing.
+	free = run(Machines.door, shut, 60, door_open)
 	near(leaf_x(Machines.door, shut), 0, 0.001) and Yard.place(shut.user, 0).x > 1.25
+		and shut.user.rig.touches.len() > 0 and free.user.rig.touches.all(|t| t.y < 0)
 }
 
 # A crate of 1.2 m between the leaf and the wall has no way out. The door stops at it, over and
@@ -236,7 +240,7 @@ expect {
 	again = loaded(Machines.crane, before, Save.write_game(sections({}), before))
 	next = Yard.run(rules, again, 2, busy)
 	place = |state| Machines.crane.pose(state.user.rig, Machines.names.platform)
-	!again.user.sim.resumed() and place(again) == place(before) and near(place(next).x, place(before).x, 0.12)
+	!again.user.sim.resumed() and bodies_in(next) == bodies_in(before) and place(again) == place(before) and near(place(next).x, place(before).x, 0.12)
 		and Machines.crane.body(again.user.rig, Machines.names.boom) == Err(Waits) and Machines.crane.body(next.user.rig, Machines.names.boom).is_ok()
 }
 

@@ -37,6 +37,9 @@ Session :: { docs : List(Document), tabs : List(Str), active : Str, past : List(
 	active : Session -> Try(Document, [NotOpen])
 	active = |s| s.document(s.active)
 
+	active_path : Session -> Str
+	active_path = |s| s.active
+
 	tabs : Session -> List(Str)
 	tabs = |s| s.tabs
 
@@ -48,9 +51,9 @@ Session :: { docs : List(Document), tabs : List(Str), active : Str, past : List(
 	}
 
 	## Adds a file that was just read and shows it. A file that is open keeps its text.
-	open : Session, Str, Str, { is_read_only : Bool } -> Session
-	open = |s, path, text, how| {
-		docs = if (s.document(path).is_ok()) s.docs else s.docs.append(Document.open(path, text, how))
+	open : Session, Str, Str, Document.Access -> Session
+	open = |s, path, text, access| {
+		docs = if (s.document(path).is_ok()) s.docs else s.docs.append(Document.open(path, text, access))
 		{ ..s, docs }.show(path)
 	}
 
@@ -318,11 +321,8 @@ items_of = |d|
 count : U64 -> List(U64)
 count = |n| List.repeat({}, n).map_with_index(|_, i| i)
 
-writable : { is_read_only : Bool }
-writable = { is_read_only: Bool.False }
-
 two : Session
-two = Session.new({}).open("a.rocl", "a = 1\n", writable).open("b.roc", "b = 1\n", writable)
+two = Session.new({}).open("a.rocl", "a = 1\n", Writable).open("b.roc", "b = 1\n", Writable)
 
 insert : U64, Str -> Editor.Edit
 insert = |at, added| { at, removed: "", added }
@@ -362,7 +362,7 @@ expect {
 # The history stays after a save, and the limit drops the oldest steps.
 expect two.typed("b.roc", insert(5, "2")).saved("b.roc", "b = 12\n").undo().did == Did("typing in b.roc")
 expect {
-	s = Session.with_limit(1000).open("b.roc", "", writable)
+	s = Session.with_limit(1000).open("b.roc", "", Writable)
 	full = count(20).fold(s, |now, _| now.pause().typed("b.roc", insert(0, "x")))
 	full.past.len() == 4
 }
@@ -389,7 +389,7 @@ expect {
 
 # A click in the outline moves the caret, and the caret says which item is selected.
 expect {
-	s = Session.new({}).open("y.rocl", "y : A\ny = A.new({})\n\tb = A.at(1)\n\tA.at(2)\n", writable)
+	s = Session.new({}).open("y.rocl", "y : A\ny = A.new({})\n\tb = A.at(1)\n\tA.at(2)\n", Writable)
 	clicked = s.select_item("y.rocl", 3)
 	clicked.selected() == Ok({ path: "y.rocl", item: 3 }) and clicked.active().map_ok(|d| d.selection.caret) == Ok(34)
 }

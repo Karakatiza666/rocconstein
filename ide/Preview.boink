@@ -1,0 +1,11 @@
+<script lang="roc" component>
+import session.Session
+
+# The preview of an asset (R6c). README.md, "A new panel", has what it can use.
+Binds : { session : Session }
+</script>
+
+<label id="preview" class="empty">{match session.active() {
+	Ok(d) => "The preview of an asset comes here. Open: ${d.path}"
+	Err(NotOpen) => "The preview of an asset comes here."
+}}</label>

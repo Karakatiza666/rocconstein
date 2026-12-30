@@ -1,0 +1,11 @@
+<script lang="roc" component>
+import session.Session
+
+# The world of the game (R6b). README.md, "A new panel", has what it can use.
+Binds : { session : Session }
+</script>
+
+<label id="world" class="empty">{match session.selected() {
+	Ok(at) => "The world of the game comes here. Selected: item ${at.item.to_str()} of ${at.path}"
+	Err(NoItem) => "The world of the game comes here."
+}}</label>

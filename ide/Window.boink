@@ -1,0 +1,147 @@
+<script lang="roc">
+import core.Ctx
+import dvui.Dvui
+import session.Check
+import session.Outline
+import session.Session
+import "ide.css" as css : Str
+import Command
+import Preview
+import State
+import Work
+import World
+
+Model : {
+	root : Str,
+	files : List(Str),
+	dirs : List(Str),
+	session : Session,
+	lost : List(State.Lost),
+	check : State.Progress,
+	others : List(Check.Report),
+	panes : State.Panes,
+	side : Str,
+	message : Str,
+	stored : Str,
+}
+
+init! : Str, Ctx(Model) => Model
+init! = |args, ctx| {
+	Work.start!(args, ctx)
+	State.new({})
+}
+
+press! : Dvui.KeyEvent, Model, Ctx(Model) => Model
+press! = |event, m, ctx|
+	match Command.of_key(event) {
+		Ok(command) => Work.run!(command, m, ctx)
+		Err(NoCommand) => m
+	}
+
+part : Str -> F64
+part = |event| F64.from_str(event) ?? 0.5
+</script>
+
+<window title={if (root == "") "rocconstein" else "${root} - rocconstein"} size="1280 800" stylesheet={css}>
+	<boink:key event="keydown" on={|e, ctx| model = press!(e, model, ctx)} />
+	<boink:window event="quit" on={|_, ctx| Work.keep_now!(model, ctx)} />
+	<boink:effect key={State.selected_row(session)} do={|ctx| ctx.scroll_to!("#outline", Key(State.selected_row(session)), Nearest)} />
+	{#if root != "" and State.kept_key(session, panes, side, lost) != stored}
+		<boink:every ms="400" on={|_, ctx| Work.keep!(ctx)} />
+	{/if}
+	<column class="panel">
+		<row class="bar">
+			<button id="open" tooltip={Command.hint(OpenFolder)} onclick={|_, ctx| model = Work.run!(OpenFolder, model, ctx)}>{Command.name(OpenFolder)}</button>
+			<button id="save" tooltip={Command.hint(Save)} onclick={|_, ctx| model = Work.run!(Save, model, ctx)}>{Command.name(Save)}</button>
+			<button id="undo" tooltip={Command.hint(Undo)} onclick={|_, ctx| model = Work.run!(Undo, model, ctx)}>{Command.name(Undo)}</button>
+			<button id="redo" tooltip={Command.hint(Redo)} onclick={|_, ctx| model = Work.run!(Redo, model, ctx)}>{Command.name(Redo)}</button>
+			<button id="check" tooltip={Command.hint(Check)} onclick={|_, ctx| model = Work.run!(Check, model, ctx)}>{Command.name(Check)}</button>
+			<label id="message" class="message" wrap="ellipsis">{message}</label>
+		</row>
+		{#if !lost.is_empty()}
+			<row class="notice">
+				<label id="lost">{State.lost_text(lost)}</label>
+				<button id="restore" onclick={|_, ctx| Work.restore!(ctx)}>Restore</button>
+				<button id="forget" onclick={|_| lost = []}>Delete the copy</button>
+			</row>
+		{/if}
+		<split axis="y" width="fill" height="fill" value={panes.upper.to_str()} onchange={|e| panes.upper = part(e)}>
+			<split axis="x" width="fill" height="fill" value={panes.left.to_str()} onchange={|e| panes.left = part(e)}>
+				<split axis="y" width="fill" height="fill" value={panes.files.to_str()} onchange={|e| panes.files = part(e)}>
+					<column class="panel">
+						<label class="title">Files</label>
+						<scroll axis="y">
+							<column id="files" class="list">
+								{#each State.files_shown(files, session) as file (file.path)}
+									<button class="line file" class:active={file.is_active} onclick={|_, ctx| Work.open!(file.path, ctx)}>{file.name}{if (file.is_unsaved) " *" else ""}</button>
+								{/each}
+							</column>
+						</scroll>
+					</column>
+					<column class="panel">
+						<label class="title">Outline</label>
+						<scroll id="outline" axis="y">
+							{#each State.outline(session) as row (row.key) lazy={{ initial: 40 }}}
+								<button class="line item" class:active={row.is_selected} class:broken={row.is_broken} onclick={|_, ctx| {
+									session = session.select_item(session.active_path(), row.item)
+									ctx.focus!("#editor")
+								}}>{row.title}</button>
+							{/each}
+						</scroll>
+					</column>
+				</split>
+				<split axis="x" width="fill" height="fill" value={panes.center.to_str()} onchange={|e| panes.center = part(e)}>
+					<column class="panel">
+						<row id="tabs" class="tabs">
+							{#each State.tabs(session) as tab (tab.path)}
+								<row class="tab" class:active={tab.is_active}>
+									<button class="show" tooltip={tab.path} onclick={|_, ctx| Work.open!(tab.path, ctx)}>{tab.name}{if (tab.is_unsaved) " *" else ""}</button>
+									<button class="close" a11y="Close {tab.name}" onclick={|_| session = session.close_tab(tab.path)}>x</button>
+								</row>
+							{/each}
+						</row>
+						{#if State.outside(session) != Same}
+							<row class="notice">
+								<label id="outside">{State.outside_text(session)}</label>
+								{#if State.outside(session) != Removed}
+									<button id="take" onclick={|_| session = session.take_disk(session.active_path())}>Take the text of the disk</button>
+								{/if}
+								<button id="keep" onclick={|_| session = session.keep_mine(session.active_path())}>Keep mine</button>
+							</row>
+						{/if}
+						{#if session.active_path() == ""}
+							<label id="empty" class="empty">{if (root == "") "Open the folder of a game." else "Open a file from the list."}</label>
+						{:else}
+							<code_editor id="editor" a11y="Text of the file" width="fill" height="fill" autofocus
+								value={State.text(session)} onedit={|e| session = session.typed(session.active_path(), e)}
+								selection={Dvui.selection_wire(State.selection(session))} onselect={|e| session = session.select(session.active_path(), e)}
+								spans={State.spans(session)} marks={State.marks(session)} indent={State.indent(session)} />
+						{/if}
+					</column>
+					<column class="panel">
+						<row id="sides" class="tabs">
+							<row class="tab" class:active={side == "world"}><button id="show-world" onclick={|_, ctx| model = Work.run!(ShowWorld, model, ctx)}>World</button></row>
+							<row class="tab" class:active={side == "preview"}><button id="show-preview" onclick={|_, ctx| model = Work.run!(ShowPreview, model, ctx)}>Preview</button></row>
+						</row>
+						{#if side == "preview"}
+							<Preview bind:session={session} />
+						{:else}
+							<World bind:session={session} />
+						{/if}
+					</column>
+				</split>
+			</split>
+			<column class="panel">
+				<label id="summary" class="title">{State.summary(session, others, check)}</label>
+				<scroll axis="y">
+					<column id="problems" class="list">
+						{#each State.problems(session, others) as problem (problem.key)}
+							<button class="line problem" class:broken={problem.is_error} class:old={problem.is_old} tooltip={problem.message} onclick={|_, ctx| Work.go_to!(problem, ctx)}>{State.problem_text(problem)}</button>
+						{/each}
+					</column>
+				</scroll>
+			</column>
+		</split>
+		<row class="bar"><label id="place">{State.place(session)}</label></row>
+	</column>
+</window>

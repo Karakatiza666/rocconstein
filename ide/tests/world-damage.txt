@@ -1,0 +1,64 @@
+# Another program damages the file while drags run. The text of the author stays until he takes the
+# other one, and then the last good world stays.
+until 5000 expect count .file 6
+click text "Yard.rocl"
+until 5000 expect count #editor 1
+click text "    bench"
+until 20000 expect count #note 1
+key f6
+wait 600
+key alt+three
+wait 600
+drag #world 137 249 27 249
+key f9
+drag #world 27 249 87 249
+drag #world 87 249 27 249
+drag #world 27 249 87 249
+drag #world 87 249 27 249
+drag #world 27 249 87 249
+drag #world 87 249 27 249
+drag #world 27 249 87 249
+drag #world 87 249 27 249
+drag #world 27 249 87 249
+drag #world 87 249 27 249
+drag #world 27 249 87 249
+drag #world 87 249 27 249
+drag #world 27 249 87 249
+drag #world 87 249 27 249
+drag #world 27 249 87 249
+drag #world 87 249 27 249
+drag #world 27 249 87 249
+drag #world 87 249 27 249
+drag #world 27 249 87 249
+drag #world 87 249 27 249
+drag #world 27 249 87 249
+drag #world 87 249 27 249
+drag #world 27 249 87 249
+drag #world 87 249 27 249
+drag #world 27 249 87 249
+drag #world 87 249 27 249
+drag #world 27 249 87 249
+drag #world 87 249 27 249
+drag #world 27 249 87 249
+drag #world 87 249 27 249
+drag #world 27 249 87 249
+drag #world 87 249 27 249
+drag #world 27 249 87 249
+drag #world 87 249 27 249
+drag #world 27 249 87 249
+drag #world 87 249 27 249
+drag #world 27 249 87 249
+drag #world 87 249 27 249
+drag #world 27 249 87 249
+drag #world 87 249 27 249
+until 5000 expect count #outside 1
+expect text ".tab.active .show" "Yard.rocl *"
+expect text #place "Yard.rocl:18:41"
+expect count #trouble 0
+click #take
+until 9000 expect count #trouble 1
+drag #world 27 249 87 249
+expect text ".tab.active .show" "Yard.rocl"
+key ctrl+z
+expect text ".tab.active .show" "Yard.rocl *"
+until 9000 expect count #trouble 0

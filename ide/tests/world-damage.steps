@@ -1,0 +1,1 @@
+sleep 1; printf 'yard : Level(Kind)\nyard = Level.new({\n' > Yard.rocl; cp Yard.rocl .damaged

@@ -38,6 +38,7 @@ State :: [].{
 		panes : Panes,
 		side : Str,
 		world : Scene.World,
+		outline : List(Outline.Row),
 		preview : Previews.State,
 		packs : Packs,
 		message : Str,
@@ -75,6 +76,7 @@ State :: [].{
 		panes: { left: 0.18, files: 0.4, center: 0.6, upper: 0.78 },
 		side: "world",
 		world: Scene.world({}),
+		outline: [],
 		preview: Previews.start,
 		packs: { names: [], trouble: "", branches: [] },
 		message: "",
@@ -153,6 +155,10 @@ State :: [].{
 
 	selected_row : Session -> Str
 	selected_row = |session| session.selected().map_ok(|at| at.item.to_str()) ?? ""
+
+	## Changes when `outline` does.
+	outline_key : Session -> Str
+	outline_key = |session| session.active().map_ok(|d| "${d.path} ${d.revision.to_str()}") ?? ""
 
 	outline : Session -> List(Outline.Row)
 	outline = |session| session.active().map_ok(|d| d.outline) ?? []

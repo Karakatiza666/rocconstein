@@ -1,0 +1,2 @@
+# No drag wrote to the damaged file.
+cmp Yard.rocl .damaged

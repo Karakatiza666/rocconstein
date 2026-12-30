@@ -77,12 +77,6 @@ show_level! = |side, _, world| {
 			<button id="marks" tooltip="Show or hide the markers and labels (F7)" onclick={|_| world.panel = world.panel.with_marks(!world.panel.are_marks_on)}>{if (world.panel.are_marks_on) "Labels on" else "Labels off"}</button>
 			<button id="snap" tooltip="The step of a drag" onclick={|_| world.panel = world.panel.with_snap(next_snap(world.panel.snap))}>{snap_name(world.panel.snap)}</button>
 		</row>
-		{#if world.panel.status() != ""}
-			<button id="trouble" class="sentence" onclick={|_| {
-				session = go(session, world.panel.trouble_note())
-				world.panel = world.panel.jumped()
-			}}>{world.panel.status()}</button>
-		{/if}
 	{/if}
 	<canvas id="world" class="world" gpu={Scene.canvas} a11y={if (is_level(world)) "The world of the level" else "The asset"} shapes={if (is_level(world)) Dvui.shapes_wire(world.panel.shapes(session)) else ""}
 		onpointerdown|capture={|e| if is_level(world) {
@@ -92,8 +86,11 @@ show_level! = |side, _, world| {
 		}}
 		onpointermove={|e| if is_level(world) {
 			(panel, moved) = world.panel.pointed(session, point(e))
+			# A write of the session refreshes the whole text.
+			if world.panel.is_dragging() {
+				session = moved
+			}
 			world.panel = panel
-			session = moved
 		} else {
 			world.focus = Scene.pointed(world.focus, point(e))
 		}}
@@ -116,10 +113,19 @@ show_level! = |side, _, world| {
 		} else {
 			world.focus = Scene.zoomed(world.focus, e.dy.to_f32_wrap() / 40)
 		}} />
-	{#if side == "world" and note(world.panel, session) != ""}
-		<button id="note" class="sentence" onclick={|_| {
-			session = go(session, world.panel.note(session))
-			world.panel = world.panel.jumped()
-		}}>{note(world.panel, session)}</button>
+	{#if side == "world"}
+		{#if world.panel.trouble_note().is_ok()}
+			<button id="trouble" class="sentence" onclick={|_| {
+				session = go(session, world.panel.trouble_note())
+				world.panel = world.panel.jumped()
+			}}>{world.panel.status()}</button>
+		{:else if world.panel.status() == "" and note(world.panel, session) != ""}
+			<button id="note" class="sentence" onclick={|_| {
+				session = go(session, world.panel.note(session))
+				world.panel = world.panel.jumped()
+			}}>{note(world.panel, session)}</button>
+		{:else}
+			<label id="status" class="sentence">{world.panel.status()}</label>
+		{/if}
 	{/if}
 </column>

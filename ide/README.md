@@ -1,12 +1,14 @@
 # The IDE of rocconstein
 
-A desktop app for the files of a game: a list of the `.rocl` and `.roc` files, a code editor, an outline of the items, the problems, and places for the world and for a preview of assets. It is built with [Boink](https://github.com/Karakatiza666/roc-boink) on its DVUI platform.
+A desktop app for the files of a game: a list of the sources and the assets, a code editor, an outline of the items, the problems, the world of a level, and a preview of assets. It is built with [Boink](https://github.com/Karakatiza666/roc-boink) on its DVUI platform.
 
 ```sh
 ide/run.sh path/to/game     # builds the IDE the first time, and opens the folder
 ide/build.sh                # builds it again
 ide/test.sh                 # the tests, with no window
 ```
+
+The world is drawn with the GPU, so the IDE needs a driver for Vulkan. Without one it says so and ends.
 
 `boink check` runs after each save. Without `run.sh`, the IDE looks for `boink` in `PATH`, or takes the path in `BOINK`. `ROC` is the path of the Roc compiler, when `boink` does not find it.
 
@@ -19,7 +21,11 @@ ide/test.sh                 # the tests, with no window
 | `Work.roc` | what reads and writes: files, `boink check`, the watch on the folder, the stored state |
 | `Command.roc` | the list of all commands with their keys |
 | `Window.boink`, `ide.css` | the window |
-| `World.boink`, `Preview.boink` | the panels for the world of the game and for an asset. Both are empty now |
+| `world/` | the package of the world panel: the camera, the handles, what a click hits, and the edit of a drag. It is pure too |
+| `World.boink`, `Scene.roc`, `Rows.roc` | the panel, its picture, and the run of the level with `roc` |
+| `Preview.boink`, `Previews.roc`, `Stands.roc` | the panel for an asset, what it reads from files, and what it draws with the GPU |
+| `Packs.roc` | loads the packs of the game into the library of `Scene.roc`, for both panels |
+| `preview/` | the package of the preview: what the panel is about, the bitmaps, the names in the packs and the facts of a shader. It is pure too |
 
 ## Rules of the text
 
@@ -28,9 +34,52 @@ ide/test.sh                 # the tests, with no window
 - No text is lost. A closed tab keeps its text. 400 ms after an edit, a copy of all unsaved text goes to the data folder of the app, and the next start offers it. A save first reads the file, and does not write over a change of another program.
 - Two windows on one folder share that copy, so the last one that writes it wins. Open a folder once.
 
+## The world
+
+The panel shows the level of the active `.rocl` file: the constant with the type `Level.Built(...)`, else the first one with the type `Level(...)`. When a file without a level is active, the last level stays.
+
+| To | Do |
+| --- | --- |
+| select an item | click it in the world, in the outline or in the text. All its things get an orange outline |
+| move it | drag a red (x), green (y) or blue (z) handle, or the green square for the ground |
+| turn it | drag the ring. The item needs a `.turn(Y, 0)` in its line |
+| turn the camera | drag beside the things, or with the right button |
+| move the camera | drag with the middle button, or with Shift |
+| come nearer | turn the wheel |
+| look at the selected item | F6, `Go to` |
+| look from the front, the side, the top | Alt+1, Alt+2, Alt+3 |
+| hide the markers and the names | F7 |
+| change the grid: 0.5, 1, off, 0.1 | the button `Grid` |
+
+- A drag writes only the numbers of the `.at` or the `.turn` of that line, and it is one step to undo. The caret goes to the number.
+- One line can make many things. An item in a `for` has gray handles, and a sentence says which line to change, as in "`post` is in the `for` of line 29. Change line 31 to move it." The same holds for a part of a prefab, for an item with no `.at`, and for a number that is code, as `.at(x, 0, 3)`. A click on the sentence goes to that place.
+- A level with 1,000 lines still moves, but a frame of a drag can take 45 ms. 1,000 things of one `for` stay under 33 ms.
+- Things move at once, also at an undo and while you type a number. 100 ms after the last edit, `roc` computes the level again, with the texts of the editor. Its files are in `.boink/world` of the game.
+- While the text has an error, the last good world stays, and a sentence names the line. The items that the error does not reach still move.
+- The IDE does not have the code of the game, so it cannot ask how a `Kind` looks. A thing shows its own `Look`, else the shape of its body. A body of a kind has a color of that kind, and a thing with no shape is a dot with an arrow. The names of the kinds and of the items are beside them.
+- The level runs with the packages in the header of `app.roc` or `main.roc` beside it. `save` must be one of them.
+
+## The preview
+
+The panel shows the asset file that you click in the list, else the asset that the selected item names, as `Props.crate`, else the prefab that it calls.
+
+| Kind | What the panel shows |
+| --- | --- |
+| `.png`, `.jpg` | the picture, its size, and squares behind its transparent parts. A small picture grows and a large one shrinks in whole steps |
+| `.ttf`, `.otf`, `.woff2` | lines of text in three sizes |
+| `.wav`, `.ogg`, `.mp3`, `.flac` | the length, and a button that plays it |
+| `.wgsl` | the entry points and the bindings, and what the compiler of the GPU says, 300 ms after the last edit. The text is in the editor |
+| `.glb` | the model on the GPU. A file with more models or with clips has a button for each. Drag to turn it, use the wheel to come nearer |
+| a call as `hut(4)` in a level | the things of the prefab with these arguments |
+
+- Models come from the packs that `boink check` leaves in `.boink/app` of the game, so the panel shows what the game gets, and needs one check first (F9). The world panel draws the models of the same packs.
+- A file that changes on the disk shows anew. A change of a file in the packs also starts a check.
+- A damaged file shows a sentence with its name and the reason.
+- Other threads read and decode, and the window gets a bitmap of at most 384 pixels on a side. Files above 256 MB have no preview.
+
 ## A new panel
 
-A panel is a component with the bind `session`, which it reads and writes (`session = session.select_item(path, item)`). `World.boink` and `Preview.boink` are the places for the first two. It needs no change of the other panels.
+A panel is a component with the bind `session`, which it reads and writes (`session = session.select_item(path, item)`). It needs no change of the other panels.
 
 | A panel wants | Call |
 | --- | --- |

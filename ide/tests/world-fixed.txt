@@ -1,0 +1,25 @@
+# What one number cannot move: a sentence says which line to change, and a click on it goes there.
+until 5000 expect count .file 6
+click text "Yard.rocl"
+until 5000 expect count #editor 1
+click text "        post"
+until 20000 expect text #note "`post` is in the `for` of line 29. Change line 31 to move it."
+key alt+three
+wait 600
+key f6
+wait 600
+drag #world 137 249 27 249
+drag #world 175 217 115 157
+expect text ".tab.active .show" "Yard.rocl"
+click #note
+expect text #place "Yard.rocl:31:27"
+# The editor has the focus: the author types the change.
+write "1 + "
+expect text #place "Yard.rocl:31:31"
+expect text ".tab.active .show" "Yard.rocl *"
+key ctrl+z
+expect text ".tab.active .show" "Yard.rocl"
+click text "    lamp"
+expect text #note "`lamp` is a part of `hut`. Change line 11 to move it in each `hut`."
+click #note
+expect text #place "Yard.rocl:11:35"

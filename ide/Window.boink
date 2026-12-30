@@ -4,6 +4,7 @@ import dvui.Dvui
 import dvui.Theme
 import session.Check
 import session.Outline
+import session.Outline
 import session.Session
 import "ide.css" as css : Str
 import Command
@@ -25,6 +26,7 @@ Model : {
 	panes : State.Panes,
 	side : Str,
 	world : Scene.World,
+	outline : List(Outline.Row),
 	preview : Previews.State,
 	packs : State.Packs,
 	message : Str,
@@ -71,6 +73,10 @@ part = |event| F64.from_str(event) ?? 0.5
 	<boink:key event="shortcut" keys="ctrl+1" on={|_, ctx| model = press!("ctrl+1", model, ctx)} />
 	<boink:key event="shortcut" keys="ctrl+2" on={|_, ctx| model = press!("ctrl+2", model, ctx)} />
 	<boink:window event="quit" on={|_, ctx| Work.keep_now!(model, ctx)} />
+	<boink:effect key={State.outline_key(session)} at={outline} run={|_, rows| {
+		rows.write!(|_| State.outline(session))
+		Ok({})
+	}} />
 	<boink:effect key={State.selected_row(session)} do={|ctx| ctx.scroll_to!("#outline", Key(State.selected_row(session)), Nearest)} />
 	{#if root != "" and State.kept_key(session, panes, side, lost) != stored}
 		<boink:every ms="400" on={|_, ctx| Work.keep!(ctx)} />
@@ -108,7 +114,7 @@ part = |event| F64.from_str(event) ?? 0.5
 						<label class="title">Outline</label>
 						<scroll id="outline" axis="y">
 							<column class="list">
-								{#each State.outline(session) as row (State.row_key(row)) lazy={{ initial: 40 }}}
+								{#each outline as row (State.row_key(row)) lazy={{ initial: 40 }}}
 									<row class="line item" class:active={State.row_key(row) == State.selected_row(session)} class:broken={row.is_broken} onclick={|_, ctx| {
 										preview.chosen.path = ""
 										session = session.select_item(session.active_path(), row.item)

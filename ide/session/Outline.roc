@@ -33,7 +33,7 @@ Outline :: [].{
 	at : Doc, U64 -> Try(U64, [NoItem])
 	at = |doc, caret| {
 		items = Doc.items(doc)
-		var $found = items.find_last_index(|i| i.at <= caret) ?? 0
+		var $found = last_before(items, caret)
 		var $steps = 0
 		while $steps < items.len() {
 			match items.get($found) {
@@ -60,6 +60,23 @@ Outline :: [].{
 	## The place of the first character of an item.
 	start : Doc, U64 -> Try(U64, [NoItem])
 	start = |doc, index| Doc.items(doc).get(index).map_ok(|i| i.at + i.piece.head).map_err(|_| NoItem)
+}
+
+# The last item that starts at or before the caret, else 0. The rows of the outline ask for it in
+# each refresh, so it halves the list.
+last_before : List(Doc.Item), U64 -> U64
+last_before = |items, caret| {
+	var $low = 0
+	var $high = items.len()
+	while $low + 1 < $high {
+		middle = ($low + $high) // 2
+		if (items.get(middle).map_ok(|i| i.at) ?? 0) <= caret {
+			$low = middle
+		} else {
+			$high = middle
+		}
+	}
+	$low
 }
 
 is_shown : Scan.Kind -> Bool
@@ -100,3 +117,11 @@ expect [3, 13, 18, 46, 75].map(
 		).piece.name,
 	),
 ) == [Err(NoItem), Ok("hut"), Ok("hut"), Ok("lamp"), Ok("")]
+
+# The same item as a walk over all of them, at each byte, also of a list with one item and of none.
+expect ["", "import a.B\n", "hut : B\nhut = B.new({})\n", Str.from_utf8_lossy(Doc.bytes(yard))].all(
+	|text| {
+		items = Doc.items(Doc.read(text))
+		List.repeat({}, text.count_utf8_bytes() + 2).map_with_index(|_, i| i).all(|caret| last_before(items, caret) == (items.find_last_index(|i| i.at <= caret) ?? 0))
+	},
+)

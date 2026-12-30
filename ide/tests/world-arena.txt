@@ -1,0 +1,14 @@
+# The arena of prophunt3d: one item over three lines, and things of a `for` with an `if`.
+until 5000 expect count .file 6
+click text "Arena.rocl"
+until 5000 expect count #editor 1
+click text "    hunter"
+until 20000 expect text #note "Add `.turn(Y, 0)` in line 26 to turn `hunter` here."
+key f6
+wait 600
+key alt+three
+wait 600
+drag #world 137 249 27 249
+expect text #place "Arena.rocl:26:9"
+key ctrl+s
+until 5000 expect text #message "Saved Arena.rocl"

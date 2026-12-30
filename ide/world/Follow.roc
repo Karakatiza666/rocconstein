@@ -204,3 +204,16 @@ expect {
 	now = Follow.moved(old, level(turned("b = hut(4).at(2, 0, 0).turn(X, 1.5707964)")))
 	now.get(1).map_ok(|s| (round(s.at.x), round(s.at.y), round(s.at.z))) == Ok((2, 0, 2))
 }
+
+# A part moves in the space of its owner, also when the owner is turned: +x of the part is -z here.
+expect {
+	text = |x| "a = Thing.new({}).at(1, 0, 0).turn(Y, 1.5708)\n\tb = Thing.new({}).at(${x}, 0, 0)\n"
+	quarter = Quat.from_axis_angle({ x: 0, y: 1, z: 0 }, 1.5707964)
+	thing = |number, owner, line, pos| { number, owner, line: line.to_u64(), at: Pose.flat({ pos, rot: quarter }), label: "", drawn: Nothing, shape: Ball(1) }
+	old = [thing(0, Level, 1.U32, { x: 1, y: 0, z: 0 }), thing(1, Row(0), 2.U32, { x: 1, y: 0, z: -2 })]
+	at = Follow.moved({ doc: Doc.read(text("2")), shown: old }, Doc.read(text("3"))).get(1).map_ok(|s| s.at)
+	match at {
+		Ok(p) => (p.x - 1).abs() < 0.001 and (p.z + 3).abs() < 0.001
+		Err(_) => False
+	}
+}

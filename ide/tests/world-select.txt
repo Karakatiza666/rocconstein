@@ -1,0 +1,11 @@
+# The text and the world select each other.
+until 5000 expect count .file 6
+click text "Yard.rocl"
+until 5000 expect count #editor 1
+wait 3000
+key alt+three
+wait 600
+# A click is a drag of no way. The purple crate, then a post of the `for`, then the ground.
+drag #world 109 163 109 163
+expect text #place "Yard.rocl:20:2"
+drag #world 183 220 183 220

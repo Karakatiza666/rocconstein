@@ -1,0 +1,40 @@
+# Handles move and turn an item. The camera flies for a moment, so the script waits.
+until 5000 expect count .file 6
+click text "Yard.rocl"
+until 5000 expect count #editor 1
+click text "    bench"
+# The sentence comes with the first world.
+until 20000 expect text #note "Add `.turn(Y, 0)` in line 18 to turn `bench` here."
+key f6
+wait 600
+# From the top: the x of the level goes to the left, the z goes up.
+key alt+three
+wait 600
+drag #world 137 249 27 249
+# The caret is at the number that changed.
+expect text #place "Yard.rocl:18:41"
+key f6
+wait 600
+drag #world 175 217 115 157
+key ctrl+z
+expect text #message "Undo: moved `bench` in Yard.rocl"
+key ctrl+z
+expect text #message "Undo: moved `bench` in Yard.rocl"
+expect text ".tab.active .show" "Yard.rocl"
+key ctrl+shift+z
+key ctrl+shift+z
+# The author adds what the sentence says, and the ring comes.
+click text "    bench"
+key end
+write ".turn(Y, 0)"
+expect count #note 0
+key f6
+wait 600
+# A quarter turn on the ring.
+drag #world 139 181 275 181
+expect text #place "Yard.rocl:18:70"
+key ctrl+z
+expect text #message "Undo: turned `bench` in Yard.rocl"
+key ctrl+shift+z
+key ctrl+s
+until 5000 expect text #message "Saved Yard.rocl"

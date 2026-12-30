@@ -1,0 +1,20 @@
+# An error in the text: the last good world stays, and its items still move.
+until 5000 expect count .file 6
+click text "Yard.rocl"
+until 5000 expect count #editor 1
+click text "    home"
+until 20000 expect count #note 1
+key end
+write ".att(1, 0, 0)"
+until 15000 expect count #trouble 1
+click #trouble
+key ctrl+z
+until 15000 expect count #trouble 0
+click text "    home"
+key end
+write "\n\tx = Thing.wall("
+until 15000 expect count #trouble 1
+click text "    bench"
+key f6
+key alt+three
+wait 600

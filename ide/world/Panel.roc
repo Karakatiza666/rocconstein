@@ -34,6 +34,7 @@ Panel := {
 	path : Str,
 	base : [NoBase, Base({ doc : Doc, rows : List(Shown.Row), shown : List(Shown) })],
 	seen : U64,
+	pairs : List([Now(U64), Gone]),
 	shown : List(Shown),
 	eye : Eye,
 	eyes : List({ path : Str, eye : Eye }),
@@ -70,6 +71,7 @@ Panel := {
 		path: "",
 		base: NoBase,
 		seen: 0,
+		pairs: [],
 		shown: [],
 		eye: Eye.start,
 		eyes: [],
@@ -104,7 +106,7 @@ Panel := {
 			_ => world
 		}
 		match (w.base, document(w, session)) {
-			(Base({ doc, shown, .. }), Ok(d)) if d.revision != w.seen => { ..w, seen: d.revision, shown: Follow.moved({ doc, shown }, d.doc) }
+			(Base({ doc, shown, .. }), Ok(d)) if d.revision != w.seen => { ..w, seen: d.revision, pairs: Follow.pairs(doc, d.doc), shown: Follow.moved({ doc, shown }, d.doc) }
 			_ => w
 		}
 	}
@@ -122,7 +124,7 @@ Panel := {
 			}
 			next = { ..world, base: Base({ doc: news.doc, rows: news.rows, shown }), shown, eye, trouble: NoTrouble }
 			match document(next, session) {
-				Ok(d) => { ..next, seen: d.revision, shown: Follow.moved({ doc: news.doc, shown }, d.doc) }
+				Ok(d) => { ..next, seen: d.revision, pairs: Follow.pairs(news.doc, d.doc), shown: Follow.moved({ doc: news.doc, shown }, d.doc) }
 				Err(NoDocument) => next
 			}
 		}
@@ -166,13 +168,21 @@ Panel := {
 			Still => False
 		}
 
+	## Whether the pointer holds a handle, so that `pointed` can change the text.
+	is_dragging : Panel -> Bool
+	is_dragging = |world|
+		match world.pointer {
+			Drag(_) => True
+			_ => False
+		}
+
 	look : Panel, [Front, Side, Top] -> Panel
 	look = |world, way|
 		world.fly(
 			match way {
-				Front => world.eye.front()
-				Side => world.eye.side()
-				Top => world.eye.top()
+				Front => goal(world).front()
+				Side => goal(world).side()
+				Top => goal(world).top()
 			},
 		)
 
@@ -180,7 +190,8 @@ Panel := {
 	fly_to : Panel, Session -> Panel
 	fly_to = |world, session| {
 		rows = target(world, session).map_ok(|t| t.rows) ?? []
-		if (rows.is_empty()) world.fly(world.eye.fit(world.shown)) else world.fly({ ..world.eye.fit(rows), away: world.eye.fit(rows).away.max(4) })
+		to = goal(world).fit(if (rows.is_empty()) world.shown else rows)
+		world.fly(if (rows.is_empty()) to else { ..to, away: to.away.max(4) })
 	}
 
 	fly : Panel, Eye -> Panel
@@ -309,6 +320,14 @@ Panel := {
 		}
 }
 
+# Where the camera will be: a second command in a flight adds to the first one.
+goal : Panel -> Eye
+goal = |world|
+	match world.flight {
+		Flying({ to, .. }) => to
+		Still => world.eye
+	}
+
 # A flight takes this long.
 flight_seconds : F32
 flight_seconds = 0.25
@@ -321,7 +340,7 @@ opened : Panel, Str -> Panel
 opened = |world, path| {
 	eyes = if (world.path == "") world.eyes else world.eyes.drop_if(|e| e.path == world.path).append({ path: world.path, eye: world.eye })
 	eye = eyes.find_first(|e| e.path == path).map_ok(|e| e.eye) ?? Eye.start
-	{ ..world, path, base: NoBase, seen: 0, shown: [], eye, eyes, flight: Still, pointer: Free(None), trouble: NoTrouble }
+	{ ..world, path, base: NoBase, seen: 0, pairs: [], shown: [], eye, eyes, flight: Still, pointer: Free(None), trouble: NoTrouble }
 }
 
 document : Panel, Session -> Try({ doc : Doc, revision : U64 }, [NoDocument])
@@ -330,6 +349,10 @@ document = |world, session|
 		Ok({ items: Items(doc), revision, .. }) => Ok({ doc, revision })
 		_ => Err(NoDocument)
 	}
+
+# The session can be newer than the panel for one frame.
+pairs_of : Panel, Doc, { doc : Doc, revision : U64 } -> List([Now(U64), Gone])
+pairs_of = |world, old, d| if (d.revision == world.seen) world.pairs else Follow.pairs(old, d.doc)
 
 # The names with the type `Level(..)` or `Level.Built(..)`.
 level_types : Doc -> List({ name : Str, is_built : Bool })
@@ -362,10 +385,11 @@ target = |world, session| {
 		_ => return Err(NoTarget)
 	}
 	item = Doc.items(d.doc).get(at.item).map_err(|_| NoTarget)?
-	name = "`${Words.label(d.doc, item)}`"
+	name = if (item.piece.name == "") "this item" else "`${item.piece.name}`"
+	subject = if (item.piece.name == "") "This item" else name
 	spot = Spot.read(d.doc, at.item)
 	is_level = item.depth == 0 and level_types(d.doc).any(|t| t.name == item.piece.name)
-	rows = match Follow.pairs(base.doc, d.doc).find_first_index(|p| p == Now(at.item)) {
+	rows = match pairs_of(world, base.doc, d).find_first_index(|p| p == Now(at.item)) {
 		Ok(old) if !is_level => rows_of(world, base.doc, old)
 		_ => []
 	}
@@ -381,9 +405,9 @@ target = |world, session| {
 		match (held_by(d.doc, item), spot.place) {
 			(Level, _) if rows.is_empty() => target_of(NoGrips, Silent)
 			(Itself, _) => target_of(NoGrips, Silent)
-			(Loop(for_line), _) => target_of(grips_of(world, rows, spot, False), says("${name} is in the `for` of line ${for_line.to_str()}. Change line ${line(spot_at)} to move it.", spot_at))
-			(Prefab(owner), _) => target_of(grips_of(world, rows, spot, False), says("${name} is a part of `${owner}`. Change line ${line(spot_at)} to move it in each `${owner}`.", spot_at))
-			(Level, NoPlace) => target_of(grips_of(world, rows, spot, False), says("${name} has no `.at(x, y, z)`. Add it in line ${line(code)} to move it here.", item.at + item.piece.end))
+			(Loop(for_line), _) => target_of(grips_of(world, rows, spot, False), says("${subject} is in the `for` of line ${for_line.to_str()}. Change line ${line(spot_at)} to move it.", spot_at))
+			(Prefab(owner), _) => target_of(grips_of(world, rows, spot, False), says("${subject} is a part of `${owner}`. Change line ${line(spot_at)} to move it in each `${owner}`.", spot_at))
+			(Level, NoPlace) => target_of(grips_of(world, rows, spot, False), says("${subject} has no `.at(x, y, z)`. Add it in line ${line(code)} to move it here.", item.at + item.piece.end))
 			(Level, Place(p)) => {
 				grips = grips_of(world, rows, spot, True)
 				names = List.map2(["x", "y", "z"], Spot.args(p), |n, a| (n, a))
@@ -501,7 +525,7 @@ picked = |world, session, at|
 					},
 			)
 			old = Doc.items(base.doc).find_first_index(|i| i.line == hit.1 and i.piece.kind != Annotation)
-			match old.map_ok(|i| Follow.pairs(base.doc, d.doc).get(i)) {
+			match old.map_ok(|i| pairs_of(world, base.doc, d).get(i)) {
 				Ok(Ok(Now(item))) => session.select_item(world.path, item)
 				_ => session
 			}
@@ -907,13 +931,14 @@ expect note_text(selecting(yard, 7)) == "`post` is in the `for` of line 6. Chang
 expect note_text(selecting(yard, 13)) == "`lamp` is a part of `hut`. Change line 13 to move it in each `hut`."
 expect note_text(selecting(yard, 9)) == "The y of `half` is `h`, not a number. Change it in line 9."
 expect note_text(selecting(yard, 4)) == "Add `.turn(Y, 0)` in line 4 to turn `bench` here."
+expect note_text(selecting(yard, 3)) == "Add `.turn(Y, 0)` in line 3 to turn this item here."
 expect note_text(selecting(yard, 5)) == "" and note_text(selecting(yard, 6)) == "" and note_text(selecting(yard, 2)) == ""
 expect {
 	(panel, session) = selecting(yard, 9)
 	at = panel.note(session).map_ok(|n| n.at) ?? 0
 	Str.from_utf8_lossy(file(yard_lines).to_utf8().sublist({ start: at, len: 4 })) == "h, 0"
 }
-expect [7, 13].all(|line| dragging(selecting(yard, line), X, at3(2, 0, 0), 3).1.undo().did == Nothing)
+expect [(7, X), (7, Y), (7, Z), (7, Ground), (13, X), (13, Y), (13, Z), (13, Ground)].all(|(line, grip)| dragging(selecting(yard, line), grip, at3(2, 2, 2), 3).1.undo().did == Nothing)
 expect dragging(selecting(yard, 9), Y, at3(0, 2, 0), 3).1.undo().did == Nothing and line_text(dragging(selecting(yard, 9), Ground, at3(2, 0, 0), 3).1, 9) == "\thalf = Thing.wall(1, 1, 1).at(2, h, 0)"
 
 # An error in the text: the last good world stays, a drag still works, and the sentence tells it.
@@ -956,6 +981,19 @@ expect {
 	panel.arrived(session, { path: "Other.rocl", doc: Doc.read(""), rows: [] }, |_| NotLoaded).shown.len() == 8 and panel.failed({ path: "Other.rocl", note: { text: "x", path: "", at: 0 } }).status() == ""
 }
 
+# Prefabs with no level are in a file of their own: the last level stays.
+expect {
+	(panel, session) = yard
+	panel.follow(session.open("Parts.rocl", "hut : Thing({})\nhut = Thing.new({})\n", Writable).show("Parts.rocl")).shown.len() == 8
+}
+# A drag that turns the camera and ends on a thing does not select it.
+expect {
+	(panel, session) = selecting(yard, 8)
+	end = screen(panel, at3(-6, 1, 5.8))
+	turned = panel.pressed(session, Primary, False, { x: 5, y: 5 }).pointed(session, { x: 25, y: 5 })
+	back = turned.0.pointed(turned.1, { x: 5, y: 5 })
+	selected_line(back.0.released(back.1, end).1) == Ok(8)
+}
 # A drag beside the things turns the camera and selects nothing. The middle button moves it.
 expect {
 	(panel, session) = yard
@@ -969,6 +1007,27 @@ expect {
 	flown = panel.fly_to(session)
 	there = flown.step(0.1).step(0.1).step(0.1)
 	flown.is_flying() and !there.is_flying() and Vec3.length(Vec3.sub(there.eye.target, at3(-6, 0.5, 6))) < 0.01 and there.eye.away == 4 and panel.look(Top).step(1).eye.pitch == -Camera.max_pitch
+}
+# `Top` and then `Go to`, both at once, give both.
+expect {
+	(panel, session) = selecting(yard, 4)
+	there = panel.look(Top).step(0.01).fly_to(session).step(1)
+	back = panel.fly_to(session).step(0.01).look(Top).step(1)
+	there.eye.pitch == -Camera.max_pitch and Vec3.length(Vec3.sub(there.eye.target, at3(-6, 0.5, 6))) < 0.01 and back.eye == there.eye
+}
+# Only a held handle can change the text.
+expect {
+	(panel, session) = selecting(yard, 4)
+	turning = panel.pressed(session, Primary, False, { x: 5, y: 5 }).pointed(session, { x: 65, y: 5 }).0
+	!panel.is_dragging() and !turning.is_dragging() and dragging((panel, session), X, at3(1, 0, 0), 2).0.is_dragging()
+}
+# A new item above the selected one: the outline stays at its things, before and after `follow`.
+expect {
+	(panel, session) = yard
+	at = Str.count_utf8_bytes("yard : Level(Kind)\nyard = Level.new({})\n")
+	more = session.edit("typed", [{ path: yard_path, edit: { at, removed: "", added: "\tThing.wall(1, 1, 1).at(0, 9, 0)\n" } }], Alone) ?? session
+	lines = |world| target(world, selecting((world, more), 5).1).map_ok(|t| t.rows.map(|r| r.line)) ?? []
+	lines(panel) == [4] and lines(panel.follow(more)) == [4]
 }
 # Each level keeps its camera.
 expect {

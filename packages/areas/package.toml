@@ -1,0 +1,4 @@
+description = "Maps as areas of free shape in layers: the kind at a point, edges, outlines and scatter"
+tags = ["map", "geometry", "game", "determinism"]
+license = "UPL-1.0"
+docs = "https://github.com/Karakatiza666/rocconstein/tree/main/packages/areas"

@@ -145,6 +145,8 @@ const first = await picture();
 // The first turns fill the lists. The text of the page changes in the turns of both counts.
 await page.evaluate(() => (window.probe.allocs = []));
 check(await tap('KeyD', ({ walker }) => walker.x < -2.6), `the walker goes to the side of the platform ${say(await where())}`);
+// Only some turns write the text of the page, which takes 1 allocation more.
+await wait(120);
 const walking = await page.evaluate(() => Math.max(...window.probe.allocs));
 await tap('KeyW', ({ walker }) => walker.z > 4.5);
 await wait(60);
@@ -168,6 +170,7 @@ check(walking >= 0 && moving.length > 50 && above <= 2, `at most ${walking} allo
 await shot('4-over-tower');
 check(await hold('KeyQ', ({ platform }) => platform.y < 4.3), `the platform goes down to the roof ${say(await where())}`);
 check(await tap('KeyD', ({ walker }) => walker.x < -9.1), `the walker steps off ${say(await where())}`);
+await wait(60);
 const roof = await where();
 check(Math.abs(roof.walker.y - 4.9) < 0.05, `the walker stands on the roof ${say(roof)}`);
 await shot('5-roof');

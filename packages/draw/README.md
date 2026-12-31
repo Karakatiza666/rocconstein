@@ -2,6 +2,8 @@
 
 The drawing packages of a `Stage`: sprites and text (`Draw`, `Pen`), models (`Models`), draws from buffers of the GPU (`Streams`) and debug lines (`Gizmo`).
 
+The design of the renderer, its textures and shaders is in [docs/renderer.md](../../docs/renderer.md). A change of this package that touches them updates it.
+
 ## Sprites and text
 
 The images, fonts and texts come from a `Book` of the package `text`. One pipeline draws them all, so a drawing function can mix them, and each call of `batch` or `paint` is one draw.
@@ -69,7 +71,9 @@ The loader makes the array textures of a job, then the groups of `Models.sheet_k
 
 A sheet can start with its small levels (`first` is not 0). `Models.sheet_kit(stage, handles, sheets, 1)` gives groups that read no other level. When the large levels are there, groups with a `blur` from 1 down to 0, one in each frame, bring them in with no jump.
 
-A model whose pack is not loaded is a box with the sizes of the look. A model of the kind `Blend` has one draw for each instance, sorted by distance.
+A model whose pack is not loaded is a box with the sizes of the look. `Models.absent` gives the id of such a model, `Troops.absent` that of a missing figure, and `Library.unwanted` tells whether the game forgot to ask for the pack. A model of the kind `Blend` has one draw for each instance, sorted by distance.
+
+One draw shows all instances of a level of detail. It starts with the near ones, in 32 steps of distance, so the GPU lights fewer surfaces that a nearer instance covers. Shadows keep the order of the calls.
 
 ### Formats
 
@@ -80,12 +84,21 @@ A vertex has 20 bytes. A vertex of a model with a skeleton has 28: the 8 bytes f
 | Byte | Format | Content |
 | --- | --- | --- |
 | 0 | 3 x snorm16 | position / `extent` of the model |
-| 6 | snorm16 | material: a number from 0 to 32,767 that counts from the first material of the model |
-| 8 | 2 x snorm16 | normal, octahedral |
-| 12 | 2 x unorm16 | texture coordinates in the rectangle of the material |
-| 16 | 4 x unorm8 | colour, sRGB |
+| 6 | 2 x u8 | the high 8 bits of the two numbers of the normal, octahedral |
+| 8 | 2 x unorm16 | texture coordinates in the rectangle of the material |
+| 12 | 4 x u8 | colour, sRGB. Alpha 0 is an opaque surface. Light goes through the others: bits 6 and 7 are the type (0 leaf, 1 solid, 2 skin, 3 hero skin) and bits 0 to 5 the opacity in parts of 63 |
+| 16 | u32 | the extra word |
 
-A material has 48 bytes.
+| Bits of the extra word | Content |
+| --- | --- |
+| 0 to 11 | material, 0 to 4,095, which counts from the first material of the model |
+| 12 to 13, 14 to 15 | the low 2 bits of the two numbers of the normal. Number n stands for (n - 511) / 511 |
+| 16 to 23 | how much of the colour of the instance or team the vertex takes, 255 for all of it |
+| 24 to 31 | wind or light of the sky, see `maps` of the material. 255 without one |
+
+`Vertex` of `assets` writes and reads a vertex.
+
+A material has 64 bytes.
 
 | Byte | Format | Content |
 | --- | --- | --- |
@@ -94,8 +107,9 @@ A material has 48 bytes.
 | 16 | f32 | roughness |
 | 20 | f32 | metal |
 | 24 | f32 | a cutout pixel with less alpha is not drawn |
-| 28 | u32 | layer of the sheet, plus 0x10000 with a base map, 0x20000 with a normal map, 0x40000 with a map of occlusion, roughness and metal, 0x80000 if red of that map is occlusion, 0x100000 if the base colour of the next layer is a map of emitted light |
+| 28 | u32 | layer of the sheet, plus 0x10000 with a base map, 0x20000 with a normal map, 0x40000 with a map of occlusion, roughness and metal, 0x80000 if red of that map is occlusion, 0x100000 if the base colour of the next layer is a map of emitted light, 0x800000 if the last byte of its vertices is wind, 0x1000000 if it is the light of the sky that reaches them. 0x2000000 if the maps are in a rectangle of the page: then the map of emitted light is in the same layer, and the bits above count the 64 texels down to it |
 | 32 | 4 x f32 | rectangle in the layer: corner u, v and size u, v |
+| 48 | 4 x unorm8, 3 x f32 | 0, kept for the light through the surface |
 
 An instance record has 48 bytes. `Models.record` writes it.
 
@@ -187,7 +201,19 @@ The vertex stage reads the buffers as storage buffers: one for `stream` and `lis
 | Fields of `Streams.Layout` | multiples of 4, less than 1,020 bytes |
 | Blended models | one draw each, no order between their own triangles |
 | Built-in models | box, ball, capsule, plane and cylinder. Others come from packs |
-| Objects on the GPU | made by a task. `Draw.no_handles` draws nothing until then, and so do `Models` with an empty `Handles.kinds` |
+| Objects on the GPU | made by a task. `no_handles` of `Draw`, `Marks`, `Canvas`, `Gizmo` and `Streams` draws nothing until then, and so do `Models` with an empty `Handles.kinds` |
+
+## Marks on the ground
+
+`Marks` draws flat pictures on the ground: rings and discs under selected things, the frame of the ground that a building takes, pictures of a book. `marks!` in `Kit.objects` makes the objects, or `Marks.kit` and `Marks.handles` in a game with no `Kit`. Keep a `Marks` of the view, and in each frame `clear` it, add the marks and `Marks.draw` it. It is drawn under all other draws with blending. A mark is flat on a plane with a normal (`Marks.slope` gives that of the land). A large mark follows the land with `draped`. With no marks there is no draw. The lists keep their memory.
+
+Not in it: a picture that is projected on models.
+
+## A picture that the game writes
+
+`Canvas` is a texture that the game writes and shows in a rectangle of the screen, such as a minimap. `canvas!` in `Kit.objects` makes it. `Canvas.write` writes the RGBA bytes of a rectangle of it, and `Canvas.draw` shows it in the phase `Screen`. Write only what changes: a write uploads its bytes.
+
+`Floor` draws a rectangle of a 2D world whose colour a paint function gives in the fragment shader, such as the areas of a map with exact edges (`Areas.Built.picture`). `Floor.kit(config, layer)` makes its objects, `gpu.make!` in `Kit.objects` does that, `Floor.draw` puts it under all that comes after the phase `Opaque`, and `Floor.write` writes a part of the data again. `examples/depot` uses it.
 
 ## Determinism
 

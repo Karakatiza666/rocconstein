@@ -1,0 +1,8 @@
+echo >> Same.roc
+echo '# crash "no crates"' >> Same.roc; : > .say
+printf 'boink dev: port 8788 is in use: serving on 8789\nboink dev: http://127.0.0.1:8789/ (watching .)\n── ✗ type mismatch ──── Arena.rocl:18:12\n\nThe first line.\n\n── 1 error and 0 warnings ──── app.roc\nboink dev: build 1 failed in 40 ms; the page keeps the last good build\n' >> .say; printf '── ✗ type mismatch ──── Arena.rocl:18:12\n\nThe first line.\n\n── 1 error and 0 warnings ──── app.roc\n' >&2; exit 1
+echo 'boink dev: build 2 ok in 40 ms' >> .say
+echo 'boink dev: the app crashed: no crates' >> .say
+echo 'boink dev: the app crashed: Integer overflow' >> .say
+echo 'boink dev: values with no build in 40 ms' >> .say
+echo 'boink dev: ports 8788 to 8807 are all in use: give a free one with --port=N' >> .say; sleep 0.5; kill $(tail -n 1 .servers); : > .say

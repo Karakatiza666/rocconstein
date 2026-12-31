@@ -19,6 +19,7 @@ Assets :: [].{
 		sounds ?: List({ file : Str, quality : Bake.Quality }),
 		lands ?: List(Land.Spec),
 		page ?: U32,
+		sets ?: List(Bake.NamedSet),
 		needs ?: List({ pack : Str, needs : List(Str) }),
 		shorthand ?: Str,
 	}
@@ -26,7 +27,7 @@ Assets :: [].{
 	plugin : Plugin(Assets.Options, Assets.Options)
 	plugin = {
 		name: "packs",
-		version: "4",
+		version: "8",
 		configure: configure,
 		needs: runs_of,
 		emit: emit,
@@ -59,7 +60,7 @@ missing_text : (Str, Str) -> Str
 missing_text = |(option, file)| "The option `${option}` names `${file}`, which does not exist."
 
 input_of : Assets.Options, Batch -> Bake.Input
-input_of = |options, batch| { name: Names.value(batch.name.split_on("/").last() ?? ""), folder: batch.name, files: batch.files.drop_if(|f| lands_of(options, batch.name).any(|l| Land.owns(l, f.path))), options: { files: options.?files ?? [], sounds: options.?sounds ?? [], page: options.?page ?? 1024 } }
+input_of = |options, batch| { name: Names.value(batch.name.split_on("/").last() ?? ""), folder: batch.name, files: batch.files.drop_if(|f| lands_of(options, batch.name).any(|l| Land.owns(l, f.path))), options: { files: options.?files ?? [], sounds: options.?sounds ?? [], page: options.?page ?? 1024, sets: options.?sets ?? [] } }
 
 # The lands whose heights are in a folder.
 lands_of : Assets.Options, Str -> List(Land.Spec)
@@ -196,11 +197,21 @@ join = |options, list| {
 	match Bake.index(linked) {
 		Err(BadIndex(why)) => fail("The index of the packs: ${why}.")
 		Ok({ bytes, .. }) => Ok({
-			files: [{ path: Pack.index_path, bytes }],
+			files: [{ path: Pack.index_path, bytes }, { path: Pack.names_path, bytes: packs.join_map(|p| model_names(p, number_of(p.entry.name))) |> Str.join_with("\n") |> Str.to_utf8 }],
 			modules: packs.map(|p| module_of(options.?shorthand ?? "assets", p, number_of(p.entry.name))),
 		})
 	}
 }
+
+# A line of `Pack.names_path` for each model of a pack.
+model_names : Facts, U32 -> List(Str)
+model_names = |{ entry, constants, .. }, pack|
+	constants.keep_oks(
+		|line| match line.split_on("\t") {
+			[own, "Model", text, _] => Ok("${with_ids(text, pack).drop_prefix("{ id: ").drop_suffix(" }")} ${Names.type(entry.name)}.${own}")
+			_ => Err(Other)
+		},
+	)
 
 module_of : Str, Facts, U32 -> { name : Str, text : Str }
 module_of = |shorthand, { batch, entry, constants }, pack| {
@@ -252,16 +263,26 @@ first_text = |r| match r {
 expect {
 	castle = test_batch("art/castle", [("art/castle/a.bin", [0]), ("art/castle/b.bin", [1])])
 	match join({ needs: [{ pack: "castle", needs: ["yard"] }] }, [facts_for(yard), facts_for(castle)]) {
-		Ok({ files: [index], modules: [one, two], .. }) => {
+		Ok({ files: [index, names], modules: [one, two], .. }) => {
 			text = |m| m.text
 			packs = (Pack.read_index(index.bytes) ?? { packs: [] }).packs
-			index.path == "packs.index" and packs.map(|p| (p.name, p.needs)) == [("castle", [2]), ("yard", [])]
+			index.path == "packs.index" and names == { path: "packs.names", bytes: [] } and packs.map(|p| (p.name, p.needs)) == [("castle", [2]), ("yard", [])]
 				and one.name == "Yard" and two.name == "Castle"
 				and text(one).contains("pack = { id: 2, ids: ") and text(one).contains("level_1 = { id: 131072 }") and text(one).contains("## art/yard/ui/Font.ttf\n\tui_font : Handle.Font")
 				and text(two).contains("b = { id: 65537 }") and text(two).starts_with("import assets.Handle\n")
 		}
 		_ => Bool.False
 	}
+}
+
+# The names of the models, with the ids of their constants. An image is none.
+expect {
+	entry = match read_facts(facts_for(yard).facts) {
+		Ok(f) => f.entry
+		Err(_) => crash "the facts of the yard"
+	}
+	line = |name, value| constant({ name, from: "art/yard/a.glb", value })
+	model_names({ batch: "art/yard", entry, constants: [line("hut", Model(0)), line("sign", Image(0)), line("gate", Model(3))] }, 2) == ["131072 Yard.hut", "131075 Yard.gate"]
 }
 
 # A land is no image of the pack. Its files are beside those of the pack, and its constant has the path of the index.

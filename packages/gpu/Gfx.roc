@@ -62,7 +62,10 @@ Gfx := [].{
 	## texture whose size is `Follow`, and pipelines that draw into it name the target `Screen`.
 	Format : [Screen, Rgba8, Rgba8Srgb, Rgba16Float, R32Float, Depth32, R8, Rg8, Rg16Float, Bgra8, Bgra8Srgb, Rgba32Float, Depth24Stencil8, Rg11b10Float, Bc5, Bc7, Bc7Srgb, Astc4x4, Astc4x4Srgb, EacRg11]
 	BufferUsage : [Storage, Uniform, Vertex, Index, CopySrc, CopyDst, Indirect]
-	TextureUsage : [Sampled, StorageWrite, Target, CopySrc, CopyDst]
+
+	## `Transient` goes with `Target` alone, for a picture that no pass keeps: each pass clears it and drops it at its
+	## end. On a phone it takes no memory.
+	TextureUsage : [Sampled, StorageWrite, Target, CopySrc, CopyDst, Transient]
 
 	## A texture of a kit. `Fixed` is a size in texels. `Follow(scale)` is `scale` times the size
 	## of the surface and changes with it, so it takes no `data`. `layers` 0 makes a plain 2D
@@ -149,6 +152,6 @@ expect (shadow_shape.?samples ?? 1) == 4
 # The colour of a multisampled pass that resolves to the surface.
 expect {
 	colour : Gfx.Texture
-	colour = { size: Follow(1), layers: 0, mips: 1, samples: 4, format: Screen, usage: [Target], data: [] }
+	colour = { size: Follow(1), layers: 0, mips: 1, samples: 4, format: Screen, usage: [Target, Transient], data: [] }
 	{ ..Gfx.no_kit, textures: [colour] }.textures.map(|t| t.format) == [Screen]
 }

@@ -14,6 +14,10 @@ import Store
 ## 3. The phases run, in the order of the spec.
 ## 4. The dead entities leave their stores, and the hook of `store_gone` runs for each.
 ##
+## Nothing runs after the hooks. What a hook changes, such as a stamp in a grid, is read by the
+## phases of the next step. So data that is derived from it needs no work in the hook, and a save
+## between two steps takes it as it is: `Flows.saved` of `navgrid` reads such stamps itself.
+##
 ## Changes are in place, with no allocation, as long as nothing else holds the store. So a
 ## handler changes a store through a lens (`World.over`, `over_with`, `update`), and never folds
 ## over a store with the world as the start value: that copies the store.
@@ -38,45 +42,50 @@ Game :: [].{
 
 	## What a handler gets and gives back: the user record, the events that wait and the cues. It
 	## is opaque, because a store that a handler takes out of it is copied at the next change.
-	World(w, ev, c) :: { user : w, events : Events(ev), cues : Cues(c) }.{
+	World(w, ev, c) :: { user : w, events : Events(ev), cues : Cues(c), now : U64 }.{
 
 		## A number or another small value of the user record. Not a store: see `over_with`.
 		read : Game.World(w, ev, c), (w -> a) -> a
 		read = |g, f| f(g.user)
 
+		## The number of the step, as `Game.Ctx.tick`, for a hook that gets no `Ctx`, such as that of
+		## `store_gone`. In `Game.between` it is the last step.
+		at_tick : Game.World(w, ev, c) -> U64
+		at_tick = |g| g.now
+
 		## Change scalars of the user record.
 		edit : Game.World(w, ev, c), (w -> w) -> Game.World(w, ev, c)
-		edit = |{ user, events, cues }, f| { user: f(user), events, cues }
+		edit = |{ user, events, cues, now }, f| { user: f(user), events, cues, now }
 
 		## Change a part in place.
 		over : Game.World(w, ev, c), Game.Lens(w, a, {}, {}), (a -> a) -> Game.World(w, ev, c)
-		over = |{ user, events, cues }, lens, f| {
+		over = |{ user, events, cues, now }, lens, f| {
 			(user2, _) = lens(user, {}, |a, u| (f(a), u))
-			{ user: user2, events, cues }
+			{ user: user2, events, cues, now }
 		}
 
 		## Change a part in place, with something read from the rest of the record, such as another
 		## store.
 		over_with : Game.World(w, ev, c), Game.Lens(w, a, r, {}), (w -> r), (a, r -> a) -> Game.World(w, ev, c)
-		over_with = |{ user, events, cues }, lens, get, f| {
+		over_with = |{ user, events, cues, now }, lens, get, f| {
 			(user2, _) = lens(user, get(user), |a, r| (f(a, r), {}))
-			{ user: user2, events, cues }
+			{ user: user2, events, cues, now }
 		}
 
 		## Change a part in place and get an answer from it, such as a new body or id.
 		ask : Game.World(w, ev, c), Game.Lens(w, a, {}, b), (a -> (a, b)) -> (Game.World(w, ev, c), b)
-		ask = |{ user, events, cues }, lens, f| {
+		ask = |{ user, events, cues, now }, lens, f| {
 			(user2, b) = lens(user, {}, |a, _| f(a))
-			({ user: user2, events, cues }, b)
+			({ user: user2, events, cues, now }, b)
 		}
 
 		## An event for the next `Game.on` phase.
 		emit : Game.World(w, ev, c), ev -> Game.World(w, ev, c)
-		emit = |{ user, events, cues }, ev| { user, events: events.emit(ev), cues }
+		emit = |{ user, events, cues, now }, ev| { user, events: events.emit(ev), cues, now }
 
 		## A cue for the outside. `from`: the entity that it belongs to (`id.key()`), or 0.
 		cue : Game.World(w, ev, c), U64, c -> Game.World(w, ev, c) where [c.index : c -> U64]
-		cue = |{ user, events, cues }, from, what| { user, events, cues: cues.put(from, what) }
+		cue = |{ user, events, cues, now }, from, what| { user, events, cues: cues.put(from, what), now }
 
 		## `ask` with `Store.spawn` gives the id of the new entity.
 		spawn : Game.World(w, ev, c), Game.Lens(w, Store(e), {}, {}), e -> Game.World(w, ev, c) where [e.pose : e -> Store.Pose]
@@ -121,18 +130,18 @@ Game :: [].{
 
 		## Engine: change a part with a value that goes through the lens.
 		through : Game.World(w, ev, c), Game.Lens(w, a, b, d), b, (a, b -> (a, d)) -> (Game.World(w, ev, c), d)
-		through = |{ user, events, cues }, lens, b, f| {
+		through = |{ user, events, cues, now }, lens, b, f| {
 			(user2, d) = lens(user, b, f)
-			({ user: user2, events, cues }, d)
+			({ user: user2, events, cues, now }, d)
 		}
 
 		## Engine: change a part that emits, with something read from the record.
 		through_out : Game.World(w, ev, c), Game.Lens(w, a, Store.Both(r, Out(ev, c)), Out(ev, c)), (w -> r), (a, r, Out(ev, c) -> (a, Out(ev, c))) -> Game.World(w, ev, c)
-		through_out = |{ user, events, cues }, lens, get, f| {
+		through_out = |{ user, events, cues, now }, lens, get, f| {
 			out : Out(ev, c)
 			out = { events, cues, who: Store.Id.none }
 			(user2, { events: events2, cues: cues2, who: _ }) = lens(user, { r: get(user), q: out, pad: [] }, |a, { r, q, pad: _ }| f(a, r, q))
-			{ user: user2, events: events2, cues: cues2 }
+			{ user: user2, events: events2, cues: cues2, now }
 		}
 	}
 
@@ -207,7 +216,7 @@ Game :: [].{
 
 	## `store` with a hook: `gone` runs for each entity that a step removes, just after it left
 	## the store, with its id and its last value. An event that the hook emits waits for the next
-	## step.
+	## step. The number of the step is `at_tick` of the world.
 	store_gone : Str, Game.Lens(w, Store(e), U64, Store.Found(e)), (Game.World(w, ev, c), Store.Id, e -> Game.World(w, ev, c)) -> Game.Part(w, ev, c)
 		where [e.pose : e -> Store.Pose, e.alive : e -> Bool]
 	store_gone = |name, lens, gone| part_of(name, lens, |g| sweep_gone(g, lens, gone, 0xFFFF_FFFF))
@@ -227,9 +236,9 @@ Game :: [].{
 	each : Str, Game.Lens(w, Store(e), {}, {}), (e, Game.Ctx(i) -> e) -> Game.Phase(w, i, ev, c, x)
 	each = |name, lens, f| plain(
 		name,
-		|{ user, events, cues }, ctx| {
+		|{ user, events, cues, now }, ctx| {
 			(user2, _) = lens(user, {}, |s, u| (s.each(ctx, f), u))
-			{ user: user2, events, cues }
+			{ user: user2, events, cues, now }
 		},
 	)
 
@@ -238,12 +247,12 @@ Game :: [].{
 	each_out : Str, Game.Lens(w, Store(e), Store.Both(r, Out(ev, c)), Out(ev, c)), (w -> r), (e, Game.Ctx(i), r, Out(ev, c) -> (e, Out(ev, c))) -> Game.Phase(w, i, ev, c, x)
 	each_out = |name, lens, read, f| plain(
 		name,
-		|{ user, events, cues }, ctx| {
+		|{ user, events, cues, now }, ctx| {
 			out : Out(ev, c)
 			out = { events, cues, who: Store.Id.none }
 			both = { r: read(user), q: out, pad: [] }
 			(user2, { events: events2, cues: cues2, who: _ }) = lens(user, both, |s, b| s.each_with(ctx, b, |id, e, k, r, o| f(e, k, r, o.of(id))))
-			{ user: user2, events: events2, cues: cues2 }
+			{ user: user2, events: events2, cues: cues2, now }
 		},
 	)
 
@@ -323,7 +332,7 @@ Game :: [].{
 			_ => ((acc // spec.step_ns).min(spec.max_steps), acc % spec.step_ns, 0)
 		}
 		g0 : Game.World(w, ev, c)
-		g0 = { user: $u, events, cues }
+		g0 = { user: $u, events, cues, now: done }
 		var $g = g0
 		var $at = at
 		var $ran = 0.U64
@@ -343,7 +352,7 @@ Game :: [].{
 			$refused = !go
 		}
 		(g3, x3, all) = steps_from(spec, $g, $x, { dt, done, first, later: input.later, end }, $ran, if (entries > 0) 0 else due)
-		{ user: user2, events: events2, cues: cues2 } = g3
+		{ user: user2, events: events2, cues: cues2, now: _ } = g3
 		held_back = $refused or all < due
 		(counts2, store_bits) = count_bits(spec.stores, user2, counts, all > 0 or moved)
 		(huds2, hud_bits) = hud_bits_of(spec.huds, user2, huds, spec.stores.len())
@@ -384,9 +393,9 @@ Game :: [].{
 	one = |spec, state, input, lent| {
 		{ user, events, cues, engine } = state
 		now = engine.tick + 1
-		(g0, x0, go) = ready_all(spec, { user, events, cues }, lent, now)
+		(g0, x0, go) = ready_all(spec, { user, events, cues, now }, lent, now)
 		(g, x2) = if (go) range(spec, g0, x0, { dt: dt_of(spec), tick: now, input }, 0, end_of(spec)) else (g0, x0)
-		{ user: u2, events: e2, cues: c2 } = g
+		{ user: u2, events: e2, cues: c2, now: _ } = g
 		({ user: u2, events: e2, cues: c2, engine: { ..engine, tick: if (go) now else engine.tick, at: 0, held: !go } }, x2)
 	}
 
@@ -417,7 +426,7 @@ Game :: [].{
 	## wait as those of a step do.
 	between : Game.State(w, i, ev, c), (Game.World(w, ev, c) -> Game.World(w, ev, c)) -> Game.State(w, i, ev, c)
 	between = |{ user, events, cues, engine }, f| {
-		done = f({ user, events, cues })
+		done = f({ user, events, cues, now: engine.tick })
 		{ user: done.user, events: done.events, cues: done.cues, engine }
 	}
 
@@ -482,8 +491,8 @@ drain = |g, ctx, f, i, most|
 	match if (i < most) g.events.at(i) else Err(End) {
 		Ok(ev) => drain(f(g, ctx, ev), ctx, f, i + 1, most)
 		Err(_) => {
-			{ user, events, cues } = g
-			{ user, events: events.drop_first(i), cues }
+			{ user, events, cues, now } = g
+			{ user, events: events.drop_first(i), cues, now }
 		}
 	}
 
@@ -510,19 +519,19 @@ part3_of = |name, lens, sweep| {
 }
 
 sweep_all : Game.World(w, ev, c), Game.Lens(w, Store(e), U64, Store.Found(e)) -> Game.World(w, ev, c) where [e.alive : e -> Bool]
-sweep_all = |{ user, events, cues }, lens| {
+sweep_all = |{ user, events, cues, now }, lens| {
 	(user2, _) = lens(user, 0, |s, _| (s.sweep(), Done))
-	{ user: user2, events, cues }
+	{ user: user2, events, cues, now }
 }
 
 # Remove the dead entities at dense indexes below `n`, from the end, with the hook after each.
 sweep_gone : Game.World(w, ev, c), Game.Lens(w, Store(e), U64, Store.Found(e)), (Game.World(w, ev, c), Store.Id, e -> Game.World(w, ev, c)), U64 -> Game.World(w, ev, c)
 	where [e.alive : e -> Bool]
 sweep_gone = |g, lens, gone, n| {
-	{ user, events, cues } = g
+	{ user, events, cues, now } = g
 	(user2, found) = lens(user, n, |s, below| s.take_dead(below))
 	g2 : Game.World(w, ev, c)
-	g2 = { user: user2, events, cues }
+	g2 = { user: user2, events, cues, now }
 	match found {
 		Dead(i, id, item) => sweep_gone(gone(g2, id, item), lens, gone, i)
 		_ => g2
@@ -547,7 +556,7 @@ steps_from = |spec, g, lent, at, k, n|
 # Ask every phase, also after one refused: a phase may start work in `ready`.
 ready_all : Game.Spec(w, i, ev, c, x), Game.World(w, ev, c), x, U64 -> (Game.World(w, ev, c), x, Bool)
 ready_all = |spec, g, lent, tick| {
-	{ user, events, cues } = g
+	{ user, events, cues, now } = g
 	var $u = user
 	var $x = lent
 	var $go = True
@@ -557,13 +566,13 @@ ready_all = |spec, g, lent, tick| {
 		$x = x2
 		$go = $go and ok
 	}
-	({ user: $u, events, cues }, $x, $go)
+	({ user: $u, events, cues, now }, $x, $go)
 }
 
 # The entries `from` to `to - 1` of a step: 0 keeps the start poses, then the phases, then the sweep.
 range : Game.Spec(w, i, ev, c, x), Game.World(w, ev, c), x, Game.Ctx(i), U64, U64 -> (Game.World(w, ev, c), x)
 range = |spec, g, lent, ctx, from, to| {
-	var $g = if (from == 0) begin(spec, g, ctx.tick) else g
+	var $g = if (from == 0) begin(spec, g, ctx.tick) else { ..g, now: ctx.tick }
 	var $x = lent
 	var $k = 1.U64
 	for p in spec.phases {
@@ -585,12 +594,12 @@ range = |spec, g, lent, ctx, from, to| {
 # The entry `start` of a step.
 begin : Game.Spec(w, i, ev, c, x), Game.World(w, ev, c), U64 -> Game.World(w, ev, c)
 begin = |spec, g, tick| {
-	{ user, events, cues } = g
+	{ user, events, cues, now: _ } = g
 	var $u = user
 	for p in spec.stores {
 		$u = (p.snap)($u)
 	}
-	{ user: $u, events, cues: cues.begin(tick) }
+	{ user: $u, events, cues: cues.begin(tick), now: tick }
 }
 
 # The bit of label `i`. The labels past 62 share the last one.
@@ -959,8 +968,8 @@ expect {
 
 world : {} -> Game.World(W, Ev, Note)
 world = |_| {
-	{ user, events, cues, engine: _ } = turns([1000, 1010])
-	{ user, events, cues }
+	{ user, events, cues, engine } = turns([1000, 1010])
+	{ user, events, cues, now: engine.tick }
 }
 
 expect {
@@ -1046,4 +1055,28 @@ expect {
 expect {
 	state = Game.between(new_game({}), |g| g.emit(Echo(1)).cue(0, Press))
 	Game.tick(state) == 0 and state.events.len() == 1 and state.cues.fold(0.U64, |n, _| n + 1) == 1
+}
+
+# What a hook changes is there after the step, and no phase sees it before the next one.
+expect {
+	see = Game.run("see", |g, _| g.edit(|w| { ..w, steps: w.steps.append(w.waves) }))
+	spec = { ..test_spec, stores: [Game.store_gone("balls", balls, |g, _, _| g.edit(|w| { ..w, waves: w.waves + 1 }))], phases: [see, Game.each_out("age", balls, |w| w.waves, Ball.age)] }
+	lone : St
+	lone = Game.between(new_game({}), |g| g.spawn(balls, { x: 0, v: 0, life: 1 }))
+	first = Game.one(spec, lone, False, free).0
+	next = Game.one(spec, first, False, free).0
+	first.user.waves == 1 and first.user.steps == [0] and next.user.steps == [0, 1]
+}
+
+# A hook of the sweep and a change between two steps read the number of the step, also of one that
+# `Phases` ran in parts.
+expect {
+	ticks = |g| g.edit(|w| { ..w, steps: w.steps.append(g.at_tick()) })
+	spec = { ..test_spec, stores: [Game.store_gone("balls", balls, |g, _, _| ticks(g))], phases: [Game.each_out("age", balls, |w| w.waves, Ball.age)] }
+	turn = |g, ms| Game.step(spec, g, { now_ns: ms * 1000000, first: False, later: False }, free).0
+	with_balls : St
+	with_balls = Game.between(new_game({}), |g| g.spawn(balls, { x: 0, v: 0, life: 2 }).spawn(balls, { x: 0, v: 0, life: 4 }))
+	ran = turn(turn(with_balls, 1000), 1030)
+	last = [1, 2].fold(ran, |g, n| turn(Game.set_mode(g, Phases(n)), 1040))
+	Game.between(last, ticks).user.steps == [2, 4, 4]
 }

@@ -56,8 +56,8 @@ Cells :: {
 	## One record of the mail, as `Frame.Arrival`.
 	Mail : { tag : U32, stamp : U64, frame : U64, status : U32, at : U64, len : U32 }
 
-	## Engine: one cell of the cache.
-	Slot : { key : U64, state : U8, stamp : U64, lane : U32, attempts : U32, retry_ns : U64, failed_ns : U64, data_len : U32, solid_len : U32, pin : U64, keep_until : U64 }
+	## Engine: one cell of the cache. `old`: the bytes of its look before `renew` are here until the new answer.
+	Slot : { key : U64, state : U8, old : Bool, stamp : U64, lane : U32, attempts : U32, retry_ns : U64, failed_ns : U64, data_len : U32, solid_len : U32, pin : U64, keep_until : U64 }
 
 	## Engine: the slots, the hash table from keys to slots (slot + 1, 0 is empty), the free
 	## slots and the number of cells that wait for an answer.
@@ -83,7 +83,7 @@ Cells :: {
 		capacity = conf.capacity.to_u64()
 		stride = conf.data_bytes.to_u64() + conf.solid_bytes.to_u64()
 		empty : Cells.Slot
-		empty = { key: 0, state: free_state, stamp: 0, lane: 0, attempts: 0, retry_ns: 0, failed_ns: 0, data_len: 0, solid_len: 0, pin: 0, keep_until: 0 }
+		empty = { key: 0, state: free_state, old: False, stamp: 0, lane: 0, attempts: 0, retry_ns: 0, failed_ns: 0, data_len: 0, solid_len: 0, pin: 0, keep_until: 0 }
 		Ok(
 			{
 				conf,
@@ -142,6 +142,45 @@ Cells :: {
 		near: near.clear(),
 		pins: pins.clear(),
 		clock: { ..clock, camera: None, seed: Of(seed) },
+	}
+
+	## The same world with another look: snow, a season, a new road. All cells are asked again with
+	## `seed`, and each one stays in the picture until its new answer is here. Call it before `ask`,
+	## in each turn: with the seed that the cache has, it changes nothing. The bytes of a cell change
+	## in the turn of its answer, so nothing that a step reads may differ between the two seeds. A cell
+	## that only `keep` holds has its old look until the camera is near.
+	renew : Cells, U64 -> Cells
+	renew = |cells, seed|
+		match cells.clock.seed {
+			Of(held) if held != seed => {
+				{ conf, book, store, job, near, pins, clock } = cells
+				{ slots, table, free, flying: _ } = book
+				{ conf, book: { slots: asked_again(slots, 0), table, free, flying: 0 }, store, job, near, pins, clock: { ..clock, seed: Of(seed) } }
+			}
+			_ => cells.seeded(seed)
+		}
+
+	## Ask only the cells again that meet a box in metres, for a change of the world in a few places: a
+	## cell on the border of two boxes, and its levels, one time each. `margin` is the share of its own edge
+	## that a cell reads outside of itself. The rest is as for `renew`.
+	renew_in : Cells, List({ min : { x : F32, z : F32 }, max : { x : F32, z : F32 } }), F32 -> Cells
+	renew_in = |{ conf, book: { slots, table, free, flying }, store, job, near, pins, clock }, boxes, margin| {
+		is_met = |s| {
+			cell = Grid.from_key(s.key)
+			size = conf.edge * Grid.pow2(cell.level).to_f32()
+			(x, z, more) = (cell.x.to_f32() * size, cell.z.to_f32() * size, margin * size)
+			boxes.any(|b| b.max.x >= x - more and b.min.x <= x + size + more and b.max.z >= z - more and b.min.z <= z + size + more)
+		}
+		var $slots = slots
+		var $flying = flying
+		for i in 0.U64..<slots.len() {
+			s = slot_at($slots, i.to_u32_wrap())
+			if s.state != free_state and s.state != missing_state and is_met(s) {
+				$flying = if (s.state == flight_state) $flying - 1 else $flying
+				$slots = $slots.set(i, queued(s)) ?? []
+			}
+		}
+		{ conf, book: { slots: $slots, table, free, flying: $flying }, store, job, near, pins, clock }
 	}
 
 	## Post jobs for cells that are not here, up to `in_flight`: those of the zone first, the
@@ -271,7 +310,7 @@ Cells :: {
 						if Grid.key(cell) == s.key and d.len <= conf.data_bytes and c.len <= conf.solid_bytes {
 							base = slot.to_u64() * (conf.data_bytes.to_u64() + conf.solid_bytes.to_u64())
 							stored = copy(copy(store, d, base), c, base + conf.data_bytes.to_u64())
-							ready = { ..s, state: ready_state, data_len: d.len, solid_len: c.len, attempts: 0 }
+							ready = { ..s, state: ready_state, old: False, data_len: d.len, solid_len: c.len, attempts: 0 }
 							after = { conf, book: { slots: slots.set(slot.to_u64(), ready) ?? [], table, free, flying: flying - 1 }, store: stored, job, near, pins, clock }
 							(after, Piece({ cell, slot, mesh, solid: c }))
 						} else {
@@ -315,7 +354,7 @@ Cells :: {
 	here : Cells, Grid.Cell -> Bool
 	here = |cells, cell|
 		!wants(cells.conf, cell) or match find_slot(cells.book, Grid.key(cell)) {
-			Ok(slot) => is_here(slot_at(cells.book.slots, slot).state)
+			Ok(slot) => is_here(slot_at(cells.book.slots, slot))
 			Err(_) => False
 		}
 
@@ -357,7 +396,7 @@ Cells :: {
 		match find_slot(cells.book, Grid.key(cell)) {
 			Ok(slot) => {
 				s = slot_at(cells.book.slots, slot)
-				if s.state == ready_state Ok((slot, s)) else if (s.state == missing_state) Err(Empty) else Err(Pending)
+				if has_bytes(s) Ok((slot, s)) else if (s.state == missing_state) Err(Empty) else Err(Pending)
 			}
 			Err(_) => Err(Pending)
 		}
@@ -382,7 +421,7 @@ Cells :: {
 				if s.state == free_state {
 					n
 				} else {
-					{ wanted: n.wanted + 1, here: n.here + (if (is_here(s.state)) 1 else 0) }
+					{ wanted: n.wanted + 1, here: n.here + (if (is_here(s)) 1 else 0) }
 				},
 		)
 
@@ -536,7 +575,22 @@ empty_book = |{ slots, table, free, flying: _ }, capacity| { slots: free_slots(s
 free_slots : List(Cells.Slot), U64 -> List(Cells.Slot)
 free_slots = |slots, i|
 	match slots.get(i) {
-		Ok(s) => free_slots(slots.set(i, { ..s, state: free_state, keep_until: 0 }) ?? [], i + 1)
+		Ok(s) => free_slots(slots.set(i, { ..s, state: free_state, old: False, keep_until: 0 }) ?? [], i + 1)
+		Err(_) => slots
+	}
+
+# The slot of a cell that is asked again and keeps its bytes until then.
+queued : Cells.Slot -> Cells.Slot
+queued = |s| { ..s, state: queued_state, old: has_bytes(s), attempts: 0 }
+
+# An answer to a job of before finds no slot that waits for its stamp.
+asked_again : List(Cells.Slot), U64 -> List(Cells.Slot)
+asked_again = |slots, i|
+	match slots.get(i) {
+		Ok(s) => {
+			next = if (s.state == free_state or s.state == missing_state) s else queued(s)
+			asked_again(slots.set(i, next) ?? [], i + 1)
+		}
 		Err(_) => slots
 	}
 
@@ -562,8 +616,11 @@ has_key = |keys, key, lo, hi|
 		}
 	}
 
-is_here : U8 -> Bool
-is_here = |state| state == ready_state or state == missing_state
+is_here : Cells.Slot -> Bool
+is_here = |s| has_bytes(s) or s.state == missing_state
+
+has_bytes : Cells.Slot -> Bool
+has_bytes = |s| s.state == ready_state or s.old
 
 slot_at : List(Cells.Slot), U32 -> Cells.Slot
 slot_at = |slots, i|
@@ -634,7 +691,7 @@ mark_slot = |{ slots, table, free, flying }, slot, { looks, keep_until, .. }| {
 take_free : Cells.Book, U64, U64 -> { book : Cells.Book, slot : U32 }
 take_free = |{ slots, table, free, flying }, key, pin| {
 	slot = free.last() ?? crash "Cells: no free slot"
-	fresh = { key, state: queued_state, stamp: 0, lane: 0, attempts: 0, retry_ns: 0, failed_ns: 0, data_len: 0, solid_len: 0, pin, keep_until: 0 }
+	fresh = { key, state: queued_state, old: False, stamp: 0, lane: 0, attempts: 0, retry_ns: 0, failed_ns: 0, data_len: 0, solid_len: 0, pin, keep_until: 0 }
 	# Read the place first: with `home` in the call, `table` is shared there and copied.
 	at = home(table, key)
 	placed = insert(table, key, slot, at)
@@ -646,7 +703,7 @@ evict : Cells.Book, U32 -> Cells.Book
 evict = |{ slots, table, free, flying }, slot| {
 	s = slot_at(slots, slot)
 	{
-		slots: slots.set(slot.to_u64(), { ..s, state: free_state }) ?? [],
+		slots: slots.set(slot.to_u64(), { ..s, state: free_state, old: False }) ?? [],
 		table,
 		free: free.append(slot),
 		flying: if (s.state == flight_state) flying - 1 else flying,
@@ -837,7 +894,7 @@ fail = |book, stamp, why, now_ns|
 			{ slots, table, free, flying } = book
 			s = slot_at(slots, slot)
 			after = match why {
-				Missing => { ..s, state: missing_state, attempts: 0, data_len: 0, solid_len: 0 }
+				Missing => { ..s, state: missing_state, old: False, attempts: 0, data_len: 0, solid_len: 0 }
 				Retry => {
 					# The delay doubles three times, from 0.5 s to 4 s.
 					delay = first_delay_ns.shl_wrap(s.attempts.min(3).to_u8_wrap())
@@ -904,7 +961,7 @@ hidden = |cells, cell|
 		up = Grid.parent(cell)
 		over = if (cells.conf.dims == Flat) { ..up, y: 0 } else up
 		drawn = match find_slot(cells.book, Grid.key(over)) {
-			Ok(slot) => slot_at(cells.book.slots, slot).state == ready_state and !covered(cells, over)
+			Ok(slot) => has_bytes(slot_at(cells.book.slots, slot)) and !covered(cells, over)
 			Err(_) => False
 		}
 		drawn or hidden(cells, over)
@@ -914,7 +971,7 @@ shown_from : Cells, a, (a, Grid.Cell, U32 -> a), U64 -> a
 shown_from = |cells, acc, f, i|
 	match cells.book.slots.get(i) {
 		Ok(s) => {
-			next = if s.state == ready_state {
+			next = if has_bytes(s) {
 				cell = Grid.from_key(s.key)
 				if (covered(cells, cell) or hidden(cells, cell)) acc else f(acc, cell, i.to_u32_wrap())
 			} else {
@@ -1494,6 +1551,81 @@ expect {
 		Nothing => False
 	}
 }
+# The cells of `renew` keep their bytes and stay in the picture until their new answers, and an answer to
+# a job of before is dropped.
+expect {
+	(full, loaded) = load_all(cache(plain).renew(7).look(at_x(5), still, 0), [])
+	(renewed, want) = full.renew(8).next()
+	drawn = |c| c.fold_shown(0.U64, |n, _, _| n + 1)
+	match want {
+		Want(w) => {
+			between = renewed.look(at_x(5), still, 0).renew(8)
+			(twice, again) = between.renew(9).next()
+			fresh = between.deliver(w.stamp, answer_to(w, 8))
+			late = twice.deliver(w.stamp, answer_to(w, 8))
+			same_cell = match again {
+				Want(second) => second.cell == w.cell
+				Nothing => False
+			}
+			w.cell == cell_x(0) and between.in_flight() == 1 and drawn(between) == loaded.len() and between.here(w.cell) and between.word(w.cell, 1) == Ok(7)
+				and fresh.word(w.cell, 1) == Ok(8) and fresh.word(cell_x(1), 1) == Ok(7) and fresh.in_flight() == 0
+				and same_cell and twice.in_flight() == 1 and late.in_flight() == 1 and late.word(w.cell, 1) == Ok(7)
+		}
+		Nothing => False
+	}
+}
+
+# `renew_in` asks only the cells at the boxes again, and they keep their bytes until then. A job of before
+# is dropped and leaves its place free. The margin is a share of the edge of 10 m.
+expect {
+	(full, loaded) = load_all(cache({ ..plain, in_flight: 1 }).look(at_x(5), still, 0), [])
+	box = |x0, x1| { min: { x: x0, z: 4 }, max: { x: x1, z: 5 } }
+	again = |boxes, margin| load_all(full.renew_in(boxes, margin), []).1
+	(flown, first) = full.renew_in([box(4, 5)], 0).next()
+	twice = flown.renew_in([box(4, 5)], 0)
+	stamp = match first {
+		Want(w) => w.stamp
+		Nothing => 0
+	}
+	again([box(4, 5)], 0) == [cell_x(0)] and again([box(4, 9)], 0.2).len() == 2 and again([box(4, 5), box(3, 12)], 0).len() == 2 and again([], 0) == [] and again([box(-900, 900)], 1).len() < loaded.len() + 1
+		and full.renew_in([box(4, 5)], 0).here(cell_x(0)) and flown.in_flight() == 1 and twice.in_flight() == 0 and twice.has_next() and !flown.has_next()
+		and twice.deliver(stamp, []).has_next()
+}
+
+# A renewed cell whose load fails keeps its bytes, one that is now missing has none, and a restart
+# after `renew` leaves none of the old cells.
+expect {
+	(full, _) = load_all(cache(plain).renew(7).look(at_x(5), still, 0), [])
+	(renewed, want) = full.renew(8).next()
+	drawn = |c| c.fold_shown(0.U64, |n, _, _| n + 1)
+	match want {
+		Want(w) => {
+			torn = renewed.failed(w.stamp, Retry)
+			gone = renewed.failed(w.stamp, Missing)
+			torn.word(w.cell, 1) == Ok(7) and torn.trouble().retrying == 1 and gone.word(w.cell, 1) == Err(Empty) and drawn(gone) + 1 == drawn(torn)
+				and drawn(renewed.restart(9)) == 0
+		}
+		Nothing => False
+	}
+}
+
+# A walk away from a renewed cell frees its place, and it is not drawn there.
+expect {
+	(full, loaded) = load_all(cache({ ..plain, only: These([Grid.key(cell_x(0))]) }).renew(7).look(at_x(5), still, 0), [])
+	drawn = |c| c.fold_shown(0.U64, |n, _, _| n + 1)
+	loaded.len() == 1 and drawn(full.renew(8)) == 1 and drawn(full.renew(8).look(at_x(905), still, 0)) == 0
+}
+
+# `ask` after `renew` posts the jobs with the new seed, and all cells get their new bytes.
+expect {
+	(asked, pen) = cache(lanes_conf).look(at_x(5), still, 0).ask(TestPen.{ posts: [] }, 7)
+	(first, _) = asked.take(served(pen, 200), 0.U64, |n, _, _| n + 1)
+	(again, pen2) = first.renew(8).ask(TestPen.{ posts: [] }, 8)
+	(late, dropped) = again.take(served(pen, 200), 0.U64, |n, _, _| n + 1)
+	(done, pieces) = late.take(served(pen2, 200), 0.U64, |n, _, _| n + 1)
+	dropped == 0 and pieces == 4 and late.word(cell_x(0), 1) == Ok(7) and done.word(cell_x(0), 1) == Ok(8)
+}
+
 
 # `has_next` says what `next` gives, and `has_only` whether the config lists the cells.
 expect {

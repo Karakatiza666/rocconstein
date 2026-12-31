@@ -1,0 +1,83 @@
+<script lang="roc">
+import core.Ctx
+import rocco.Kit
+import Banners
+import Menu
+import Realm
+
+# The page of android.roc: the war, and on its picture the menu and what a finger can choose.
+Model : { kit : Realm.K, menu : Menu }
+
+init! : Str, Ctx(Model) => Model
+init! = |flags, ctx| {
+	menu = if (flags == "") Menu.first else Menu.closed
+	setup = if (flags == "") Menu.show_of(menu) else setup_of(flags)
+	{ kit: Kit.start!(ctx, Banners.on_phone(Realm.spec(setup)), kit_of), menu }
+}
+
+goods_line : Desk.Board -> Str
+goods_line = |b| Str.join_with(b.goods.map(|g| "${g.name} ${g.have.to_str()}").append("People ${b.people.to_str()} / ${b.room.to_str()}"), "  ")
+</script>
+
+<script public lang="roc">
+import core.Frame
+import core.Lens
+import Desk
+import War
+
+kit_of : Lens(Model, Realm.K)
+kit_of = Lens.new(|m| m.kit, |m, f| { ..m, kit: f(m.kit) })
+
+## Flags start a war with no menu. They name the level of the computer. "watch" has two computers.
+setup_of : Str -> War.Setup
+setup_of = |flags| {
+	level = if (flags.contains("easy")) Easy else if (flags.contains("hard")) Hard else Normal
+	{ seed: 1, levels: [if (flags.contains("watch")) Normal else Person, level], swap: False }
+}
+</script>
+
+<overlay width={Fill} height={Fill} padding={All(8)} palette={{ on_surface: Set(Same(0xe9e1d0)), surface: Set(Same(0x1c1a17)) }}>
+	<gpu-surface name="banners" />
+	{#if menu.open}
+		<scroll anchor={Center} height={AtMost(320)} padding={All(16)} spacing={8} fill={Rgba(28, 26, 23, 184)} radius={12}>
+			<text text-style={TitleLarge}>Banners</text>
+			<row spacing={8}>
+				{#each Menu.nations as nation, i (nation.title)}
+					<button variant={if (menu.nation == i) Filled else Tonal} onclick={|_| menu = { ..menu, nation: i }}>{nation.title}</button>
+				{/each}
+			</row>
+			<row spacing={8}>
+				{#each Menu.levels as level, i (level.name)}
+					<button variant={if (menu.level == i) Filled else Tonal} onclick={|_| menu = { ..menu, level: i }}>{level.name}</button>
+				{/each}
+			</row>
+			<row spacing={8}>
+				<button id="begin" onclick={|_| { kit = Realm.begin(kit, Menu.setup(menu)); menu = Menu.began(menu) }}>Begin the war</button>
+				{#if !menu.shows}
+					<button id="go-on" onclick={|_| { kit = Realm.halt(kit, False); menu = { ..menu, open: False } }}>Go on</button>
+				{/if}
+			</row>
+		</scroll>
+	{:else}
+		<column anchor={Top} align={Center} spacing={4}>
+			<row fill={Rgba(33, 28, 22, 224)} radius={8} padding={Axes({ horizontal: 12, vertical: 6 })}>
+				<text id="goods">{goods_line(Realm.board(kit))}</text>
+			</row>
+			<text id="trouble">{Realm.board(kit).trouble}</text>
+			<text id="result" text-style={HeadlineMedium}>{Realm.result(kit.world())}</text>
+		</column>
+	{/if}
+	{#if !menu.open}
+		<scroll anchor={BottomStart} width={AtMost(320)} height={AtMost(200)} padding={All(8)} spacing={4} fill={Rgba(33, 28, 22, 230)} radius={8}>
+			<text id="title">{"${Realm.board(kit).title} ${Realm.board(kit).detail} ${Realm.board(kit).work}"}</text>
+			<row spacing={8}>
+				<button id="menu" onclick={|_| { kit = Realm.halt(kit, True); menu = { ..menu, open: True } }}>Menu</button>
+				<button id="idle" onclick={|_, ctx| Frame.tell!(ctx, "idle")}>Idle</button>
+			</row>
+			{#each Realm.board(kit).cards as card (card.ask)}
+				<button enabled={!Desk.is_off(card)} onclick={|_, ctx| Frame.tell!(ctx, if (card.sort == Unit) "${card.ask} 1" else card.ask)}>{"${card.name}  ${if (card.why == "") card.price else card.why}"}</button>
+			{/each}
+		</scroll>
+	{/if}
+	<text id="status" anchor={BottomEnd} width={AtMost(320)} text-style={LabelSmall}>{Realm.status(kit)}</text>
+</overlay>

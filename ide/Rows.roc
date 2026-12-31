@@ -1,15 +1,19 @@
+import areas.Areas
 import core.Io
 import core.Writer
 import pf.Desktop
 import pf.File
 import pf.Process
 import rocl.Doc
+import rocl.Forms
 import rocl.Modules
 import rocl.Project
 import rocl.Report
+import rocl.Words
 import save.Save
 import session.Session
 import world.Panel
+import world.Plan
 import world.Shown
 
 ## The rows of the level of the active file, for the world panel. roc runs the level in a program
@@ -42,6 +46,23 @@ Rows :: [].{
 				}
 			_ => Ok({})
 		}
+	}
+
+	## The map of the active file from its text at once, and from roc after a pause when a part of it is code.
+	map! : Session, Str, Io({}), Writer(Plan) => Try({}, [Canceled])
+	map! = |session, root, io, plan| {
+		plan.write!(|p| p.follow(session))
+		now = plan.read!(|p| p)
+		if !now.is_on or !now.needs_run {
+			return Ok({})
+		}
+		io.sleep!(pause_ms)?
+		match map_rows!(io, root, now.path, session) {
+			Ok(rows) => plan.write!(|p| p.arrived({ path: now.path, revision: now.seen, rows }))
+			Err(Canceled) => return Err(Canceled)
+			Err(No(why)) => plan.write!(|p| p.failed({ path: now.path, note: note_of(session, now.path, why) }))
+		}
+		Ok({})
 	}
 
 	## The things of a prefab of the file `path`, alone in a level: `call` is `hut(4)`, and `level`
@@ -82,6 +103,35 @@ level! = |io, root, path, doc, session| {
 # `name`: the expression for the built level in the module of the file.
 eval! : Io({}), Str, Str, Str, Session => Try(List(Shown.Row), [Canceled, No(Why)])
 eval! = |io, root, path, name, session| {
+	bytes = bytes!(io, root, path, name, Text, session)?
+	Save.read([Save.value("rows", field)], { rows: [] }, bytes).map_ok(|w| w.rows).map_err(|_| told(old_version))
+}
+
+old_version : Str
+old_version = "The rows of the level are not readable. Is its rocconstein another version than that of the IDE?"
+
+map_rows! : Io({}), Str, Str, Session => Try(List(Plan.Row), [Canceled, No(Why)])
+map_rows! = |io, root, path, session| {
+	doc = match session.document(path) {
+		Ok({ items: Items(d), .. }) => d
+		_ => return Ok([])
+	}
+	authored = Forms.map_name(doc) ? |_| told("${path} has no map.")
+	name = match Doc.items(doc).find_first(|i| i.depth == 0 and i.piece.kind == Annotation and Words.whole(doc, i).contains(": Areas.Built(")) {
+		Ok(item) => item.piece.name
+		Err(_) => "${authored}.build()"
+	}
+	bytes = bytes!(io, root, path, name, MapText(authored), session)?
+	none : Areas.Rows(Str)
+	none = { side: 1, below: "", areas: [] }
+	{ rows } = Save.read([Save.value("rows", field)], { rows: none }, bytes) ? |_| told(old_version)
+	built = Areas.of_rows(rows) ? |Bad(why)| told(why)
+	Ok(Plan.rows_of(rows, built))
+}
+
+# What the program for the constant `name` printed.
+bytes! : Io({}), Str, Str, Str, [Typed, Text, Map(Str), MapText(Str)], Session => Try(List(U8), [Canceled, No(Why)])
+bytes! = |io, root, path, name, kinds, session| {
 	parts = path.split_on("/")
 	dir = Str.join_with([root].concat(parts.drop_last(1)), "/")
 	inside = Str.join_with(parts.drop_last(1).map(|p| "${p}/"), "")
@@ -94,7 +144,7 @@ eval! = |io, root, path, name, session| {
 	if !packages.any(|p| p.name == "save") {
 		return Err(told("The world needs the package `save` of rocconstein in the header of app.roc."))
 	}
-	program = Project.eval_text({ module: Modules.name_of(path), name, kinds: Text }, packages)
+	program = Project.eval_text({ module: Modules.name_of(path), name, kinds }, packages)
 	folder = "${dir}/${work}"
 	files = modules.map(|m| { file: "${m.name}.roc", text: m.roc }).append({ file: "eval.roc", text: program })
 	make_dir!(io, "${dir}/.boink")?
@@ -115,7 +165,7 @@ eval! = |io, root, path, name, session| {
 			},
 		)
 	} else {
-		Save.read([Save.value("rows", field)], { rows: [] }, bytes).map_ok(|w| w.rows).map_err(|_| told("The rows of the level are not readable. Is its rocconstein another version than that of the IDE?"))
+		Ok(bytes)
 	}
 }
 

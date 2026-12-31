@@ -8,10 +8,14 @@ import stage.Stage
 import stream.Cells
 import stream.Grid
 import stream.Lane
+import Baked
 # For the tests.
 import stream.Zone
 import math.Camera
+import "tile.wgsl" as vertex_source : Str
 import "terrain.wgsl" as tile_source : Str
+import "baked.wgsl" as baked_source : Str
+import "bake.wgsl" as bake_source : Str
 
 ## Height field terrain in the cells of `stream`. A tile is 33 by 33 samples of one cell, so
 ## level `l` has a sample every `edge * 2^l / 32`. Samples are named by integers, in steps of
@@ -27,16 +31,12 @@ Terrain :: {
 	# The keys of the shown cells, plus 1, in a hash table. 0 is empty.
 	found : List(U64),
 	tiles : List(Terrain.Tile),
+	paint : Terrain.Paint,
 }.{
 
 	## `edge`: of a cell of level 0. `slots`: the tiles that the vertex buffer holds, 19,536
-	## bytes each. `materials`: 1 to 64 entries, which the maker names by number. `haze`: the
-	## ground takes `colour` (sRGB, r in the low byte) with the distance from the eye, from `near`
-	## on and whole at `far`. With the colour of `Stage.Config.clear`, and with `far` below the last
-	## radius of the cells, the world has no edge that a player sees.
-	Config : { edge : F32, slots : U32, materials : List(Terrain.Material), haze ?: Terrain.Haze }
-
-	Haze : { near : F32, far : F32, colour : U32 }
+	## bytes each. `materials`: 1 to 64 entries, which the maker names by number.
+	Config : { edge : F32, slots : U32, materials : List(Terrain.Material) }
 
 	## `colour` is sRGB with r in the low byte. `rough` is 0 for a mirror and 1 for matte.
 	Material : { colour : U32, rough : F32 }
@@ -44,8 +44,24 @@ Terrain :: {
 	## The context of a maker: the samples of one tile and of the rows around it.
 	Scratch : List(F32)
 
-	## Engine: the GPU objects. 0 is an object that is not there.
-	Handles : { casters : U64, lit : U64, vertices : U64, indices : U64, materials : U64, mesh : U64, records : U64 }
+	## Engine: the paint of `install_painted`. The function draws tiles of it before the passes,
+	## and it is a field so that a game with no paint has none of its code. The state is in a box,
+	## so that a `Terrain` carries one pointer for it.
+	Paint : [NoPaint, Painted({ state : Box(Terrain.Painting), step : (Box(Terrain.Painting), Stage -> (Box(Terrain.Painting), Stage)) })]
+
+	## Engine: the tiles of a paint and the GPU objects that draw them.
+	Painting : { baked : Baked.State, gpu : Terrain.Baker }
+
+	## Engine: the GPU objects that draw the paint. They are not in `Handles`, so that a game with
+	## no paint carries none of them.
+	Baker : { atlas : U64, pipeline : U64, group : U64, squares : U64, table : U64, data : U64, bytes : U64, version : U64 }
+
+	## The tiles of paint that one frame draws at most.
+	paint_budget : U64
+	paint_budget = 24
+
+	## Engine: the GPU objects, where 0 is an object that is not there, and the ground of `reground`.
+	Handles : { casters : U64, lit : U64, vertices : U64, indices : U64, materials : U64, mesh : U64, records : U64, water : [NoWater, Water({ pipeline : U64, group : U64 })], ground : [OfSpec, Remade({ version : U64, height : (F32, F32 -> F32) })] }
 
 	## Engine: a shown tile.
 	Tile : { cell : Grid.Cell, slot : U32 }
@@ -78,7 +94,7 @@ Terrain :: {
 			return Gfx.no_kit
 		}
 		casters = shape_of(Stage.fit_of(config, Casters, Replace), "")
-		lit = shape_of(Stage.fit_of(config, Opaque, Replace), "terrain_fragment")
+		lit = shape_of(Stage.fit_of(config, Ground, Replace), "terrain_fragment")
 		{
 			..Gfx.no_kit,
 			shapes: [casters, lit],
@@ -92,6 +108,43 @@ Terrain :: {
 		}
 	}
 
+	## `plain`, a kit of `kit`, with colours from a paint function on the GPU, such as the areas
+	## of a map with exact edges: the bytes `data` that it reads and the WGSL `source` with
+	## `fn paint_ground(p, base, rough, foot, flatness)`, which reads `paint : array<u32>`. That is
+	## what `Areas.Built.picture` of the package `areas` gives. `base` is the colour of the
+	## material of the tile. The function does not run in each frame: it draws tiles of an atlas of
+	## `level` texels a level (512 or 1024), and the ground reads them. The word 3 of `data` has
+	## the side of the map in metres. Then `install_painted`.
+	painted : Gfx.Kit, { data : List(U8), source : Str, level : U32, rough : F32, .. } -> Gfx.Kit
+	painted = |plain, { data, source, level, rough, .. }| if (plain.shapes.is_empty()) plain else with_paint(plain, data, source, level, rough)
+
+	## Write a part of the data of the paint again, at byte `offset`, which is a multiple of 4:
+	## a new picture of the same size, or rows of amounts.
+	repaint : Terrain, Stage, U64, List(U8) -> (Terrain, Stage)
+	repaint = |terrain, stage, offset, bytes| written_paint(terrain, stage, offset, bytes, Baked.touch)
+
+	## `repaint` for data that show another ground only inside of these boxes in metres, as
+	## `Areas.Built.changed` gives them. Only the tiles that meet a box are drawn again. Call it in each
+	## frame: it writes when `version` is another one than in its last call, first 0. A picture that did not
+	## see the version before this one draws all tiles.
+	repaint_in : Terrain, Stage, U64, List({ min : { x : F32, z : F32 }, max : { x : F32, z : F32 } }), U64, List(U8) -> (Terrain, Stage)
+	repaint_in = |terrain, stage, version, boxes, offset, bytes| {
+		{ conf, handles, found, tiles, paint } = terrain
+		match paint {
+			Painted({ state, step }) => {
+				{ baked, gpu } = Box.unbox(state)
+				if gpu.version == version {
+					(terrain, stage)
+				} else {
+					is_next = version == gpu.version.plus_wrap(1)
+					told = Painted({ state: Box.box({ baked, gpu: { ..gpu, version } }), step })
+					written_paint({ conf, handles, found, tiles, paint: told }, stage, offset, bytes, |b| if (is_next) boxes.fold(b, Baked.touch_in) else Baked.touch(b))
+				}
+			}
+			_ => ({ conf, handles, found, tiles, paint }, stage)
+		}
+	}
+
 	## Call it at run time, because it reserves its memory.
 	new : Terrain.Config -> Terrain
 	new = |conf| {
@@ -99,13 +152,13 @@ Terrain :: {
 			crash "Terrain.new: `edge` must be above 0, with 1 to 64 materials"
 		}
 		slots = conf.slots.to_u64()
-		{ conf, handles: no_handles, found: List.repeat(0, table_size(slots, 16)), tiles: List.with_capacity(slots) }
+		{ conf, handles: no_handles, found: List.repeat(0, table_size(slots, 16)), tiles: List.with_capacity(slots), paint: NoPaint }
 	}
 
 	## The GPU objects are made: what the adapter made of `kit`, and the parts of the stage.
 	## Call it before the first `ask` of the cache, or the tiles that arrive have no place to go.
 	install : Terrain, Gfx.Made, Stage.Parts -> Terrain
-	install = |{ conf, handles: _, found, tiles }, made, parts| {
+	install = |{ conf, handles: _, found, tiles, paint: _ }, made, parts| {
 		at = |list, i| list.get(i) ?? 0
 		handles = {
 			casters: at(made.pipelines, 0),
@@ -115,8 +168,19 @@ Terrain :: {
 			materials: at(made.groups, 0),
 			mesh: at(made.groups, 1),
 			records: parts.records,
+			water: NoWater,
+			ground: OfSpec,
 		}
-		{ conf, handles, found, tiles }
+		{ conf, handles, found, tiles, paint: NoPaint }
+	}
+
+	## `install` for a kit of `painted`, with the same paint.
+	install_painted : Terrain, Gfx.Made, Stage.Parts, { data : List(U8), level : U32, .. } -> Terrain
+	install_painted = |terrain, made, parts, { data, level, .. }| {
+		{ conf, handles, found, tiles, paint: _ } = terrain.install(made, parts)
+		at = |list, i| list.get(i) ?? 0
+		gpu = { atlas: made.textures.last() ?? 0, pipeline: at(made.pipelines, 2), group: at(made.groups, 2), squares: at(made.buffers, 4), table: at(made.buffers, 5), data: at(made.buffers, 3), bytes: data.len(), version: 0 }
+		{ conf, handles, found, tiles, paint: Painted({ state: Box.box({ baked: Baked.new(side_of(data), level), gpu }), step: bake_turn }) }
 	}
 
 	## The vertices of an answer, from the mail of the frame to their place in the buffer. Call it
@@ -141,10 +205,18 @@ Terrain :: {
 	## Draw the shown tiles: one draw for the picture and one for each shadow cascade. Call it after
 	## `begin`, on each turn with a picture.
 	draw : Terrain, Stage, Cells -> (Terrain, Stage)
-	draw = |{ conf, handles, found, tiles }, stage, cells| {
+	draw = |{ conf, handles, found, tiles, paint }, stage0, cells| {
 		if handles.lit == 0 {
-			return ({ conf, handles, found, tiles }, stage)
+			return ({ conf, handles, found, tiles, paint }, stage0)
 		}
+		(painting, stage) =
+			match paint {
+				Painted({ state, step }) => {
+					(next, baked_stage) = step(state, stage0)
+					(Painted({ state: next, step }), baked_stage)
+				}
+				NoPaint => (NoPaint, stage0)
+			}
 		shown = cells.fold_shown(
 			{ found: clear_from(found, 0), tiles: tiles.clear() },
 			|acc, cell, slot|
@@ -160,9 +232,87 @@ Terrain :: {
 		# Both rooms have whole records, so the second one follows the first.
 		cast_first = ((if (seen.bytes == 0) unseen.offset else seen.offset) // 16).to_u32_wrap()
 		cast_count = ((seen.bytes + unseen.bytes) // 16).to_u32_wrap()
-		s3 = if (seen.bytes == 0) s2 else draw_tiles(s2, Opaque, handles.lit, handles, index_count, (seen.offset // 16).to_u32_wrap(), (seen.bytes // 16).to_u32_wrap())
+		s3 = if (seen.bytes == 0) s2 else draw_tiles(s2, Ground, handles.lit, handles, index_count, (seen.offset // 16).to_u32_wrap(), (seen.bytes // 16).to_u32_wrap())
 		s4 = if (cast_count == 0 or view.shadow_far <= 0) s3 else draw_tiles(s3, Casters, handles.casters, handles, grid_indices, cast_first, cast_count)
-		({ conf, handles, found: shown.found, tiles: shown.tiles }, s4)
+		({ conf, handles, found: shown.found, tiles: shown.tiles, paint: painting }, s4)
+	}
+
+	## Engine: the ground has other heights now, for a maker that calls `height_or`. The cells whose tiles
+	## touch a box are asked again, and all cells when `version` is not the one after the last. The same
+	## version again changes nothing. The first version is 1.
+	reground : Terrain, Cells, U64, List({ min : { x : F32, z : F32 }, max : { x : F32, z : F32 } }), (F32, F32 -> F32) -> (Terrain, Cells)
+	reground = |{ conf, handles, found, tiles, paint }, cells, version, boxes, height| {
+		last = match handles.ground {
+			OfSpec => 0
+			Remade(old) => old.version
+		}
+		if version == last {
+			return ({ conf, handles, found, tiles, paint }, cells)
+		}
+		everywhere = [{ min: { x: -1.0e9, z: -1.0e9 }, max: { x: 1.0e9, z: 1.0e9 } }]
+		# A tile reads two samples past its border for its slopes, and it has 32 on an edge.
+		asked = cells.renew_in(if (version == last + 1) boxes else everywhere, 2.0 / 32)
+		({ conf, handles: { ..handles, ground: Remade({ version, height }) }, found, tiles, paint }, asked)
+	}
+
+	## Engine: the heights of the last `reground`, or these.
+	height_or : Terrain, (F32, F32 -> F32) -> (F32, F32 -> F32)
+	height_or = |terrain, of_spec| match terrain.handles.ground {
+		OfSpec => of_spec
+		Remade({ height, .. }) => height
+	}
+
+	## The metres between two samples of level 0.
+	sample_step : Terrain -> F32
+	sample_step = |terrain| terrain.conf.edge / 32
+
+	## Engine: the group 3 of a pipeline that reads the vertices of the tiles (tile.wgsl).
+	vertex_slots : List(Gfx.Slot)
+	vertex_slots = [{ binding: 0, stages: VertexStage, kind: Storage({ stride: 16 }) }]
+
+	## Engine: the terrain with the GPU objects of `Water`. An `install` drops them.
+	with_water : Terrain, { pipeline : U64, group : U64 } -> Terrain
+	with_water = |{ conf, handles, found, tiles, paint }, water| { conf, handles: { ..handles, water: Water(water) }, found, tiles, paint }
+
+	## Engine: draw the tiles of the last `draw` once more in the phase `Blend`, for water at `level`:
+	## those in the picture that have ground below it and touch `area`. Each has two records: that of the
+	## tile, and `record`.
+	over : Terrain, Stage, Cells, { level : F32, area : { x0 : F32, z0 : F32, x1 : F32, z1 : F32 }, record : U32 } -> Stage
+	over = |{ conf, handles, found, tiles, .. }, stage, cells, { level, area, record }| {
+		if handles.mesh == 0 {
+			return stage
+		}
+		{ pipeline, group } = match handles.water {
+			Water(made) => made
+			NoWater => crash "Water.draw: the terrain has no water. A game of `rocco` needs `water: Kit.water` in the field `stream`, another loop needs `Water.install`"
+		}
+		view = stage.eye_of()
+		(filled, room) = stage.room(
+			32,
+			|b| tiles.fold(
+				b,
+				|list, shown|
+					if wet(cells, shown, conf.edge, level, area) and wanted(view, cells, shown, conf.edge, Seen) {
+						put_tile(list, shown, found).two(record, 0).two(0, 0)
+					} else {
+						list
+					},
+			),
+		)
+		if room.bytes == 0 {
+			filled
+		} else {
+			filled.draw(
+				Blend(far_blend),
+				|d| d
+					.pipeline(pipeline)
+					.group(1, group)
+					.group(2, handles.records)
+					.group(3, handles.mesh)
+					.indices({ buffer: handles.indices, offset: 0 }, Index16)
+					.draw_indexed({ indices: grid_indices, instances: (room.bytes // 32).to_u32_wrap(), first_index: 0, base_vertex: 0, first_instance: (room.offset // 32).to_u32_wrap() }),
+			)
+		}
 	}
 
 	## The collider of a tile of level 0, from the `data` section of its cell (`Cells.data`).
@@ -186,13 +336,18 @@ Terrain :: {
 		k = (v.floor_to_i32_try() ?? 0).max(0).min(31)
 		(fu, fv) = (u - i.to_f32(), v - k.to_f32())
 		sample = |di, dk| cells.word(cell, (k.to_u32_wrap() + dk) * 33 + i.to_u32_wrap() + di).map_ok(F32.from_bits)
-		if fu + fv <= 1 {
-			h = sample(0, 0)?
-			Ok(h + (sample(1, 0)? - h) * fu + (sample(0, 1)? - h) * fv)
-		} else {
-			h = sample(1, 1)?
-			Ok(h + (sample(0, 1)? - h) * (1 - fu) + (sample(1, 0)? - h) * (1 - fv))
-		}
+		on_triangles(sample, fu, fv)
+	}
+
+	## The height that the picture shows near the camera for a ground of this height function: that of the
+	## triangle at (x, z), whose corners are samples. `edge`: of a cell of level 0. A rule that must agree
+	## with the picture reads this, and a test tells with it how far the two are apart.
+	height_drawn : (F32, F32 -> F32), F32, F32, F32 -> F32
+	height_drawn = |height, edge, x, z| {
+		spacing = edge / 32
+		(u, v) = (x / spacing, z / spacing)
+		(i, k) = ((u.floor_to_i32_try() ?? 0).to_f32(), (v.floor_to_i32_try() ?? 0).to_f32())
+		on_triangles(|di, dk| Ok(height((i + di.to_f32()) * spacing, (k + dk.to_f32()) * spacing)), u - i, v - k) ?? 0
 	}
 
 	## Engine: the indices of one tile, as numbers of vertices. 2,048 triangles of the grid, in
@@ -200,6 +355,17 @@ Terrain :: {
 	indices : List(U16)
 	indices = skirt_indices(grid_indices_from(List.with_capacity(index_count.to_u64()), 0), 0)
 }
+
+# The height in a square of 4 samples, on the triangles that `indices` has.
+on_triangles : (U32, U32 -> Try(F32, e)), F32, F32 -> Try(F32, e)
+on_triangles = |sample, fu, fv|
+	if fu + fv <= 1 {
+		h = sample(0, 0)?
+		Ok(h + (sample(1, 0)? - h) * fu + (sample(0, 1)? - h) * fv)
+	} else {
+		h = sample(1, 1)?
+		Ok(h + (sample(0, 1)? - h) * (1 - fu) + (sample(1, 0)? - h) * (1 - fv))
+	}
 
 # ---------------------------------------------------------------- the maker
 
@@ -362,8 +528,7 @@ index_bytes = |list| list.fold(List.with_capacity(list.len() * 2), |b, n| b.appe
 
 material_bytes : Terrain.Config -> List(U8)
 material_bytes = |conf| {
-	haze = conf.?haze ?? { near: 0, far: 0, colour: 0 }
-	head = two_words(two_words(List.with_capacity(material_block), (conf.edge / 32).to_bits(), haze.near.to_bits()), haze.far.to_bits(), haze.colour)
+	head = two_words(two_words(List.with_capacity(material_block), (conf.edge / 32).to_bits(), 0), 0, 0)
 	head_and_materials = conf.materials.fold(head, |b, m| two_words(two_words(b, m.colour, m.rough.to_bits()), 0, 0))
 	zeros_to(head_and_materials, material_block)
 }
@@ -374,7 +539,7 @@ zeros_to = |l, len| if (l.len() >= len) l else zeros_to(l.append(0), len)
 shape_of : Stage.Fit, Str -> Gfx.Shape
 shape_of = |fit, fragment| {
 	contract: 1,
-	source: Str.concat(fit.prelude, tile_source),
+	source: fit.prelude.concat(Gfx.wgsl(vertex_source)).concat(tile_source),
 	vertex: "terrain_vertex",
 	fragment,
 	buffers: [],
@@ -382,7 +547,7 @@ shape_of = |fit, fragment| {
 		fit.group0,
 		[{ binding: 0, stages: BothStages, kind: Uniform({ size: material_block.to_u32_wrap(), dynamic: Bool.False }) }],
 		fit.records,
-		[{ binding: 0, stages: VertexStage, kind: Storage({ stride: 16 }) }],
+		Terrain.vertex_slots,
 	],
 	topology: Triangles,
 	# A skirt is seen from either side.
@@ -395,8 +560,103 @@ shape_of = |fit, fragment| {
 
 # ---------------------------------------------------------------- the frame
 
+# Writes the bytes when they fit, and then `touch` says which tiles are old.
+written_paint : Terrain, Stage, U64, List(U8), (Baked.State -> Baked.State) -> (Terrain, Stage)
+written_paint = |{ conf, handles, found, tiles, paint }, stage, offset, bytes, touch|
+	match paint {
+		Painted({ state, step }) => {
+			{ baked, gpu } = Box.unbox(state)
+			if !bytes.is_empty() and offset <= gpu.bytes and bytes.len() <= gpu.bytes - offset {
+				(
+					{ conf, handles, found, tiles, paint: Painted({ state: Box.box({ baked: touch(baked), gpu }), step }) },
+					stage.write({ buffer: gpu.data, offset }, |b| b.list(bytes)),
+				)
+			} else {
+				({ conf, handles, found, tiles, paint }, stage)
+			}
+		}
+		NoPaint => ({ conf, handles, found, tiles, paint }, stage)
+	}
+
 no_handles : Terrain.Handles
-no_handles = { casters: 0, lit: 0, vertices: 0, indices: 0, materials: 0, mesh: 0, records: 0 }
+no_handles = { casters: 0, lit: 0, vertices: 0, indices: 0, materials: 0, mesh: 0, records: 0, water: NoWater, ground: OfSpec }
+
+# The side of the map of a paint, in metres.
+side_of : List(U8) -> F32
+side_of = |data| F32.from_bits(U32.from_le_bytes(data, 12) ?? 0)
+
+# Draw the tiles of the paint that the camera needs next into the atlas, before all passes.
+bake_turn : Box(Terrain.Painting), Stage -> (Box(Terrain.Painting), Stage)
+bake_turn = |state, stage| {
+	{ baked, gpu } = Box.unbox(state)
+	view = stage.eye_of()
+	if !view.deep or view.pixels <= 0 {
+		return (state, stage)
+	}
+	# Where the middle ray and the lowest ray of the picture meet the ground.
+	{ eye, forward, up, tan_y, .. } = view
+	reach = |y| if (y < -0.05) (eye.y / -y).max(0) else 1000
+	along = reach(forward.y)
+	low = reach(forward.y - up.y * tan_y)
+	focus = { x: eye.x + forward.x * along, z: eye.z + forward.z * along }
+	(next, tiles) = Baked.plan(baked, focus, low / view.pixels, Terrain.paint_budget)
+	if tiles.is_empty() and next.ready == baked.ready {
+		# Nothing changed, so the box stays.
+		return (state, stage)
+	}
+	squares = tiles.fold([], |list, tile| list.concat(Baked.squares(baked, tile)))
+	written = stage.write({ buffer: gpu.squares, offset: 0 }, |b| squares.fold(b, |w, f| w.f32(f)))
+	# Before the passes of the picture, so the pixels of this frame read the new tiles.
+	told = if (next.ready == baked.ready) written else written.write({ buffer: gpu.table, offset: 48 }, |b| Baked.rects(next).fold(b, |w, f| w.f32(f)))
+	(Box.box({ baked: next, gpu }), told.draw_into({ target: gpu.atlas, pipeline: gpu.pipeline, group: gpu.group, instances: (3 * tiles.len()).to_u32_wrap() }))
+}
+
+# The lit shape reads the atlas of the paint in group 1, and a third shape draws the atlas.
+with_paint : Gfx.Kit, List(U8), Str, U32, F32 -> Gfx.Kit
+with_paint = |plain, data, source, level, rough| {
+	baked = Baked.new(side_of(data), level)
+	size = Baked.atlas(baked)
+	slots = [
+		{ binding: 2, stages: FragmentStage, kind: Texture2d },
+		{ binding: 3, stages: FragmentStage, kind: Sampler },
+		{ binding: 4, stages: FragmentStage, kind: Storage({ stride: 16 }) },
+	]
+	shapes = plain.shapes.map(
+		|shape| {
+			painted = shape.source
+				.replace_each("@vertex fn terrain_vertex", "${Gfx.wgsl(baked_source)}\n@vertex fn terrain_vertex")
+				.replace_each(plain_surface, painted_surface)
+			groups = shape.groups.map_with_index(|list, i| if (i == 1) list.concat(slots) else list)
+			{ ..shape, source: painted, groups }
+		},
+	)
+	baker = Baked.shape("@group(0) @binding(0) var<storage, read> paint : array<u32>;\n${Gfx.wgsl(source)}", Gfx.wgsl(bake_source))
+	# The coarsest level of the first frame and the budget, 3 squares of 48 bytes a tile.
+	squares = (64 + Terrain.paint_budget) * 144
+	table = Baked.table(baked, rough).fold([], |l, f| f.to_bits().to_u64().append_le_bytes_to(l, 4) ?? [])
+	first = plain.buffers.len()
+	{
+		..plain,
+		shapes: shapes.append(baker),
+		buffers: plain.buffers.concat([
+			{ size: data.len(), usage: [Storage, CopyDst], data },
+			{ size: squares, usage: [Storage, CopyDst], data: [] },
+			{ size: table.len(), usage: [Storage, CopyDst], data: table },
+		]),
+		textures: plain.textures.append({ size: Fixed({ width: size.width, height: size.height }), layers: 0, mips: 1, samples: 1, format: Rgba8, usage: [Target, Sampled], data: [] }),
+		samplers: plain.samplers.append({ filter: Linear, wrap: Clamp, compare: NoCompare, anisotropy: 1 }),
+		groups: plain.groups
+			.map_with_index(|group, i| if (i == 0) { ..group, entries: group.entries.concat([Tex(plain.textures.len()), Samp(plain.samplers.len()), Buf(first + 2)]) } else group)
+			.append({ shape: 2, group: 0, entries: [Buf(first), Buf(first + 1)] }),
+	}
+}
+
+# The line of terrain.wgsl that the paint changes, and what it becomes.
+plain_surface : Str
+plain_surface = "  let surface = Surface(in.at, normal, in.base, 0.0, in.rough, 1.0);"
+
+painted_surface : Str
+painted_surface = "  let foot = length(fwidth(in.at.xz)) * 0.7;\n  let ground_paint = baked_ground(in.at.xz, in.base, in.rough, foot, normal.y);\n  let surface = Surface(in.at, normal, ground_paint.rgb, 0.0, ground_paint.a, 1.0);"
 
 place : Terrain.Handles, U32 -> { buffer : U64, offset : U64 }
 place = |handles, slot| { buffer: handles.vertices, offset: slot.to_u64() * Terrain.mesh_bytes.to_u64() }
@@ -503,8 +763,29 @@ wanted = |view, cells, { cell, slot: _ }, edge, which| {
 	seen = Stage.sees(view, centre, radius)
 	match which {
 		Seen => seen
-		CastersOnly => !seen and view.shadow_far > 0 and Vec3.length(Vec3.sub(centre, view.eye)) - radius < 2 * view.shadow_far
+		CastersOnly => !seen and view.shadow_far > 0 and Vec3.length(Vec3.sub(centre, view.shadow_at)) - radius < 2 * view.shadow_far
 	}
+}
+
+# Water lies behind all else that blends.
+far_blend : F32
+far_blend = 1000000
+
+# Whether a tile has ground below `level` and touches `area`.
+wet : Cells, Terrain.Tile, F32, F32, { x0 : F32, z0 : F32, x1 : F32, z1 : F32 } -> Bool
+wet = |cells, { cell, slot: _ }, edge, level, area| {
+	size = edge * Grid.pow2(cell.level).to_f32()
+	(x, z) = (cell.x.to_f32() * size, cell.z.to_f32() * size)
+	low = F32.from_bits(cells.word(cell, 1089) ?? 0)
+	low < level and x < area.x1 and x + size > area.x0 and z < area.z1 and z + size > area.z0
+}
+
+put_tile : Stage.Bytes, Terrain.Tile, List(U64) -> Stage.Bytes
+put_tile = |b, { cell, slot }, table| {
+	samples = 32 * Grid.pow2(cell.level)
+	b
+		.two((cell.x * samples).to_u32_wrap(), (cell.z * samples).to_u32_wrap())
+		.two(slot.bitwise_or(cell.level.shl_wrap(16)), borders(table, cell))
 }
 
 # A record of 16 bytes for each wanted tile: the sample of its corner, its slot and level, and
@@ -514,11 +795,7 @@ put_tiles = |b, tiles, table, view, cells, edge, which, n|
 	match tiles.get(n) {
 		Ok(tile) => {
 			next = if wanted(view, cells, tile, edge, which) {
-				{ cell, slot } = tile
-				samples = 32 * Grid.pow2(cell.level)
-				b
-					.two((cell.x * samples).to_u32_wrap(), (cell.z * samples).to_u32_wrap())
-					.two(slot.bitwise_or(cell.level.shl_wrap(16)), borders(table, cell))
+				put_tile(b, tile, table)
 			} else {
 				b
 			}
@@ -872,19 +1149,17 @@ expect {
 
 expect Terrain.indices.len() == 6912 and Terrain.indices.all(|i| i < 1221)
 
-# The uniform block starts with the spacing of the samples and the haze, and the materials follow.
-# With no haze its end is 0, which turns it off in terrain.wgsl.
+# The uniform block starts with the spacing of the samples, and the materials follow.
 expect {
 	word = |l, i| Lane.word_at(l, 4 * i)
 	conf : Terrain.Config
 	conf = { edge: 64, slots: 1, materials: [{ colour: 0x0102_0304, rough: 0.5 }] }
 	plain = material_bytes(conf)
-	hazy = material_bytes({ ..conf, haze: { near: 100, far: 900, colour: 0xFFE0_C29E } })
 	words = |l| [0, 1, 2, 3, 4, 5].map(|i| word(l, i))
 	bits : F32 -> U32
 	bits = |v| v.to_bits()
 	words(plain) == [bits(2), 0, 0, 0, 0x0102_0304, bits(0.5)]
-		and words(hazy) == [bits(2), bits(100), bits(900), 0xFFE0_C29E, 0x0102_0304, bits(0.5)] and hazy.len() == material_block
+		and plain.len() == material_block
 }
 
 # The data of a tile is its heights and their range.
@@ -945,6 +1220,34 @@ expect {
 	}
 }
 
+# The ground is drawn behind a model whose draw is added after it.
+expect {
+	stage = Stage.new(lit_config).install(fake_parts).turn().begin(ahead, { width: 640, height: 480, scale: 1 })
+	(_, s1) = Terrain.new({ ..greens, slots: 64 }).install(fake_made, fake_parts).draw(stage, loaded([{ x: 0, y: 0, z: 0, level: 0 }]))
+	s2 = s1.draw(Opaque, |d| d.pipeline(55).draw({ vertices: 3, instances: 1, first_vertex: 0, first_instance: 0 }))
+	commands(s2.finish().commands(), 4, []).keep_if(|r| r.first() == Ok(0x103)).map(|r| r.get(1) ?? 0) == [55, 102]
+}
+
+# Water is drawn behind the ground, where ground of the area is below its level.
+expect {
+	cells = loaded([{ x: 0, y: 0, z: 0, level: 0 }])
+	pipelines = |level, x0| {
+		stage = Stage.new(lit_config).install(fake_parts).turn().begin(ahead, { width: 640, height: 480, scale: 1 })
+		(terrain, s1) = Terrain.new({ ..greens, slots: 64 }).install(fake_made, fake_parts).with_water({ pipeline: 70, group: 71 }).draw(stage, cells)
+		s2 = terrain.over(s1, cells, { level, area: { x0, z0: 0, x1: 100000, z1: 100000 }, record: 0 })
+		commands(s2.finish().commands(), 4, []).keep_if(|r| r.first() == Ok(0x103)).map(|r| r.get(1) ?? 0)
+	}
+	[pipelines(1000, 0), pipelines(-1000, 0), pipelines(1000, 90000)] == [[102, 70], [102], [102]]
+}
+
+# The casters are the tiles around `shadow_at`, also where that is far from the eye.
+expect {
+	cells = loaded([{ x: 0, y: 0, z: 0, level: 0 }])
+	view = Stage.new(lit_config).install(fake_parts).turn().begin(ahead, { width: 640, height: 480, scale: 1 }).eye_of()
+	casters = |shadow_at| cells.fold_shown(0.U32, |n, cell, slot| if (wanted({ ..view, shadow_at, shadow_far: 10 }, cells, { cell, slot }, greens.edge, CastersOnly)) n + 1 else n)
+	casters({ x: -9000, y: 0, z: 16 }) == 0 and casters({ x: 0, y: 0, z: 16 }) > 0
+}
+
 # Nothing is drawn before `install`, and the kit of `Flat` is empty.
 expect {
 	stage = Stage.new(lit_config).install(fake_parts).turn().begin(ahead, { width: 640, height: 480, scale: 1 })
@@ -955,7 +1258,7 @@ expect {
 expect {
 	kit = Terrain.kit(lit_config, greens)
 	sizes = kit.buffers.map(|b| if (b.data.is_empty()) b.size else b.data.len())
-	sizes == [8 * 19536, 13824, 1040] and kit.shapes.map(|s| s.fragment) == ["", "terrain_fragment"] and kit.groups.len() == 2
+	sizes == [8 * 19536, 13824, 1040] and kit.shapes.map(|s| s.fragment) == ["", "terrain_fragment"] and kit.shapes.last().map_ok(|s| s.depth) == Ok(Stage.fit_of(lit_config, Ground, Replace).depth) and kit.groups.len() == 2
 }
 
 TestMail := { bytes : List(U8) }.{
@@ -980,4 +1283,74 @@ expect {
 		and sent.sublist({ start: sent.len() - 19536, len: 19536 }) == mesh
 		and written(terrain.upload(stage, { ..piece, slot: 8 }, mail)) == []
 		and written(Terrain.new(greens).upload(stage, piece, mail)) == []
+}
+
+# A paint puts its function into both shapes, reads a second buffer of group 1 and changes the
+# line of the surface. This fails when terrain.wgsl changes that line.
+expect {
+	plain = Terrain.kit(lit_config, greens)
+	kit = Terrain.painted(plain, a_paint)
+	kit.buffers.map(|b| b.data.len()).drop_first(plain.buffers.len()) == [16, 0, 48 + 6 * 16]
+		and kit.groups.map(|g| g.entries.len()) == [4, 1, 2]
+		and kit.textures.map(|t| t.size) == [Fixed({ width: 2048, height: 4096 })]
+		and kit.shapes.take_first(2).all(|s| s.source.contains("baked_ground(in.at.xz") and !s.source.contains(plain_surface) and !s.source.contains("fn paint_ground") and s.groups.map(|g| g.len()).drop_first(1) == [4, 1, 1])
+		and kit.shapes.drop_first(2).all(|s| s.source.contains("fn paint_ground() {}") and s.source.contains("fn bake_fragment") and !s.source.contains("{} // a"))
+}
+
+# A turn draws tiles into the atlas before the other passes, and nothing when all are there.
+# `repaint` writes into the buffer of the paint, then the tiles are drawn again. It writes nothing
+# past the end of the paint or with no paint.
+expect {
+	made = { pipelines: [101, 102, 103], buffers: [201, 202, 203, 204, 205, 206], textures: [401], samplers: [501], groups: [301, 302, 303] }
+	terrain = Terrain.new(greens).install_painted(made, fake_parts, a_paint)
+	look = Camera.look_at({ x: 256, y: 100, z: 200 }, { x: 256, y: 0, z: 256 })
+	stage = Stage.new(lit_config).install(fake_parts).turn().begin(Deep(look), { width: 640, height: 480, scale: 1 })
+	draws = |s| commands(s.finish().commands(), 4, []).keep_if(|r| r.first() == Ok(0x101) or r.first() == Ok(0x107))
+	written = |s| commands(s.finish().commands(), 4, []).keep_if(|r| r.first() == Ok(0x201)).map(|r| (r.get(2) ?? 0, r.get(3) ?? 0))
+	(next, painted) = match terrain.paint {
+		Painted({ state, step }) => step(state, stage)
+		NoPaint => crash "no paint"
+	}
+	(again, offsets) = terrain.repaint(stage, 8, List.repeat(1, 8))
+	changed = match again.paint {
+		Painted({ state, .. }) => Box.unbox(state).baked.change
+		NoPaint => 0
+	}
+	gpu = { atlas: 401, pipeline: 103, group: 303, squares: 205, table: 206, data: 204, bytes: 16, version: 0 }
+	with_tiles = { ..terrain, paint: Painted({ state: Box.box({ baked: Box.unbox(next).baked, gpu }), step: bake_turn }) }
+	one_box = [{ min: { x: 70, z: 70 }, max: { x: 80, z: 80 } }]
+	(partly, partly_offsets) = with_tiles.repaint_in(stage, 1, one_box, 8, List.repeat(1, 8))
+	old_tiles = |t| match t.paint {
+		Painted({ state, .. }) => {
+			baked = Box.unbox(state).baked
+			(baked.change, baked.table.keep_if(|id| id != 0).len() - baked.drawn.keep_if(|c| c == 1).len())
+		}
+		NoPaint => (0, 0)
+	}
+	(same, same_offsets) = partly.repaint_in(stage, 1, one_box, 8, List.repeat(1, 8))
+	draws(painted).first().map_ok(|r| r.get(1) ?? 0) == Ok(401)
+		and written(partly_offsets).contains((204, 8))
+		and old_tiles(partly) == (1, 1)
+		# The same version again does nothing, and after a version that no picture had, all tiles are old.
+		and old_tiles(same) == (1, 1)
+		and written(same_offsets) == written(stage)
+		and old_tiles(with_tiles.repaint_in(stage, 2, one_box, 8, List.repeat(1, 8)).0).0 == 2
+		and Box.unbox(next).baked.table.count_if(|id| id != 0) >= 64
+		and changed == 2
+		and written(offsets).contains((204, 8))
+		and written(terrain.repaint(stage, 12, List.repeat(1, 8)).1) == written(stage)
+		and written(terrain.repaint(stage, 0, []).1) == written(stage)
+		and written(Terrain.new(greens).install(made, fake_parts).repaint(stage, 0, [1, 2, 3, 4]).1) == written(stage)
+}
+
+# A map of 512 m in 4 words of a header.
+a_paint : { data : List(U8), source : Str, level : U32, rough : F32 }
+a_paint = { data: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x44], source: "fn paint_ground() {} // a", level: 1024, rough: 0.5 }
+
+# `height_drawn` is `height_at` with no cache: the triangles of the tile, also left of 0.
+expect {
+	height = |x, z| Math.sqrt(x * x + z * z) * 0.3
+	flat = |x, z| Terrain.height_drawn(height, 64, x, z)
+	flat(6, -4) == height(6, -4) and (flat(6.5, -3.5) - (height(6, -4) * 0.5 + height(8, -4) * 0.25 + height(6, -2) * 0.25)).abs() < 0.0001
+		and (flat(7.5, -2.5) - (height(8, -2) * 0.5 + height(8, -4) * 0.25 + height(6, -2) * 0.25)).abs() < 0.0001
 }

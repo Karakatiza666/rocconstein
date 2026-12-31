@@ -5,9 +5,8 @@ PACKAGE = "packages/math"
 
 MUTANTS = [
     # Math.roc
-    ("sqrt with two Newton steps", "Math.roc", "newton(wide, newton(wide, newton(wide, newton(wide, guess)))).to_f32_wrap()", "newton(wide, newton(wide, guess)).to_f32_wrap()"),
-    ("sqrt of a negative is zero", "Math.roc", "if x < 0.0 {\n\t\t\tF32.nan", "if x < 0.0 {\n\t\t\t0.0"),
-    ("sqrt drops the sign of zero", "Math.roc", "} else if x == 0.0 or x.is_infinite() {\n\t\t\tx\n", "} else if x == 0.0 {\n\t\t\t0.0\n\t\t} else if x.is_infinite() {\n\t\t\tx\n"),
+    ("sqrt through a wrong power", "Math.roc", "else x.sqrt()", "else x * 0.5"),
+    ("sqrt of a negative is zero", "Math.roc", "if (x < 0.0) F32.nan else x.sqrt()", "if (x < 0.0) 0.0 else x.sqrt()"),
     ("sin drops the sign of zero", "Math.roc", "} else if x == 0.0 {\n\t\t\tx\n\t\t} else {\n\t\t\tturn", "} else if x == 0.0 {\n\t\t\t0.0\n\t\t} else {\n\t\t\tturn"),
     ("cos is sin", "Math.roc", "turn(x.to_f64(), 1)", "turn(x.to_f64(), 0)"),
     ("domain is 2^20", "Math.roc", "x.abs() <= 16777216.0", "x.abs() <= 1048576.0"),
@@ -27,6 +26,12 @@ MUTANTS = [
     ("atan2 ignores the sign of a zero x", "Math.roc", "if (sign_set(x)) F64", "if (x < 0.0) F64"),
     ("atan2 ignores the sign of a zero y", "Math.roc", "if (sign_set(y)) -angle", "if (y < 0.0) -angle"),
     ("atan2 NaN y passes", "Math.roc", "if x.is_nan() or y.is_nan() {", "if x.is_nan() {"),
+    # Random.roc
+    ("random without the salt", "Random.roc", ".bitwise_xor(salt.times_wrap(0x9E37_79B9))", ""),
+    ("random without the seed", "Random.roc", ".bitwise_xor(seed.times_wrap(40503))", ""),
+    ("unit reaches 1", "Random.roc", "r.bits.shr_zf_wrap(8).to_f32() / 16777216", "r.bits.to_f32() / 4294967296"),
+    ("between ends at half", "Random.roc", "low + (high - low) * r.unit()", "low + high * r.unit()"),
+    ("below reaches n", "Random.roc", "r.bits.to_u64() * n.to_u64()", "r.bits.to_u64() * (n.to_u64() + 1)"),
     # Vec2.roc
     ("Vec2 sub adds y", "Vec2.roc", "y: a.y - b.y }", "y: a.y + b.y }"),
     ("Vec2 cross sign", "Vec2.roc", "a.x * b.y - a.y * b.x", "a.x * b.y + a.y * b.x"),

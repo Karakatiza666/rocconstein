@@ -56,7 +56,7 @@ init = |case, _| {
 	run = walk(begin, { late: 0, spread: 0, out: (0, 0) }, 300)
 	k = Fake.ready(Trek.spec, World.start({}))
 	gpu = { pipelines: [101, 102], buffers: [201, 202, 203], textures: [], samplers: [], groups: [301, 302] }
-	kit = { ..k, grounds: [Terrain.new(Hills.terrain).install(gpu, Fake.parts)] }
+	kit = { ..k, extra: k.extra.edit(|e| { ..e, grounds: [Terrain.new(Hills.terrain).install(gpu, Fake.parts)] }) }
 	if case == 0 {
 		{ game: run.game, cells: run.cells, kit, turns: 0 }
 	} else {

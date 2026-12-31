@@ -111,6 +111,30 @@ Save :: [].{
 			},
 	}
 
+	## `Differs`: the section, and the number of the piece in it, from 0. A piece of a store is one
+	## entity, in the order of the store; the last one also has the tables of the ids.
+	Difference : [Same, Differs({ part : Str, piece : U64 })]
+
+	## Where two worlds are first written otherwise: for a test of a load, or of two machines.
+	difference : List(Save.Section(w)), w, w -> Save.Difference
+	difference = |sections, a, b| sections.fold_until(
+		Same,
+		|_, section| {
+			(n, m) = ((section.units)(a), (section.units)(b))
+			var $i = 0.U64
+			var $found = Same
+			while $found == Same and $i < n.max(m).max(1) {
+				left = (section.write)(a, $i.min(n), ($i + 1).min(n), [])
+				right = (section.write)(b, $i.min(m), ($i + 1).min(m), [])
+				if left != right {
+					$found = Differs({ part: section.name, piece: $i })
+				}
+				$i = $i + 1
+			}
+			if ($found == Same) Continue(Same) else Break($found)
+		},
+	)
+
 	## The file of a world record.
 	write : List(Save.Section(w)), w -> List(U8)
 	write = |sections, world| finish(Save.start(sections, world))
@@ -359,10 +383,12 @@ items_at = |bytes, at, width| {
 # The value that starts at `at`, and where it ends.
 parse_at : List(U8), U64 -> Try({ value : a, rest : U64 }, MsgPack.Err) where [a.MsgPack.Parseable(MsgPack.Err)]
 parse_at = |bytes, at| {
-	T : a
 	_ = value_end(bytes, at, 0) ? |_| InvalidMsgPack(at)
-	parse = T.parser_for(MsgPack.{ bytes, declared: Bool.False })
-	parse(at)
+	match MsgPack.parse_prefix(bytes.drop_first(at)) {
+		Ok({ value, rest }) => Ok({ value, rest: at + rest })
+		Err(InvalidMsgPack(inner)) => Err(InvalidMsgPack(at + inner))
+		Err(e) => Err(e)
+	}
 }
 
 parse_all : List(U8) -> Try(a, [Bad(Str)]) where [a.MsgPack.Parseable(MsgPack.Err)]
@@ -1081,3 +1107,15 @@ expect {
 	broken = Save.write([Save.part("sim", |_| "not a state", |w, _| Ok(w))], {})
 	[plain, broken].all(|file| loaded_sim(file).map_ok(|sim| !sim.resumed() and sim.now() == 1) == Ok(True))
 }
+
+# `difference` names the section and the entity.
+expect {
+	(world, _, ids) = sample({})
+	moved = { ..world, rocks: world.rocks.update(ids.get(1) ?? Store.Id.none, |r| { ..r, x: 3 }) }
+	scored = { ..world, score: 1 }
+	Save.difference(layout({}), world, world) == Same
+		and Save.difference(layout({}), world, moved) == Differs({ part: "rocks", piece: 1 })
+		and Save.difference(layout({}), world, scored) == Differs({ part: "score", piece: 0 })
+		and Save.difference(layout({}), world, empty({})) == Differs({ part: "rocks", piece: 0 })
+}
+

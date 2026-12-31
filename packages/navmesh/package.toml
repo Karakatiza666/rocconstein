@@ -1,0 +1,4 @@
+description = "Ways and speed for crowds on a map of free shapes: a navigation mesh with layers, houses that come and go, and fields that mend"
+tags = ["navigation", "pathfinding", "game", "determinism"]
+license = "UPL-1.0"
+docs = "https://github.com/Karakatiza666/rocconstein/tree/main/packages/navmesh"

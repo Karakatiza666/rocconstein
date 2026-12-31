@@ -1,6 +1,7 @@
 ## `sin`, `cos`, `atan2` and `sqrt` of `F32` that give the same bits on every target. They call
-## no platform libm function and use no fused multiply-add. Each one computes in `F64` with a
-## fixed order of additions, multiplications and divisions, then rounds once to `F32`.
+## no platform libm function and use no fused multiply-add. `sqrt` is the instruction of the CPU.
+## The others compute in `F64` with a fixed order of additions, multiplications and divisions,
+## then round once to `F32`.
 ##
 ## | function | domain | error against the true value |
 ## | --- | --- | --- |
@@ -18,18 +19,8 @@ Math := {}.{
 
 	## The square root. A negative `x` gives NaN, and `-0.0` gives `-0.0`.
 	sqrt : F32 -> F32
-	sqrt = |x|
-		if x < 0.0 {
-			F32.nan
-		} else if x == 0.0 or x.is_infinite() {
-			x
-		} else {
-			wide = x.to_f64()
-			# Half the exponent and mantissa bits: a first guess within 7 percent.
-			guess = F64.from_bits(F64.to_bits(wide) // 2 + 0x1FF8000000000000)
-			# Four Newton steps reach the precision of F64.
-			newton(wide, newton(wide, newton(wide, newton(wide, guess)))).to_f32_wrap()
-		}
+	# `F32.sqrt` is one instruction, and IEEE 754 fixes its rounding. It crashes below 0.
+	sqrt = |x| if (x < 0.0) F32.nan else x.sqrt()
 
 	## The sine of `x` radians.
 	sin : F32 -> F32
@@ -84,9 +75,6 @@ sign_set = |x| F32.to_bits(x) >= 0x80000000
 # False for NaN, the infinities and every angle above 2^24.
 in_domain : F32 -> Bool
 in_domain = |x| x.abs() <= 16777216.0
-
-newton : F64, F64 -> F64
-newton = |x, y| 0.5 * (y + x / y)
 
 # pi/2 in three parts: the first two have 27 bits, so their product with k < 2^24 is exact.
 half_pi_1 : F64

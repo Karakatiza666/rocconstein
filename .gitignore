@@ -1,4 +1,8 @@
 .tmp/
 tools/
 dist/
+.boink/
 tests/determinism/platform/targets/
+examples/muster/art/
+tests/troops/art/
+tests/through/art/

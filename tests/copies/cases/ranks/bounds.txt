@@ -1,0 +1,4 @@
+# Bounds as in cases/core/bounds.txt: <name> <allocs> <bytes> <largest>.
+march 0 0 0
+search 0 0 0
+step_up 0 0 0

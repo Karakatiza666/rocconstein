@@ -1,4 +1,3 @@
-import Lamps
 import Put
 import math.Math
 import math.Vec3
@@ -10,18 +9,20 @@ Lit := [].{
 	Sun : { toward : Vec3.Vec3, colour : Vec3.Vec3, casts : Bool }
 	Sky : { up : Vec3.Vec3, down : Vec3.Vec3 }
 
-	## The cascades of a frame. `count` 0 is a frame with no shadows.
-	Cascades : { count : U32, size : U32, far : F32 }
+	## The cascades of a frame. `count` 0 is a frame with no shadows. The things in the picture are
+	## from `near` to `land` along the view. The shadows end at `far`, which is `land` or more.
+	Cascades : { count : U32, size : U32, near : F32, land : F32, far : F32 }
 
 	## The part of the camera that the cascades enclose.
 	Cone : { eye : Vec3.Vec3, forward : Vec3.Vec3, tan_x : F32, tan_y : F32 }
 
-	## The bytes of the block: 96 for the sun, the sky, the splits and the lamp counts, 4
-	## matrices, 144 tile masks and 32 lamps of 48 bytes.
+	## The bytes of the block: 96 for the sun, the sky, the splits and the lamp counts, and 4
+	## matrices.
 	size : U64
-	size = 96 + 4 * 64 + 144 * 4 + 32 * 48
+	size = 96 + 4 * 64
 
-	block : List(U8), Lit.Sun, Lit.Sky, Lit.Cascades, Lit.Cone, Lamps -> List(U8)
+	## `lamps`: how many, and the place of their masks in the frame buffer in units of 16 bytes.
+	block : List(U8), Lit.Sun, Lit.Sky, Lit.Cascades, Lit.Cone, { count : U32, at : U32 } -> List(U8)
 	block = |b, sun, sky, c, cone, lamps| {
 		lights = b
 			|> Put.vec3(Vec3.normalize(sun.toward), c.count.to_f32())
@@ -29,11 +30,19 @@ Lit := [].{
 			|> Put.vec3(sky.up, 0)
 			|> Put.vec3(sky.down, 0)
 			|> Put.vec4(split(0, c), split(1, c), split(2, c), split(3, c))
-			|> Put.u32(lamps.count().to_u32_wrap())
+			|> Put.u32(lamps.count)
 			|> Put.f32(cone.tan_x)
 			|> Put.f32(cone.tan_y)
-			|> Put.f32(0)
-		matrices(lights, 0, sun, c, cone) |> Lamps.put(lamps)
+			|> Put.u32(lamps.at)
+		matrices(lights, 0, sun, c, cone)
+	}
+
+	## The sphere around all that the cascades show: the distance of its middle from the eye along
+	## the view, and its radius.
+	reach : Lit.Cascades, Lit.Cone -> { distance : F32, radius : F32 }
+	reach = |c, cone| {
+		{ distance, radius } = enclose(c.near, c.land, cone)
+		{ distance, radius: stepped(1, radius) }
 	}
 
 	## The matrix of cascade `i`, from a position relative to the eye to the clip space of its
@@ -44,7 +53,7 @@ Lit := [].{
 	## whole texels, so a shadow edge that stands still in the world stands still in the texture.
 	matrix : List(U8), U32, Lit.Sun, Lit.Cascades, Lit.Cone -> List(U8)
 	matrix = |b, i, sun, c, cone| {
-		ball = enclose(split(i, c), cone)
+		ball = ball_of(i, c, cone)
 		middle = Vec3.scale(cone.forward, ball.distance)
 		z = Vec3.normalize(sun.toward)
 		side = if (z.y.abs() < 0.99) { x: 0, y: 1, z: 0 } else { x: 1, y: 0, z: 0 }
@@ -55,7 +64,7 @@ Lit := [].{
 		texel = 2 * ball.radius / (width - margin).max(1)
 		s = 2 / (texel * width)
 		# Casters up to 2 radii of the last cascade toward the sun are in range, for all cascades.
-		front = 2 * enclose(c.far, cone).radius
+		front = 2 * ball_of(c.count.minus_saturated(1), c, cone).radius
 		q = -1 / (front + ball.radius)
 		b
 			|> Put.vec4(x.x * s, y.x * s, z.x * q, 0)
@@ -70,13 +79,28 @@ Lit := [].{
 margin : F32
 margin = 8
 
-# The smallest sphere with its middle on the axis that holds the camera cone up to `reach`: the
-# distance of its middle from the eye, and its radius.
-enclose : F32, Lit.Cone -> { distance : F32, radius : F32 }
-enclose = |reach, cone| {
+# The sphere around what cascade `i` shows. Cascades that follow the land have a radius of a few
+# fixed sizes, because the land in the picture changes with each move of the camera, and texels that
+# change their size flicker.
+ball_of : U32, Lit.Cascades, Lit.Cone -> { distance : F32, radius : F32 }
+ball_of = |i, c, cone| {
+	# The last tenth of the cascade before this one blends into it.
+	from = if (i == 0 or c.near == 0) c.near else 0.9 * split(i - 1, c)
+	ball = enclose(from, split(i, c).min(c.land), cone)
+	if (c.near == 0 and c.land == c.far) ball else { ..ball, radius: stepped(1, ball.radius) }
+}
+
+# The first of 1, 1.19, 1.41 and so on, 4 for each doubling, that is not below `radius`.
+stepped : F32, F32 -> F32
+stepped = |step, radius| if (step >= radius or step > 100000) step else stepped(step * 1.1892071, radius)
+
+# The smallest sphere with its middle on the axis that holds the camera cone between two
+# distances: the distance of its middle from the eye, and its radius.
+enclose : F32, F32, Lit.Cone -> { distance : F32, radius : F32 }
+enclose = |from, to, cone| {
 	slant = cone.tan_x * cone.tan_x + cone.tan_y * cone.tan_y
-	distance = reach * (0.5 + 0.5 * slant).min(1)
-	{ distance, radius: Math.sqrt((reach - distance) * (reach - distance) + reach * reach * slant).max(0.001) }
+	distance = ((from + to) * (0.5 + 0.5 * slant)).min(to)
+	{ distance, radius: Math.sqrt((to - distance) * (to - distance) + to * to * slant).max(0.001) }
 }
 
 # `middle`, relative to the eye, along `axis`, moved by less than a texel so that its place in the
@@ -105,21 +129,24 @@ split : U32, Lit.Cascades -> F32
 split = |i, c|
 	if i + 1 >= c.count {
 		c.far
-	} else if c.count == 2 {
-		c.far * 0.25
-	} else if i == 0 {
-		c.far * 0.08
-	} else if c.count == 4 and i == 1 {
-		c.far * 0.2
 	} else {
-		c.far * (if (c.count == 4) 0.5 else 0.3)
+		part = if c.count == 2 {
+			0.25
+		} else if i == 0 {
+			0.08
+		} else if c.count == 4 {
+			if (i == 1) 0.2 else 0.5
+		} else {
+			0.3
+		}
+		c.near + (c.land - c.near) * part
 	}
 
 noon : Lit.Sun
 noon = { toward: { x: 0, y: 2, z: 0 }, colour: Vec3.one, casts: Bool.True }
 
 three : Lit.Cascades
-three = { count: 3, size: 1024, far: 100 }
+three = { count: 3, size: 1024, near: 0, land: 100, far: 100 }
 
 ahead : Lit.Cone
 ahead = { eye: Vec3.zero, forward: { x: 0, y: 0, z: 1 }, tan_x: 1, tan_y: 0.5 }
@@ -134,9 +161,9 @@ through = |m, p| {
 	{ x: row(0), y: row(1), z: row(2) }
 }
 
-expect Lit.block([], noon, { up: Vec3.zero, down: Vec3.zero }, three, ahead, Lamps.new({})).len() == Lit.size
+expect Lit.block([], noon, { up: Vec3.zero, down: Vec3.zero }, three, ahead, { count: 0, at: 0 }).len() == Lit.size
 
-expect Lit.size == 2464
+expect Lit.size == 352
 
 # The splits grow and the last one is `far`, for each count of cascades.
 expect [1.U32, 2, 3, 4].fold(
@@ -148,6 +175,39 @@ expect [1.U32, 2, 3, 4].fold(
 		ok and rising and (ends.get(count.to_u64() - 1) ?? 0) == 100
 	},
 )
+
+# Cascades that follow the land: each one holds what the picture shows between the one before it and its
+# own end, and a small move of the camera keeps the size of the texels.
+expect [1.U32, 2, 3].fold(
+	Bool.True,
+	|ok, count| {
+		narrow = { ..ahead, eye: { x: 300, y: 20, z: -90 }, tan_x: 0.3, tan_y: 0.2 }
+		c = { count, size: 1024, near: 60, land: 140, far: 150 }
+		width = |m| Vec3.length({ x: float_at(m, 0), y: float_at(m, 4), z: float_at(m, 8) })
+		of = |i, cascades| Lit.matrix([], i, { ..noon, toward: { x: 1, y: 2, z: 0.5 } }, cascades, narrow)
+		List.repeat({}, count.to_u64()).map_with_index(|_, i| i.to_u32_wrap()).fold(
+			ok,
+			|so_far, i| {
+				m = of(i, c)
+				inside = |d, x, y| {
+					at = through(m, { x: d * x, y: d * y, z: d })
+					at.x.abs() <= 1.001 and at.y.abs() <= 1.001 and at.z >= 0 and at.z <= 1
+				}
+				corners = |d| inside(d, 0.3, 0.2) and inside(d, -0.3, 0.2) and inside(d, 0.3, -0.2) and inside(d, -0.3, -0.2)
+				from = if (i == 0) 60 else 0.9 * split(i - 1, c)
+				so_far and corners(from) and corners(split(i, c).min(140)) and width(m) == width(of(i, { ..c, near: 60.1, land: 140.2 }))
+			},
+		)
+	},
+)
+
+# The sphere of `reach` holds the picture from `near` to `land`, and is smaller than one from the eye on.
+expect {
+	c = { ..three, near: 60, land: 100 }
+	{ distance, radius } = Lit.reach(c, ahead)
+	holds = |d| Vec3.length({ x: d, y: d * 0.5, z: d - distance }) <= radius * 1.001
+	holds(60) and holds(100) and radius < 140 and split(2, { ..c, far: 112 }) == 112
+}
 
 # The eye and the far corners of the cone are inside each cascade.
 expect [0.U32, 1, 2].fold(

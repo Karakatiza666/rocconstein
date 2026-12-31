@@ -2,6 +2,8 @@
 
 The images, fonts and texts of a game picture. A game declares them in one constant, a `Book.Spec`, and names them by ids. A wrong name is a compile error that lists the names of the spec. The package `draw` draws the ids.
 
+The design of the renderer, its textures and shaders is in [docs/renderer.md](../../docs/renderer.md). A change of this package that touches them updates it.
+
 ## Use
 
 ```roc

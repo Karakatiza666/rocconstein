@@ -19,6 +19,10 @@ Streams :: [].{
 
 	Handles : { stream : Models.Pair, mesh : Models.Pair }
 
+	## Handles before the load. Nothing is drawn with them.
+	no_handles : Streams.Handles
+	no_handles = { stream: no_pair, mesh: no_pair }
+
 	## Where a record of `stride` bytes has its position and its rotation (a quaternion x, y, z,
 	## w), in bytes. A position is three floats, or two in the plane z = 0 (`Xy`) or on the
 	## ground y = 0 (`Xz`). All numbers are multiples of 4 and less than 1,020.
@@ -113,7 +117,7 @@ Streams :: [].{
 		}
 		number = if (skinned) 0 else asked
 		match rows.get(number.to_u64()) {
-			Ok(row) if row.live and s.count > 0 and !models.kinds.is_empty() => {
+			Ok(row) if row.live and s.count > 0 and !models.kinds.is_empty() and set.stream.main != 0 => {
 				parts = Models.parts_of(row, number, s.look)
 				(flat, ground) = (0x2_0000, 0x4_0000)
 				(position, extra) = match s.layout.position {
@@ -171,7 +175,7 @@ Streams :: [].{
 				both_of(
 					stage,
 					s.casts,
-					pairs.get(kind) ?? { main: 0, cast: 0 },
+					pairs.get(kind) ?? no_pair,
 					|d|
 						d
 							.group(1, if (row.sheet == 0xFFFF_FFFF) models.plain else models.sheets.get(row.sheet.to_u64()) ?? models.plain)
@@ -220,7 +224,7 @@ Streams :: [].{
 			casts : Bool,
 		} -> Stage
 	mesh = |stage, set, models, s|
-		if s.indices.count == 0 or models.kinds.is_empty() {
+		if s.indices.count == 0 or models.kinds.is_empty() or set.mesh.main == 0 {
 			stage
 		} else {
 			fields = pack(s.positions.stride // 4, s.positions.at // 4, s.normals.stride // 4, s.normals.at // 4)
@@ -267,6 +271,9 @@ put_flow = |stage, f| stage.room(4, |b| b.f32(f.scale.x).f32(f.scale.y).f32(f.sc
 
 both : Stage, Stage.Room, Bool, Models.Pair, (Stage.Draws -> Stage.Draws) -> Stage
 both = |stage, room, casts, pair, f| if (room.bytes == 0) stage else both_of(stage, casts, pair, f)
+
+no_pair : Models.Pair
+no_pair = { main: 0, cast: 0 }
 
 both_of : Stage, Bool, Models.Pair, (Stage.Draws -> Stage.Draws) -> Stage
 both_of = |stage, casts, pair, f| {
@@ -403,6 +410,8 @@ expect {
 	empty = frame(|s| s)
 	frame(|s| Streams.stream(s, test_set, test_models, test_library, { ..balls, count: 0 })) == empty
 		and frame(|s| Streams.stream(s, test_set, flat, test_library, balls)) == empty
+		and frame(|s| Streams.stream(s, Streams.no_handles, test_models, test_library, balls)) == empty
+		and frame(|s| Streams.mesh(s, Streams.no_handles, test_models, { ..cloth, indices: { ..cloth.indices, count: 3 } })) == empty
 		and frame(|s| Streams.mesh(s, test_set, test_models, cloth)) == empty
 		and frame(|s| Streams.mesh(s, test_set, flat, { ..cloth, indices: { ..cloth.indices, count: 3 } })) == empty
 		and frame(|s| Streams.listed(s, flat, test_library, listed)) == empty

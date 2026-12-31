@@ -132,7 +132,8 @@ Book :: {
 	Place : { on : [Pictures, Fields], layer : U32, x : U32, y : U32, width : U32, height : U32 }
 
 	## `sheets` and `pictures` say where the pixels go, in the order of the lists of `build`.
-	## `picture_layers` and `field_layers` are the sizes of the texture arrays, at least 1.
+	## `picture_layers` and `field_layers` are the sizes of the texture arrays. `picture_layers` is 0
+	## for a book with no picture, and `field_layers` is at least 1.
 	## `first_cells` are the records of the cells before a pack has arrived.
 	Built : { book : Book, sheets : List(Book.Place), pictures : List(Book.Place), packed : List(Book.Packed), first_cells : List(U8), page : U32, picture_layers : U32, field_layers : U32 }
 
@@ -270,7 +271,7 @@ Book :: {
 		}
 		parts = layers.map2(layer_places, |l, place| { pack: l.pack, path: l.path, from: l.section, place, cells: l.images.map(|i| { at: 32 * (1 + i), record: book.cells.sublist({ start: 32 * (1 + i), len: 32 }) }) })
 		first_cells = parts.fold(book.cells, |bytes, part| part.cells.fold(bytes, |c, cell| replaced(c, cell.at + kind_byte, [0, 0], 0)))
-		Ok({ book, packed: parts, first_cells, sheets: sheet_places, pictures: picture_places, page: spec.page, picture_layers: pages.layers().max(1), field_layers: fields.layers().max(1) })
+		Ok({ book, packed: parts, first_cells, sheets: sheet_places, pictures: picture_places, page: spec.page, picture_layers: pages.layers(), field_layers: fields.layers().max(1) })
 	}
 
 	## The job for a text in a label slot, with `px` texels of an em. Start with `label_px`.
@@ -1395,6 +1396,12 @@ expect {
 expect {
 	problem = |index| failure(build_packed({ ..Book.tiny, images: [in_props("a", index)] }, []))
 	problem(3) == "pack a: its sheet has more than one mip level" and problem(4) == "pack a: its sheet has only the blocks of a GPU" and problem(5) == "pack a: its sheet has no such layer" and problem(7) == "pack a: the pack props has no such image"
+}
+
+# A book with letters only has no page of pictures.
+expect {
+	b = build_with(one_font(host_font("f"), "k"), |_| "aQ", [])?
+	b.picture_layers == 0 and b.field_layers == 1
 }
 
 # The page of a pack for every device, whose sheet has the small levels first.

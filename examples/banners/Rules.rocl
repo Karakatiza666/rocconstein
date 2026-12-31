@@ -1,0 +1,102 @@
+import Rule
+import scene.Table
+
+# The rules of a town. A building owns what it trains and teaches, a unit owns its lessons, and
+# `needs` names the building or the lesson that comes first.
+rules : Table(Rule.Kind)
+rules = Table.new({})
+	hall = Rule.house({ hp: 4000, side: 6, seconds: 60, cost: { wood: 200, stone: 400 }, room: 40, gathers: [Food, Wood, Stone] })
+		peasant = Rule.unit({ hp: 40, speed: 1.4, sight: 6, seconds: 4, cost: { food: 50 }, eats: 1, capture: True })
+	home = Rule.house({ hp: 800, side: 4, seconds: 15, cost: { wood: 80 }, room: 25, needs: &hall })
+	mill = Rule.house({ hp: 1200, side: 6, seconds: 20, cost: { wood: 150 }, gathers: [Food], needs: &hall })
+		plough = Rule.lesson({ seconds: 30, cost: { food: 200, wood: 200 }, gives: [Yield(Food, 20)] })
+		harrow = Rule.lesson({ seconds: 60, cost: { wood: 600, iron: 100 }, gives: [Yield(Food, 25)], needs: &new_era })
+	storehouse = Rule.house({ hp: 1500, side: 5, seconds: 20, cost: { wood: 120, stone: 80 }, gathers: [Wood, Stone], needs: &hall })
+		sharp_axes = Rule.lesson({ seconds: 30, cost: { food: 250, iron: 50 }, gives: [Yield(Wood, 20)] })
+		wedges = Rule.lesson({ seconds: 30, cost: { food: 250, wood: 150 }, gives: [Yield(Stone, 20)] })
+	mine = Rule.house({ hp: 1800, side: 5, seconds: 30, cost: { wood: 200, stone: 100 }, gathers: [Gold, Iron, Coal], needs: &storehouse })
+		props = Rule.lesson({ seconds: 40, cost: { wood: 500, food: 300 }, gives: [Yield(Gold, 20), Yield(Iron, 20)] })
+		pumps = Rule.lesson({ seconds: 60, cost: { wood: 800, iron: 300 }, gives: [Yield(Coal, 40)], needs: &new_era })
+	barracks = Rule.house({ hp: 3000, side: 6, seconds: 40, cost: { wood: 150, stone: 300 }, needs: &hall })
+		pikeman = Rule.unit({ hp: 100, speed: 1.3, sight: 8, seconds: 2, cost: { food: 40, iron: 5 }, eats: 1, melee: 10 })
+			long_pikes = Rule.lesson({ seconds: 20, cost: { food: 300, gold: 100 }, gives: [Harm(&pikeman, 2)] })
+			cuirass = Rule.lesson({ seconds: 30, cost: { food: 900, gold: 400 }, gives: [Shield(&pikeman, 2)] })
+		musketeer = Rule.unit({
+			hp: 75,
+			speed: 1.3,
+			sight: 10,
+			seconds: 3.5,
+			cost: { food: 45, gold: 5, iron: 5 },
+			eats: 1,
+			melee: 4,
+			shot: { harm: 14, near: 3, far: 20, reload: 8, iron: 1, coal: 1 },
+		})
+			paper_cartridge = Rule.lesson({ seconds: 40, cost: { gold: 600, iron: 200 }, gives: [Reload(&musketeer, 15)] })
+			bayonet = Rule.lesson({ seconds: 60, cost: { gold: 800, iron: 600 }, gives: [Melee(&musketeer, 8)], needs: &new_era })
+		mercenary = Rule.unit({ hp: 90, speed: 1.3, sight: 8, seconds: 1, cost: { gold: 40 }, gold: 2, melee: 12 })
+		officer = Rule.unit({ hp: 120, speed: 1.4, sight: 12, seconds: 15, cost: { food: 100, gold: 100 }, eats: 1, needs: &academy })
+		drummer = Rule.unit({ hp: 60, speed: 1.4, sight: 14, seconds: 10, cost: { food: 80, gold: 40 }, eats: 1, needs: &academy })
+	stable = Rule.house({ hp: 2800, side: 7, seconds: 50, cost: { wood: 400, stone: 250 }, needs: &barracks })
+		rider = Rule.unit({ hp: 160, speed: 3.6, sight: 14, seconds: 5, cost: { food: 120, gold: 20, iron: 10 }, moves: Horse, eats: 2, melee: 14 })
+			broadsword = Rule.lesson({ seconds: 40, cost: { food: 600, iron: 300 }, gives: [Harm(&rider, 3)] })
+			horse_armour = Rule.lesson({ seconds: 60, cost: { gold: 700, iron: 500 }, gives: [Shield(&rider, 2)], needs: &new_era })
+		dragoon = Rule.unit({
+			hp: 130,
+			speed: 3.4,
+			sight: 14,
+			seconds: 6,
+			cost: { food: 140, gold: 60, iron: 15 },
+			moves: Horse,
+			eats: 2,
+			melee: 8,
+			shot: { harm: 12, near: 2, far: 16, reload: 7, iron: 1, coal: 1 },
+			needs: &new_era,
+		})
+			carbine = Rule.lesson({ seconds: 50, cost: { gold: 800, iron: 400 }, gives: [Reload(&dragoon, 20)] })
+	foundry = Rule.house({ hp: 3000, side: 6, seconds: 60, cost: { wood: 500, stone: 500, iron: 100 }, needs: &academy })
+		cannon = Rule.unit({
+			hp: 250,
+			speed: 0.8,
+			sight: 12,
+			seconds: 25,
+			cost: { wood: 200, gold: 100, iron: 150 },
+			moves: Wheels,
+			capture: True,
+			shot: { harm: 100, near: 6, far: 45, reload: 12, iron: 4, coal: 6, through: 6 },
+		})
+			rifling = Rule.lesson({ seconds: 60, cost: { iron: 800, coal: 500 }, gives: [Harm(&cannon, 20)] })
+			limbers = Rule.lesson({ seconds: 40, cost: { wood: 600, iron: 300 }, gives: [Reload(&cannon, 20)] })
+		mortar = Rule.unit({
+			hp: 200,
+			speed: 0.7,
+			sight: 12,
+			seconds: 40,
+			cost: { wood: 250, gold: 200, iron: 250 },
+			moves: Wheels,
+			capture: True,
+			shot: { harm: 80, near: 15, far: 60, reload: 16, iron: 6, coal: 10, area: 3.5 },
+			needs: &new_era,
+		})
+			fused_shells = Rule.lesson({ seconds: 60, cost: { iron: 900, coal: 900 }, gives: [Harm(&mortar, 15)] })
+	academy = Rule.house({ hp: 2500, side: 6, seconds: 80, cost: { wood: 500, stone: 900 }, needs: &barracks })
+		new_era = Rule.lesson({ seconds: 120, cost: { food: 5000, gold: 3000, iron: 2000 }, gives: [Era] })
+		drill = Rule.lesson({ seconds: 60, cost: { food: 1500, gold: 800 }, gives: [Reload(&musketeer, 10)] })
+	market = Rule.house({ hp: 1500, side: 6, seconds: 30, cost: { wood: 300, stone: 100 }, trades: True, needs: &storehouse })
+	harbor = Rule.house({ hp: 2400, side: 8, seconds: 60, cost: { wood: 600, stone: 300 }, floats: True, needs: &storehouse })
+		sloop = Rule.unit({
+			hp: 400,
+			speed: 2.6,
+			sight: 20,
+			seconds: 30,
+			cost: { wood: 600, gold: 150, iron: 200 },
+			moves: Ship,
+			shot: { harm: 45, near: 4, far: 40, reload: 10, iron: 3, coal: 4, through: 2 },
+		})
+			copper_hull = Rule.lesson({ seconds: 60, cost: { wood: 900, gold: 600 }, gives: [Shield(&sloop, 8)] })
+		ferry = Rule.unit({ hp: 300, speed: 2.2, sight: 14, seconds: 20, cost: { wood: 400 }, moves: Ship })
+	tower = Rule.house({ hp: 2200, side: 3, seconds: 45, cost: { wood: 100, stone: 500 }, shot: { harm: 30, near: 2, far: 30, reload: 6, iron: 2, coal: 2 }, needs: &barracks })
+		heavy_guns = Rule.lesson({ seconds: 40, cost: { iron: 700, coal: 400 }, gives: [Harm(&tower, 15)] })
+	wall = Rule.house({ hp: 1600, side: 2, seconds: 6, cost: { stone: 40 }, needs: &hall })
+
+built : Table.Built(Rule.Kind)
+built = Rule.checked(rules.build())

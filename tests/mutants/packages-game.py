@@ -18,7 +18,8 @@ MUTANTS = [
     ("ready does not look into the mail", "Loop.roc", "if (s.can_run()) s else s.take(z.mail)", "s"),
     ("ready ignores the note", "Loop.roc", "ready_of(sim, w, x, read_note(w))", "ready_of(sim, w, x, Replay.none)"),
     ("the events of the last step come again", "Loop.roc", "Link.gate_replay(s, note, events.clear())", "Link.gate_replay(s, note, events)"),
-    ("effects give no events", "Loop.roc", "(react_all(g2, react, ctx, y.events, 0), y)\n\t\t\t},\n\t\t},\n\t)\n}", "(g2, y)\n\t\t\t},\n\t\t},\n\t)\n}"),
+    ("effects give no events", "Loop.roc", "events: found, go, view, lost, step })\n\t\t\t\t})\n\t\t\t\t(react_all(g2, react, ctx, y.events, 0), y)\n\t\t\t},\n\t\t},\n\t)\n\n", "events: found, go, view, lost, step })\n\t\t\t\t})\n\t\t\t\t(g2, y)\n\t\t\t},\n\t\t},\n\t)\n\n"),
+    ("effects_from gives no events", "Loop.roc", "(react_all(g2, react, ctx, y.events, 0), y)\n\t\t\t},\n\t\t},\n\t)\n}", "(g2, y)\n\t\t\t},\n\t\t},\n\t)\n}"),
     ("drive reaches no body", "Loop.roc", "(all.fold(s, f), {})", "(s, {})"),
     ("seal sends nothing", "Loop.roc", "(s2, post2) = Link.seal(s, post, mail)", "(s2, post2) = (s, post)"),
     # Bodies.roc

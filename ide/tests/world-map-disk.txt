@@ -1,0 +1,36 @@
+# Another program changes the file of the map while the author drags points in it.
+until 5000 expect count .file 8
+click text "Field.rocl"
+until 5000 expect count #editor 1
+click text "    wood"
+until 20000 expect text #area "`wood`: Land.Wood, 4 points, round 4, soft 1, line 9"
+key f6
+drag #world 21 62 68 109
+until 5000 expect text ".tab.active .show" "Field.rocl"
+# No unsaved text: the text of the disk comes in, and the next drag keeps it.
+key f9
+until 5000 expect text #area "Click an area to change it."
+click text "    wood"
+until 5000 expect text #area "`wood`: Land.Wood, 4 points, round 4, soft 1, line 10"
+expect text ".tab.active .show" "Field.rocl"
+drag #world 68 109 21 62
+until 5000 expect text ".tab.active .show" "Field.rocl"
+key f9
+until 5000 expect text #summary "No problems - boink check did not run: both changes"
+# Unsaved text and another text on the disk: a drag writes over neither of them.
+click text "    wood"
+key ctrl+home
+write "#"
+expect text ".tab.active .show" "Field.rocl *"
+key f9
+until 5000 expect count #outside 1
+click text "    wood"
+drag #world 21 62 68 109
+until 5000 expect text #area "`wood`: Land.Wood, 4 points, round 4, soft 1, line 10"
+expect text ".tab.active .show" "Field.rocl *"
+wait 300
+key f9
+until 5000 expect text #summary "No problems - boink check did not run: the text of the other program"
+click #keep
+key ctrl+s
+until 5000 expect text ".tab.active .show" "Field.rocl"

@@ -24,7 +24,7 @@ main = App.{ cases: 2, init, turn }
 entry : Str, U64 -> Pack.Entry
 entry = |name, n| {
 	raw = |at, len| { file: 0, at, len, size: len, codec: Raw }
-	model = { cx: 0, cy: 0, cz: 0, radius: 1, extent: 1, kind: 0, sheet: 0, first_vertex: 0, skinned: False, casts: True, first_material: 0, first_joint: 0, joints: 0, lods: [{ first_index: 0, index_count: 3, error: 0 }], sockets: [] }
+	model = { cx: 0, cy: 0, cz: 0, radius: 1, extent: 1, kind: 0, sheet: 0, first_vertex: 0, skinned: False, casts: True, first_material: 0, first_joint: 0, joints: 0, lods: [{ first_index: 0, index_count: 3, error: 0, hero_count: 0 }], sockets: [] }
 	{
 		name,
 		ids: 0,

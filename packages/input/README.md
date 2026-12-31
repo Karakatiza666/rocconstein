@@ -26,6 +26,25 @@ keys = Bindings.new(
 { mapper, first, later } = Mapper.eval(mapper, keys, i.controls, i.gap_ns)
 ```
 
+## Gestures
+
+`Gesture` reads the input block and tells what the mouse or the fingers did, for a view with a camera and a selection. Call `step` in each vsync turn and keep its `gesture`.
+
+```roc
+{ gesture, event } = Gesture.step(w.gesture, i.controls, i.gap_ns)
+```
+
+| What the player does | Event |
+| --- | --- |
+| a click, a tap | `Tap({ at, by })`, `by` is `Mouse` or `Finger` |
+| the second of two | `DoubleTap` |
+| a drag of the primary button, or a long press and then a drag | `Box({ from, to, done })` |
+| a drag of one finger or of the middle button | `Pan({ from, to })` |
+| two fingers, the wheel, a pinch of a trackpad | `Pinch({ from, to, factor, turn })` |
+| a finger held still for `hold_ms` | `LongPress(at)` |
+
+The places are in device pixels. `Gesture.tuning` has the tolerances in CSS pixels, milliseconds and radians. A box drag never gives a pan. A gesture ends with no event when the app loses the focus or the system takes a finger away. `pointer` gives the place of a mouse over the surface, or `Out`, for a pan at the edge. `game.Overhead.follow` takes the pans and pinches.
+
 ## Limits
 
 | Limit | Value |

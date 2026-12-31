@@ -1,0 +1,11 @@
+import areas.Areas
+import Way
+
+# A road of 3 m in a meadow of 32 m, with a pond beside it.
+lane : Areas(Way)
+lane = Areas.new({ side: 32, below: Way.Meadow })
+	Areas.line(Way.Road, 3, [(2, 27), (10, 17), (19, 15), (30, 5)]).round(6).soft(0.2)
+	Areas.circle(Way.Water, 23, 23, 5).soft(0.6)
+
+built : Areas.Built(Way)
+built = lane.build()

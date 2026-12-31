@@ -47,6 +47,20 @@ expect count color_picker 1
 drag color_picker 20 10 80 40
 drag color_picker 10 10 40 20
 key ctrl+z
+expect text "#field-5 .color" "0xFF3B_7CAD"
+# So is a press that ends over the world, or outside of the window. The pointer comes back before the next one.
+drag color_picker 10 10 40 -200
+hover color_picker
+drag color_picker 10 10 40 20
+key ctrl+z
+expect text #message "Undo: changed `mug` in Yard.rocl"
+key ctrl+z
+expect text "#field-5 .color" "0xFF3B_7CAD"
+drag color_picker 10 10 40 400
+hover color_picker
+drag color_picker 10 10 40 20
+key ctrl+z
+key ctrl+z
 expect text #message "Undo: changed `mug` in Yard.rocl"
 expect text "#field-5 .color" "0xFF3B_7CAD"
 key ctrl+z

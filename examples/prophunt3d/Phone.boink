@@ -1,0 +1,58 @@
+<script lang="roc">
+import core.Ctx
+import rocco.Kit
+import Hunt
+import Words
+
+# The page of android.roc: the hall, and above it the way into a room, the players and their points.
+Model : { kit : Hunt.HuntKit, name : Str, room : Str, relay : Str, pick : U32 }
+
+init! : Str, Ctx(Model) => Model
+init! = |args, ctx| { kit: Kit.start!(ctx, Hunt.spec, kit_of), name: "Phone", room: "hall", relay: if (args.is_empty()) "ws://127.0.0.1:8787/relay" else args, pick: 0 }
+
+enter : Hunt.HuntKit, Str, Str, U32, [Make(U8), Join] -> Hunt.HuntKit
+enter = |k, room, name, pick, how| Hunt.room(k, |r| r.enter({ room, how }, { name, ready: False, pick }))
+
+leave : Hunt.HuntKit -> Hunt.HuntKit
+leave = |k| Hunt.room(k, |r| r.leave())
+</script>
+
+<script public lang="roc">
+import core.Lens
+import Hunt
+
+kit_of : Lens(Model, Hunt.HuntKit)
+kit_of = Lens.new(|m| m.kit, |m, f| { ..m, kit: f(m.kit) })
+</script>
+
+<column width={Fill} height={Fill}>
+	{#if Words.stage(kit) == Door}
+		<column>
+			<row spacing={8} padding={All(8)} align={Center}>
+				<text-field id="relay" bind:value={relay} placeholder="Relay" />
+				<text-field id="room" bind:value={room} placeholder="Room" />
+			</row>
+			<row spacing={8} padding={All(8)} align={Center}>
+				<button id="role" onclick={|_| pick = (pick + 1) % 3}>{Words.role(pick)}</button>
+				<button id="make" onclick={|_| kit = enter(kit, room, name, pick, Make(16))}>New room</button>
+				<button id="join" onclick={|_| kit = enter(kit, room, name, pick, Join)}>Join</button>
+				<button id="alone" onclick={|_| kit = Hunt.alone(kit, name, pick)}>Play alone</button>
+			</row>
+		</column>
+	{:else if Words.stage(kit) == Lobby}
+		<row spacing={8} padding={All(8)} align={Center}>
+			{#if kit.world().line.is_owner()}
+				<button id="start" onclick={|_| kit = Hunt.start(kit)}>Start</button>
+			{/if}
+			<button id="leave" onclick={|_| kit = leave(kit)}>Leave</button>
+		</row>
+	{:else if Words.stage(kit) == Match}
+		<row spacing={8} padding={All(8)} align={Center}>
+			<button id="quit" onclick={|_| kit = leave(kit)}>Leave</button>
+			<text id="report">{Words.report(kit)}</text>
+		</row>
+	{/if}
+	<text id="status">{Words.status(kit)}</text>
+	<text id="seats">{Words.seats(kit)}</text>
+	<gpu-surface name="hunt" height={Fill} />
+</column>

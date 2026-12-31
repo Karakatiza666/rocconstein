@@ -1,0 +1,5 @@
+# Bounds as in cases/core/bounds.txt: <name> <allocs> <bytes> <largest>.
+walk 0 0 0
+build 1800 280000 4200
+snow 550 445000 33000
+goals 6 26000 9300

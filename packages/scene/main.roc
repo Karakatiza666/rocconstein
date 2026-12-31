@@ -5,7 +5,7 @@
 ## its parts and `Rope` a rope between two of them. A `.rocl` file lowers to these types, and Roc code can write them by hand.
 ## The package imports no host.
 package
-	[Do, Level, Part, Ref, Rig, Rope, Thing]
+	[Do, Level, Part, Ref, Rig, Rope, Table, Thing]
 	{
 		assets: "../assets/main.roc",
 		math: "../math/main.roc",

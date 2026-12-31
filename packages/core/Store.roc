@@ -120,7 +120,8 @@ Store(e) :: {
 	}
 
 	## Apply `f` to each entity in dense order, in place, with its id and a value that goes on
-	## from one entity to the next.
+	## from one entity to the next. Give a large `f` its grids and stores as arguments of their own.
+	## In one record, each entity can count the references of all their lists (examples/banners/Fight.roc).
 	each_out : Store(e), a, (Store.Id, e, a -> (e, a)) -> (Store(e), a)
 	each_out = |s, init, f| s.each_with({}, { r: {}, q: init, pad: [] }, |id, item, _, _, acc| f(id, item, acc))
 

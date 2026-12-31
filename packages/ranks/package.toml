@@ -1,0 +1,4 @@
+description = "Formations of units that walk: places, the pose of a squad, steering around walls, and who takes which place"
+tags = ["game", "formation", "crowd", "lockstep"]
+license = "UPL-1.0"
+docs = "https://github.com/Karakatiza666/rocconstein/tree/main/packages/ranks"

@@ -1,3 +1,4 @@
+import Buckets
 import Meshes
 import anim.Anim
 import anim.Pose
@@ -6,6 +7,7 @@ import assets.Handle
 import assets.Library
 import assets.Look
 import assets.Pack
+import assets.Vertex
 import gpu.Gfx
 import gpu.Rg
 import math.Math
@@ -40,10 +42,10 @@ Models :: {
 	main : List(U32),
 	cast : List(U32),
 	glass : List(Models.Glass),
-	# For the sort. `counts` has a 0 for each bucket between frames.
-	counts : List(U32),
-	order : List(U32),
+	sort : Buckets,
 	poses : Models.Poses,
+	# The last model of the frame whose pack is not loaded, or 0.
+	missed : U32,
 }.{
 
 	# The skeletons that move in this frame, and the number of an actor for each block of
@@ -119,9 +121,9 @@ Models :: {
 		main: List.with_capacity(instances),
 		cast: List.with_capacity(instances),
 		glass: List.with_capacity(64),
-		counts: [],
-		order: List.with_capacity(instances),
+		sort: Buckets.new(instances),
 		poses: { actors: List.with_capacity(64), owners: List.with_capacity(512), unposed: 0, post: List.with_capacity(128), named: List.with_capacity(64) },
+		missed: 0,
 	}
 
 	## The rows of the built-in models for `Library.builtin`. Their meshes come from `fill`.
@@ -164,7 +166,7 @@ Models :: {
 				}
 			},
 		)
-		{ models, vertices: (made.vertices.len() // 20).to_u32_wrap(), indices: (made.indices.len() // 4).to_u32_wrap() }
+		{ models, vertices: (made.vertices.len() // Vertex.bytes).to_u32_wrap(), indices: (made.indices.len() // 4).to_u32_wrap() }
 	}
 
 	## Write the built-in meshes to the start of the buffers. Call it in one turn after the
@@ -189,7 +191,7 @@ Models :: {
 		buffer = |elements, stride, usage| { size: elements.max(1).to_u64() * stride, usage: [usage, CopyDst], data: [] }
 		base = {
 			..Gfx.no_kit,
-			buffers: [buffer(sizes.vertices, 20, Vertex), buffer(sizes.skinned, 28, Vertex), buffer(sizes.indices, 4, Index), buffer(sizes.materials, 48, Storage), buffer(sizes.joints, 64, Storage), buffer(sizes.keys, 16, Storage), buffer(if (sizes.joints == 0) still_matrices else still_matrices + most_items, 48, Storage)],
+			buffers: [buffer(sizes.vertices, 20, Vertex), buffer(sizes.skinned, 28, Vertex), buffer(sizes.indices, 4, Index), buffer(sizes.materials, material_bytes.to_u64(), Storage), buffer(sizes.joints, 64, Storage), buffer(sizes.keys, 16, Storage), buffer(if (sizes.joints == 0) still_matrices else still_matrices + most_items, 48, Storage)],
 			textures: [{ size: Fixed({ width: 1, height: 1 }), layers: 1, mips: 1, samples: 1, format: Rgba8, usage: [Sampled, CopyDst], data: [255, 255, 255, 255] }],
 			samplers: [{ filter: Linear, wrap: Repeat, compare: NoCompare, anisotropy: 4 }],
 		}
@@ -296,8 +298,7 @@ Models :: {
 	## Start the instances of a frame, for the camera of `Stage.eye_of`.
 	begin : Models, Library, Stage.View -> Models
 	begin = |m, library, view| {
-		{ table: _, view: _, records, main, cast, glass, counts, order, poses } = m
-		buckets = 4 * Library.models_of(library).len()
+		{ table: _, view: _, records, main, cast, glass, sort, poses, missed: _ } = m
 		{
 			table: Rows(library),
 			view,
@@ -305,9 +306,9 @@ Models :: {
 			main: main.clear(),
 			cast: cast.clear(),
 			glass: glass.clear(),
-			counts: zeros_to(counts, buckets),
-			order,
+			sort,
 			poses: { actors: poses.actors.clear(), owners: poses.owners.clear(), unposed: 0, post: poses.post, named: poses.named.clear() },
+			missed: 0,
 		}
 	}
 
@@ -317,12 +318,12 @@ Models :: {
 	batch = |m, store, alpha| {
 		# A match on `m.table` keeps `m` while the lists grow. In a program with two calls,
 		# nightly-2026-12-16 then copies the lists.
-		{ table, view, records, main, cast, glass, counts, order, poses } = m
+		{ table, view, records, main, cast, glass, sort, poses, missed } = m
 		match table {
-			NoLibrary => { table, view, records, main, cast, glass, counts, order, poses }
+			NoLibrary => { table, view, records, main, cast, glass, sort, poses, missed }
 			Rows(library) => {
-				got = store.fold_drawn3(alpha, { records, main, cast, glass }, |acc, _, item, at| put(acc, library, view, item.look(), at))
-				{ table, view, records: got.records, main: got.main, cast: got.cast, glass: got.glass, counts, order, poses }
+				got = store.fold_drawn3(alpha, { records, main, cast, glass, missed }, |acc, _, item, at| put(acc, library, view, item.look(), at))
+				{ table, view, records: got.records, main: got.main, cast: got.cast, glass: got.glass, sort, poses, missed: got.missed }
 			}
 		}
 	}
@@ -330,12 +331,12 @@ Models :: {
 	## Add one instance that is in no store.
 	one : Models, Look, Store.Pose3 -> Models
 	one = |m, look, at| {
-		{ table, view, records, main, cast, glass, counts, order, poses } = m
+		{ table, view, records, main, cast, glass, sort, poses, missed } = m
 		match table {
-			NoLibrary => { table, view, records, main, cast, glass, counts, order, poses }
+			NoLibrary => { table, view, records, main, cast, glass, sort, poses, missed }
 			Rows(library) => {
-				got = put({ records, main, cast, glass }, library, view, look, at)
-				{ table, view, records: got.records, main: got.main, cast: got.cast, glass: got.glass, counts, order, poses }
+				got = put({ records, main, cast, glass, missed }, library, view, look, at)
+				{ table, view, records: got.records, main: got.main, cast: got.cast, glass: got.glass, sort, poses, missed: got.missed }
 			}
 		}
 	}
@@ -363,26 +364,26 @@ Models :: {
 	## Add one animated instance that is in no store.
 	actor : Models, Look, Anim.Shown, Store.Pose3 -> (Models, Models.Actor)
 	actor = |m, look, shown, at| {
-		{ table, view, records, main, cast, glass, counts, order, poses } = m
+		{ table, view, records, main, cast, glass, sort, poses, missed } = m
 		match table {
-			NoLibrary => ({ table, view, records, main, cast, glass, counts, order, poses }, no_actor(at))
+			NoLibrary => ({ table, view, records, main, cast, glass, sort, poses, missed }, no_actor(at))
 			Rows(library) => {
 				number = library.row_of(look.model)
 				match Library.models_of(library).get(number.to_u64()) {
 					Ok(row) if row.live => {
 						sight = sight_of(row, number, view, look, at)
 						if sight.main == no_bucket and sight.cast == no_bucket {
-							({ table, view, records, main, cast, glass, counts, order, poses }, no_actor(at))
+							({ table, view, records, main, cast, glass, sort, poses, missed }, no_actor(at))
 						} else {
 							(posed, matrix0) = pose_in(poses, library, row, shown)
 							scale = scale_of(row, number, look)
 							named = if (matrix0 == 0) posed else name_record(posed, 2 * main.len().to_u32_wrap())
-							got = add({ records, main, cast, glass }, sight, look.colour, at, scale, extra_of(row, number) + matrix0.shl_wrap(16))
+							got = add(noted({ records, main, cast, glass, missed }, number, look), sight, look.colour, at, scale, extra_of(row, number) + matrix0.shl_wrap(16))
 							one_actor = { at, scale, extent: row.extent, seen: sight.main != no_bucket, casts: sight.cast != no_bucket, distance2: sight.distance2, matrix0, joints: row.joints }
-							({ table, view, records: got.records, main: got.main, cast: got.cast, glass: got.glass, counts, order, poses: named }, one_actor)
+							({ table, view, records: got.records, main: got.main, cast: got.cast, glass: got.glass, sort, poses: named, missed: got.missed }, one_actor)
 						}
 					}
-					_ => ({ table, view, records, main, cast, glass, counts, order, poses }, no_actor(at))
+					_ => ({ table, view, records, main, cast, glass, sort, poses, missed }, no_actor(at))
 				}
 			}
 		}
@@ -393,7 +394,7 @@ Models :: {
 	## whether it is in the picture. A model with a skeleton of its own cannot be attached.
 	attach : Models, Models.Actor, Handle.Socket, Look -> Models
 	attach = |m, to, socket, look| {
-		{ table, view, records, main, cast, glass, counts, order, poses } = m
+		{ table, view, records, main, cast, glass, sort, poses, missed } = m
 		match table {
 			Rows(library) if to.seen or to.casts => {
 				number = library.row_of(look.model)
@@ -405,13 +406,13 @@ Models :: {
 						# The first block of matrices has identities, for an actor in its rest pose.
 						matrix = if (to.matrix0 == 0 or place.joint >= to.joints) 2 else to.matrix0 + place.joint
 						named = if (matrix < still_matrices) poses else name_record(poses, 2 * main.len().to_u32_wrap() + 1)
-						(put_place(add({ records, main, cast, glass }, sight, look.colour, to.at, to.scale, row.material0.bitwise_and(0xFFFF) + matrix.shl_wrap(16)), place, attached_scale(row, number, look), 1 / to.extent), named)
+						(put_place(add(noted({ records, main, cast, glass, missed }, number, look), sight, look.colour, to.at, to.scale, row.material0.bitwise_and(0xFFFF) + matrix.shl_wrap(16)), place, attached_scale(row, number, look), 1 / to.extent), named)
 					}
-					_ => ({ records, main, cast, glass }, poses)
+					_ => ({ records, main, cast, glass, missed }, poses)
 				}
-				{ table, view, records: got.records, main: got.main, cast: got.cast, glass: got.glass, counts, order, poses: posed }
+				{ table, view, records: got.records, main: got.main, cast: got.cast, glass: got.glass, sort, poses: posed, missed: got.missed }
 			}
-			_ => { table, view, records, main, cast, glass, counts, order, poses }
+			_ => { table, view, records, main, cast, glass, sort, poses, missed }
 		}
 	}
 
@@ -424,7 +425,7 @@ Models :: {
 	## Write the instances to the frame buffer and draw them. Further instances need a `begin`.
 	draw : Models, Stage, Models.Handles -> (Models, Stage)
 	draw = |m, stage, set| {
-		{ table, view, records: numbered, main, cast, glass, counts, order, poses: own } = m
+		{ table, view, records: numbered, main, cast, glass, sort, poses: own, missed } = m
 		match table {
 			Rows(library) if !set.kinds.is_empty() and !main.is_empty() => {
 				taken = stage.posed()
@@ -436,18 +437,18 @@ Models :: {
 					stage.room(256, |b| put_frame(b, records, poses.actors, poses.owners))
 				}
 				if room.bytes == 0 {
-					({ table: NoLibrary, view, records, main, cast, glass, counts, order, poses }, s1)
+					({ table: NoLibrary, view, records, main, cast, glass, sort, poses, missed }, s1)
 				} else {
 					(s2, posed) = post_poses(s1, room, records.len(), poses, { blocks, after: taken.matrices }, set)
 					first = (room.offset // 16).to_u32_wrap() + 1
 					rows = Library.models_of(library)
-					a = draw_sorted(counts, order, main, rows, first, s2, Bool.False, set)
-					b = draw_sorted(a.counts, a.order, cast, rows, first, a.stage, Bool.True, set)
+					a = draw_sorted(sort, main, rows, first, s2, Bool.False, set)
+					b = draw_sorted(a.sort, cast, rows, first, a.stage, Bool.True, set)
 					s3 = draw_glass(b.stage, glass, rows, first, set)
-					({ table: NoLibrary, view, records, main, cast, glass, counts: b.counts, order: b.order, poses: posed }, s3)
+					({ table: NoLibrary, view, records, main, cast, glass, sort: b.sort, poses: posed, missed }, s3)
 				}
 			}
-			_ => ({ table: NoLibrary, view, records: numbered, main, cast, glass, counts, order, poses: { ..own, unposed: own.unposed + stage.posed().unposed } }, stage)
+			_ => ({ table: NoLibrary, view, records: numbered, main, cast, glass, sort, poses: { ..own, unposed: own.unposed + stage.posed().unposed }, missed }, stage)
 		}
 	}
 
@@ -460,6 +461,11 @@ Models :: {
 	## counts twice.
 	count : Models -> U64
 	count = |m| m.main.len()
+
+	## The id of a model of the frame that is drawn as a box because its pack is not loaded, or 0.
+	## `Library.unwanted` says whether the game asks for the pack.
+	absent : Models -> U32
+	absent = |m| m.missed
 
 	## Append the 48-byte record of an instance, for a buffer that a kernel reads and
 	## `Streams.listed` draws. A record of a model whose pack is not loaded is a box, so write it
@@ -483,9 +489,11 @@ Models :: {
 	mesh_buffer = |stride| {
 		plain = [
 			{ location: 0, format: I16x4Norm, offset: 0 },
-			{ location: 1, format: I16x2Norm, offset: 8 },
-			{ location: 2, format: U16x2Norm, offset: 12 },
-			{ location: 3, format: U8x4Norm, offset: 16 },
+			# The last two bytes are those of the normal.
+			{ location: 1, format: U8x4, offset: 4 },
+			{ location: 2, format: U16x2Norm, offset: 8 },
+			{ location: 3, format: U8x4, offset: 12 },
+			{ location: 12, format: U32, offset: 16 },
 		]
 		bones = [{ location: 5, format: U8x4, offset: 20 }, { location: 6, format: U8x4Norm, offset: 24 }]
 		{ stride, step: PerVertex, attributes: if (stride == 28) plain.concat(bones) else plain }
@@ -497,7 +505,7 @@ Models :: {
 		fit = Stage.fit_of(config, phase, blend)
 		{
 			contract: 1,
-			source: Str.concat(fit.prelude, model_source),
+			source: Str.concat(fit.prelude, Stage.model_text(config, model_source)),
 			vertex: s.vertex,
 			fragment: s.fragment,
 			buffers: s.buffers,
@@ -515,8 +523,12 @@ Models :: {
 record_bytes : U64
 record_bytes = 48
 
+# The size of `Material` in model.wgsl.
+material_bytes : U32
+material_bytes = 64
+
 no_bucket : U32
-no_bucket = 0xFFFF_FFFF
+no_bucket = Buckets.no_bucket
 
 no_sheet : U32
 no_sheet = 0xFFFF_FFFF
@@ -530,7 +542,7 @@ blend_kind = 2
 
 sheet_slots : List(Gfx.Slot)
 sheet_slots = [
-	{ binding: 0, stages: FragmentStage, kind: Storage({ stride: 48 }) },
+	{ binding: 0, stages: FragmentStage, kind: Storage({ stride: material_bytes }) },
 	{ binding: 1, stages: FragmentStage, kind: Sampler },
 	{ binding: 2, stages: FragmentStage, kind: Texture2dArray },
 	{ binding: 3, stages: FragmentStage, kind: Texture2dArray },
@@ -579,11 +591,7 @@ is_srgb = |format|
 		_ => Bool.False
 	}
 
-# `counts` with a 0 for each of `buckets`. All its numbers are 0 already.
-zeros_to : List(U32), U64 -> List(U32)
-zeros_to = |counts, buckets| if (counts.len() < buckets) List.repeat(0, buckets) else counts
-
-Acc : { records : List(U8), main : List(U32), cast : List(U32), glass : List(Models.Glass) }
+Acc : { records : List(U8), main : List(U32), cast : List(U32), glass : List(Models.Glass), missed : U32 }
 
 # Where an instance is drawn: its buckets, or `no_bucket`.
 Sight : { main : U32, cast : U32, is_glass : Bool, distance2 : F32 }
@@ -597,7 +605,8 @@ sight_of = |row, number, view, look, at| {
 	distance2 = Vec3.dot(away, away)
 	seen = Stage.sees(view, here, radius)
 	reach = view.shadow_far + radius
-	casts = row.casts and view.shadow_far > 0 and distance2 < reach * reach
+	from_middle = Vec3.sub(here, view.shadow_at)
+	casts = row.casts and view.shadow_far > 0 and Vec3.dot(from_middle, from_middle) < reach * reach
 	bucket = if (seen or casts) 4 * number + level_of(row, size * view.pixels, radius, distance2, view.deep) else no_bucket
 	{ main: if (seen) bucket else no_bucket, cast: if (casts) bucket else no_bucket, is_glass: row.kind == blend_kind, distance2 }
 }
@@ -612,24 +621,29 @@ put = |acc, library, view, look, at| {
 			if sight.main == no_bucket and sight.cast == no_bucket {
 				acc
 			} else {
-				add(acc, sight, look.colour, at, scale_of(row, number, look), extra_of(row, number))
+				add(noted(acc, number, look), sight, look.colour, at, scale_of(row, number, look), extra_of(row, number))
 			}
 		}
 		_ => acc
 	}
 }
 
+# A box in the place of a model has the row 0. The built-in box has the id 0.
+noted : Acc, U32, Look -> Acc
+noted = |acc, number, look| if (number == 0 and look.model != 0) { ..acc, missed: look.model } else acc
+
 add : Acc, Sight, U32, Store.Pose3, Vec3.Vec3, U32 -> Acc
 add = |acc, sight, colour, at, scale, extra| {
-	{ records, main, cast, glass } = acc
+	{ records, main, cast, glass, missed } = acc
 	# A use of `main` after its append would copy the list.
 	slot = 3 * main.len().to_u32_wrap()
 	is_pane = sight.is_glass and sight.main != no_bucket
 	{
 		records: put_record(records, colour, at, scale, extra),
-		main: main.append(if (sight.is_glass) no_bucket else sight.main),
+		main: main.append(if (sight.is_glass or sight.main == no_bucket) no_bucket else Buckets.steps * sight.main + Buckets.step_of(sight.distance2)),
 		cast: cast.append(sight.cast),
 		glass: if (is_pane) glass.append({ slot, bucket: sight.main, distance: Math.sqrt(sight.distance2) }) else glass,
+		missed,
 	}
 }
 
@@ -637,7 +651,7 @@ add = |acc, sight, colour, at, scale, extra| {
 # rest pose of the actor, where positions are parts of the extent of the actor. No list names it.
 put_place : Acc, Pack.Socket, Vec3.Vec3, F32 -> Acc
 put_place = |acc, p, scale, shrink| {
-	{ records, main, cast, glass } = acc
+	{ records, main, cast, glass, missed } = acc
 	row = |list, x, y, z, at| list |> floats(x * scale.x * shrink, y * scale.y * shrink) |> floats(z * scale.z * shrink, at * shrink)
 	{
 		records: records
@@ -647,6 +661,7 @@ put_place = |acc, p, scale, shrink| {
 		main: main.append(no_bucket),
 		cast: cast.append(no_bucket),
 		glass,
+		missed,
 	}
 }
 
@@ -732,7 +747,7 @@ put_frame : Stage.Bytes, List(U8), List(Pose.Actor), List(U32) -> Stage.Bytes
 put_frame = |b, records, actors, owners| {
 	b1 = zeros(b.list(records), to_256(records.len()) - records.len())
 	size = PoseGpu.actor_bytes * actors.len()
-	put_slots(zeros(put_actors(b1, actors, 0), to_256(size) - size), owners, 0, owners.len())
+	Buckets.put_first(zeros(put_actors(b1, actors, 0), to_256(size) - size), owners, owners.len())
 }
 
 put_actors : Stage.Bytes, List(Pose.Actor), U64 -> Stage.Bytes
@@ -869,77 +884,25 @@ words = |list, a, b| a.to_u64().bitwise_or(b.to_u64().shl_wrap(32)).append_le_by
 floats : List(U8), F32, F32 -> List(U8)
 floats = |list, a, b| words(list, a.to_bits(), b.to_bits())
 
-# Sort the instances by bucket with a counting sort, which keeps the order in a bucket. Write
-# their slots to the frame buffer and add one item with a draw for each bucket. `first` is the
-# slot of the first record: 1 + its place in units of 16 bytes. No record has slot 0.
-draw_sorted : List(U32), List(U32), List(U32), List(Library.Model), U32, Stage, Bool, Models.Handles -> { counts : List(U32), order : List(U32), stage : Stage }
-draw_sorted = |counts, order, buckets, rows, first, stage, is_caster, set| {
-	total = 4 * rows.len()
-	starts = starts_of(count_each(counts, buckets, 0), 0, total, 0)
-	n = starts.sum.to_u64()
-	# After this, `counts[b]` is the end of bucket b.
-	sorted = scatter(starts.counts, room_for(order, n), buckets, 0, first)
-	if n == 0 {
-		{ counts: sorted.counts, order: sorted.order, stage }
+# Sort the instances by bucket, write their slots to the frame buffer and add one item with a draw for each
+# level of each model. In the main picture a level has a bucket for each step of distance. `first` is the slot of the first record: 1 + its place in units of 16 bytes. No record has slot 0.
+draw_sorted : Buckets, List(U32), List(Library.Model), U32, Stage, Bool, Models.Handles -> { sort : Buckets, stage : Stage }
+draw_sorted = |sort, buckets, rows, first, stage, is_caster, set| {
+	steps = if (is_caster) 1 else Buckets.steps.to_u64()
+	sorted = sort.sort(buckets, 4 * steps * rows.len(), |i| first + 3 * i.to_u32_wrap())
+	if sorted.count() == 0 {
+		{ sort: sorted, stage }
 	} else {
-		(s1, room) = stage.room(4, |b| put_slots(b, sorted.order, 0, n))
+		(s1, room) = stage.room(4, |b| sorted.put(b))
 		s2 = if room.bytes == 0 {
 			s1
 		} else {
 			start = |d| d.vertices(1, { buffer: room.buffer, offset: room.offset }).indices({ buffer: set.indices, offset: 0 }, Index32).group(2, set.records).group(3, set.posed)
-			s1.draw(if (is_caster) Casters else Opaque, |d| draw_buckets(start(d), sorted.counts, rows, set, is_caster, 0, 0, nothing_bound))
+			s1.draw(if (is_caster) Casters else Opaque, |d| draw_buckets(start(d), sorted, steps, rows, set, is_caster, 0, 0, nothing_bound))
 		}
-		{ counts: clear(sorted.counts, 0, total), order: sorted.order, stage: s2 }
+		{ sort: sorted, stage: s2 }
 	}
 }
-
-count_each : List(U32), List(U32), U64 -> List(U32)
-count_each = |counts, buckets, i|
-	match buckets.get(i) {
-		Err(_) => counts
-		Ok(b) => count_each(if (b == no_bucket) counts else counts.set(b.to_u64(), (counts.get(b.to_u64()) ?? 0) + 1) ?? crash bad_bucket, buckets, i + 1)
-	}
-
-starts_of : List(U32), U64, U64, U32 -> { counts : List(U32), sum : U32 }
-starts_of = |counts, i, total, sum|
-	if i == total {
-		{ counts, sum }
-	} else {
-		n = counts.get(i) ?? 0
-		starts_of(counts.set(i, sum) ?? crash bad_bucket, i + 1, total, sum + n)
-	}
-
-scatter : List(U32), List(U32), List(U32), U64, U32 -> { counts : List(U32), order : List(U32) }
-scatter = |counts, order, buckets, i, slot|
-	match buckets.get(i) {
-		Err(_) => { counts, order }
-		Ok(b) =>
-			if b == no_bucket {
-				scatter(counts, order, buckets, i + 1, slot + 3)
-			} else {
-				at = counts.get(b.to_u64()) ?? 0
-				scatter(counts.set(b.to_u64(), at + 1) ?? crash bad_bucket, order.set(at.to_u64(), slot) ?? crash bad_bucket, buckets, i + 1, slot + 3)
-			}
-	}
-
-clear : List(U32), U64, U64 -> List(U32)
-clear = |counts, i, total| if (i == total) counts else clear(counts.set(i, 0) ?? crash bad_bucket, i + 1, total)
-
-bad_bucket : Str
-bad_bucket = "draw: a bucket is outside of the lists of the sort"
-
-room_for : List(U32), U64 -> List(U32)
-room_for = |order, n| if (order.len() < n) room_for(order.append(0), n) else order
-
-put_slots : Stage.Bytes, List(U32), U64, U64 -> Stage.Bytes
-put_slots = |b, slots, i, n|
-	if i + 1 < n {
-		put_slots(b.two(slots.get(i) ?? 0, slots.get(i + 1) ?? 0), slots, i + 2, n)
-	} else if i < n {
-		b.u32(slots.get(i) ?? 0)
-	} else {
-		b
-	}
 
 # What the last draw of an item left bound: the pipeline, group 1 and the vertices.
 Bound : { pipeline : U64, sheet : U64, vertices : U64 }
@@ -947,18 +910,18 @@ Bound : { pipeline : U64, sheet : U64, vertices : U64 }
 nothing_bound : Bound
 nothing_bound = { pipeline: 0xFFFF_FFFF_FFFF, sheet: 0xFFFF_FFFF_FFFF, vertices: 0xFFFF_FFFF_FFFF }
 
-draw_buckets : Stage.Draws, List(U32), List(Library.Model), Models.Handles, Bool, U64, U32, Bound -> Stage.Draws
-draw_buckets = |d, ends, rows, set, is_caster, bucket, start, bound|
+draw_buckets : Stage.Draws, Buckets, U64, List(Library.Model), Models.Handles, Bool, U64, U32, Bound -> Stage.Draws
+draw_buckets = |d, sorted, steps, rows, set, is_caster, bucket, start, bound|
 	match rows.get(bucket // 4) {
 		Err(_) => d
 		Ok(row) => {
-			end = ends.get(bucket) ?? 0
+			end = sorted.end_of(steps * bucket + steps - 1)
 			if end == start {
-				draw_buckets(d, ends, rows, set, is_caster, bucket + 1, start, bound)
+				draw_buckets(d, sorted, steps, rows, set, is_caster, bucket + 1, start, bound)
 			} else {
 				needed = needs(set, row, is_caster)
 				d1 = draw_level(bind(d, bound, needed), row, bucket.to_u32_wrap() % 4, start, end - start)
-				draw_buckets(d1, ends, rows, set, is_caster, bucket + 1, end, needed)
+				draw_buckets(d1, sorted, steps, rows, set, is_caster, bucket + 1, end, needed)
 			}
 		}
 	}
@@ -1039,10 +1002,10 @@ draw_panes = |stage, glass, rows, room, set, i|
 test_library : {} -> Library
 test_library = |{}| {
 	part = |len| { file: 0, at: 0, len, size: len, codec: Raw }
-	model = { cx: 0, cy: 0, cz: 0, radius: 1, extent: 2, kind: 0, sheet: no_sheet, first_vertex: 0, skinned: Bool.False, casts: Bool.True, first_material: 2, first_joint: 0, joints: 0, lods: [{ first_index: 0, index_count: 30, error: 0 }], sockets: [] }
+	model = { cx: 0, cy: 0, cz: 0, radius: 1, extent: 2, kind: 0, sheet: no_sheet, first_vertex: 0, skinned: Bool.False, casts: Bool.True, first_material: 2, first_joint: 0, joints: 0, lods: [{ first_index: 0, index_count: 30, error: 0, hero_count: 0 }], sockets: [] }
 	sheet = { width: 4, height: 4, layers: 1, variants: [{ variant: Plain, format: Rgba8Srgb, levels: 1, layers: [part(64)] }] }
 	models = [
-		{ ..model, lods: [{ first_index: 0, index_count: 30, error: 0 }, { first_index: 30, index_count: 21, error: 0.1 }, { first_index: 51, index_count: 12, error: 0.4 }] },
+		{ ..model, lods: [{ first_index: 0, index_count: 30, error: 0, hero_count: 0 }, { first_index: 30, index_count: 21, error: 0.1, hero_count: 0 }, { first_index: 51, index_count: 12, error: 0.4, hero_count: 0 }] },
 		{ ..model, kind: 1, sheet: 0, first_material: 3 },
 		{ ..model, kind: 2, first_material: 4, casts: Bool.False },
 		{ ..model, skinned: Bool.True, first_material: 5, first_joint: 3, joints: 9, sockets: [{ joint: 8, x: 1, y: 2, z: 3, qx: 0, qy: 0, qz: 0.6, qw: 0.8 }] },
@@ -1053,7 +1016,7 @@ test_library = |{}| {
 		ids: 0,
 		needs: [],
 		files: [{ variant: Any, path: "test", size: 4096 }],
-		blocks: [{ pool: Vertices, count: 100, section: part(2000) }, { pool: Skinned, count: 10, section: part(280) }, { pool: Indices, count: 63, section: part(252) }, { pool: Materials, count: 6, section: part(288) }, { pool: Joints, count: 12, section: part(768) }, { pool: Keys, count: 100, section: part(1600) }],
+		blocks: [{ pool: Vertices, count: 100, section: part(2000) }, { pool: Skinned, count: 10, section: part(280) }, { pool: Indices, count: 63, section: part(252) }, { pool: Materials, count: 6, section: part(384) }, { pool: Joints, count: 12, section: part(768) }, { pool: Keys, count: 100, section: part(1600) }],
 		sheets: [sheet],
 		models,
 		images: [],
@@ -1163,10 +1126,26 @@ expect {
 		and draws_of(list, 1).map(|d| (d.get(1), d.get(4))) == [(Ok(2), Ok(0)), (Ok(3), Ok(2))]
 }
 
+# In the picture the near instances of a level come first, in one draw. A shadow keeps the order of the calls.
+expect {
+	list = frame(test_config, [20, 5, 5.1, -3, 9].map(|z| (Look.box(1, 1, 1, 0), still(0, 0, z))))
+	(order_of(list, 1, 5), order_of(list, 0, 5)) == ([3, 1, 2, 4, 0], [0, 1, 2, 3, 4]) and draws_of(list, 1).map(|d| d.get(1)) == [Ok(5)]
+}
+
 # A model of a pack that is not loaded, and an unknown one, are boxes.
 expect {
 	list = frame(test_config, [(Look.model({ id: 2 * 65536 + 1 }), still(0, 0, 0)), (Look.model({ id: 9 * 65536 }), still(1, 0, 0))])
 	draws_of(list, 1) == [[36, 2, 0, 0, 0]]
+}
+
+# `absent` names the model of a box that stands for it, and not a box of the game. The next frame starts anew.
+expect {
+	library = test_library({})
+	eye = test_stage(test_config).eye_of()
+	began = Models.new(1).begin(library, eye)
+	with_model = |model| began.one(Look.box(1, 1, 1, 0), still(0, 0, 0)).one(Look.model(model), still(0, 0, 0))
+	missing = with_model({ id: 131073 })
+	(with_model({ id: 65536 }).absent(), missing.absent(), missing.begin(library, eye).absent()) == (0, 131073, 0)
 }
 
 # Before the first load there are the built-in models.
@@ -1216,6 +1195,13 @@ expect {
 	count_at = |z| Models.new(1).begin(test_library({}), s1.eye_of()).one(Look.box(1, 1, 1, 0), still(0, 0, z)).count()
 	# The eye is inside of the sphere of the second box, which ends before the near plane.
 	[count_at(-30), count_at(-11.68), count_at(0)] == [0, 0, 1]
+}
+
+# The casters are those around `shadow_at`, also where that is far from the eye.
+expect {
+	view = { ..test_stage(test_config).eye_of(), shadow_at: { x: 0, y: 0, z: -80 }, shadow_far: 10 }
+	count_at = |z| Models.new(1).begin(test_library({}), view).one(Look.box(1, 1, 1, 0), still(0, 0, z)).count()
+	[count_at(-30), count_at(-80), count_at(-89)] == [0, 1, 1]
 }
 
 # Blended models are drawn one by one, the far one first, after the others, and cast no shadow
@@ -1292,7 +1278,7 @@ expect {
 # A frame buffer that is too small for the records draws nothing.
 expect {
 	s1 = test_stage({ ..test_config, frame_bytes: 8192 })
-	many = List.repeat(0.U64, 100).fold(Models.new(1).begin(test_library({}), s1.eye_of()), |m, _| m.one(Look.box(1, 1, 1, 0), still(0, 0, 0)))
+	many = List.repeat(0.U64, 200).fold(Models.new(1).begin(test_library({}), s1.eye_of()), |m, _| m.one(Look.box(1, 1, 1, 0), still(0, 0, 0)))
 	(_, s2) = many.draw(s1, test_handles)
 	s2.finish().stats().items == 0 and s2.stats().dropped == 1
 }
@@ -1315,7 +1301,7 @@ expect {
 		and vertex_entries(set.skinned_kinds) == List.repeat(("vertex_skinned", "vertex_skinned"), 3)
 		and strides(set.kinds) == List.repeat([20, 4], 3)
 		and strides(set.skinned_kinds) == List.repeat([28, 4], 3)
-		and kit.buffers.map(|b| b.size) == [262144 * 20, 65536 * 28, 1048576 * 4, 4096 * 48, 4096 * 64, 262144 * 16, 65536 * 48]
+		and kit.buffers.map(|b| b.size) == [262144 * 20, 65536 * 28, 1048576 * 4, 4096 * 64, 4096 * 64, 262144 * 16, 65536 * 48]
 		and (set.vertices, set.skinned, set.indices, set.materials) == (200, 201, 202, 203)
 		and (set.joints, set.keys, set.poses) == (204, 205, 206)
 		and (set.blank, set.sampler, set.plain, set.records, set.posed, set.pose) == (300, 400, 500, 9, 501, 600)

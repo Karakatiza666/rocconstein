@@ -1,0 +1,3 @@
+[ "$(wc -l < .opened)" = 1 ]
+# The undo gave the same bytes.
+cmp .Field.rocl Field.rocl

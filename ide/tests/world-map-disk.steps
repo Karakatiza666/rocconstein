@@ -1,0 +1,4 @@
+sed -i '1i # another program' Field.rocl
+sed '1i # another program' .Field.rocl | cmp - Field.rocl && echo "both changes" >&2; exit 1
+sed -i 's/another program/one more line/' Field.rocl; cp Field.rocl .theirs
+cmp .theirs Field.rocl && echo "the text of the other program" >&2; exit 1

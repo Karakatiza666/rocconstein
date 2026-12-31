@@ -2,6 +2,8 @@
 
 Cosmetic particle populations in GPU streams, in 3D or in a plane, drawn on a `Stage`.
 
+The design of the renderer, its textures and shaders is in [docs/renderer.md](../../docs/renderer.md). A change of this package that touches them updates it.
+
 ## Use
 
 ```roc
@@ -10,7 +12,7 @@ styles = [
 ]
 config = { ..Particles.config(4096, styles), walls: Walls({ low, high }) }
 
-# In a load task
+# In a load task. With `Kit`, `particles!(config)` in `Kit.objects` gives both
 fx = Particles.new!(gpu, compiler, config, |b| b.id)?
 art = Particles.handles(parts, RoccoGpu.make!(gpu, Particles.kit(stage_config, config, fx.ids()))?)
 

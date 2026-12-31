@@ -7,7 +7,7 @@
 // | `vertex_flow` | records of any layout in a buffer that a kernel writes (Streams.stream) |
 // | `vertex_cloth` | none: a kernel writes the positions and normals of one mesh (Streams.mesh) |
 
-// 48 bytes. The README of `draw` states the layout.
+// 64 bytes. The README of `draw` states the layout.
 struct Material {
   emissive : vec3<f32>,
   base : u32,
@@ -18,6 +18,11 @@ struct Material {
   maps : u32,
   // The corner and the size of the rectangle that the texture coordinates 0 to 1 stand for.
   uv : vec4<f32>,
+  // The light through the surface: the tint with the weight in alpha, then reach, power and bend.
+  tint : u32,
+  reach : f32,
+  power : f32,
+  bend : f32,
 };
 
 const HAS_BASE = 0x10000u;
@@ -25,8 +30,13 @@ const HAS_NORMAL = 0x20000u;
 const HAS_ORM = 0x40000u;
 // Red of the map of roughness is occlusion.
 const HAS_OCCLUSION = 0x80000u;
-// The base colour of the next layer is multiplied with the emitted light.
+// A picture among the base colours is multiplied with the emitted light: the next layer, or see IN_RECTANGLE.
 const HAS_GLOW = 0x100000u;
+// The last byte of the vertices is the light of the sky that reaches them.
+const HAS_VERTEX_OCCLUSION = 0x1000000u;
+// The maps are in a rectangle of the page. Bits 26 to 31 count the 64 texels from the base colour down to the map
+// of emitted light.
+const IN_RECTANGLE = 0x2000000u;
 
 @group(1) @binding(0) var<storage, read> materials : array<Material>;
 @group(1) @binding(1) var sheet_sampler : sampler;
@@ -51,11 +61,16 @@ const FLAT = 2u;
 const GROUND = 4u;
 
 struct Vertex {
-  // xyz: the position as a part of the extent of the model. w: the material slot / 32767.
+  // xyz: the position as a part of the extent of the model.
   @location(0) at : vec4<f32>,
-  @location(1) normal : vec2<f32>,
+  // zw: the high 8 bits of the two numbers of the normal.
+  @location(1) normal : vec4<u32>,
   @location(2) uv : vec2<f32>,
-  @location(3) colour : vec4<f32>,
+  // a: see `light_of_alpha`.
+  @location(3) colour : vec4<u32>,
+  // Bits 0 to 11: the material. 12 to 15: the low bits of the normal. 16 to 23: the share of the
+  // team. 24 to 31: wind or occlusion.
+  @location(12) extra : u32,
 };
 
 // What is equal for all instances of a stream or a cloth.
@@ -78,7 +93,9 @@ struct Out {
   @location(2) uv : vec2<f32>,
   // Linear, straight alpha.
   @location(3) colour : vec4<f32>,
+  // The number of the material in the low half, and `kind` of `Light` in the high half.
   @location(4) @interpolate(flat) material : u32,
+  @location(5) occlusion : f32,
 };
 
 fn unfold(e : vec2<f32>) -> vec3<f32> {
@@ -92,8 +109,47 @@ struct Point {
   normal : vec3<f32>,
 };
 
+fn normal_of(mesh : Vertex) -> vec3<f32> {
+  return unfold(vec2<f32>(numbers_of_normal(mesh.normal.zw, mesh.extra)) / 511.0 - 1.0);
+}
+
 fn point_of(mesh : Vertex) -> Point {
-  return Point(mesh.at.xyz, unfold(mesh.normal));
+  return Point(mesh.at.xyz, normal_of(mesh));
+}
+
+// tests/gpu/VertexCases.roc runs the text from here to `coloured`.
+
+fn numbers_of_normal(high : vec2<u32>, extra : u32) -> vec2<u32> {
+  return high * 4u + (vec2<u32>(extra >> 12u, extra >> 14u) & vec2<u32>(3u));
+}
+
+// How light goes through a surface.
+struct Light {
+  // 0 not at all, 1 leaf, 2 solid body, 3 skin, 4 hero skin.
+  kind : u32,
+  opacity : f32,
+};
+
+// From the alpha of a vertex: 0 is an opaque surface, else bits 6 and 7 are the type and the others the opacity.
+fn light_of_alpha(a : u32) -> Light {
+  if (a == 0u) {
+    return Light(0u, 1.0);
+  }
+  return Light((a >> 6u) + 1u, f32(a & 63u) / 63.0);
+}
+
+// What the fragment shader gets of a vertex apart from its place. `own`: the colour of the instance
+// or team, linear. `first`: the first material of the model.
+fn coloured(before : Out, mesh : Vertex, own : vec4<f32>, first : u32) -> Out {
+  var out = before;
+  let share = f32((mesh.extra >> 16u) & 255u) / 255.0;
+  let base = to_linear(vec3<f32>(mesh.colour.rgb) / 255.0) * mix(vec3<f32>(1.0), own.rgb, share);
+  out.uv = mesh.uv;
+  let light = light_of_alpha(mesh.colour.a);
+  out.colour = vec4<f32>(base, own.a * light.opacity);
+  out.material = select(first + (mesh.extra & 4095u), NO_MATERIAL, first == NO_MATERIAL) | (light.kind << 16u);
+  out.occlusion = f32(mesh.extra >> 24u) / 255.0;
+  return out;
 }
 
 // The normal turns by the cofactors of the matrix, which works for a scale along each axis too.
@@ -114,17 +170,11 @@ fn place(mesh : Vertex, point : Point, at : vec3<f32>, turn : vec4<f32>, scale :
     local = vec3<f32>(p.x * scale.x, sign(p.y) * (scale.y + (abs(p.y) - 1.0) * scale.x), p.z * scale.x);
     n = point.normal;
   }
-  let own = unpack4x8unorm(colour);
-  let first = extra & 0xffffu;
-  let slot = u32(round(mesh.at.w * 32767.0));
   var out : Out;
   out.at = at + turned(turn, local);
   out.position = clip_of(out.at);
   out.normal = turned(turn, n);
-  out.uv = mesh.uv;
-  out.colour = vec4<f32>(to_linear(own.rgb) * to_linear(mesh.colour.rgb), own.a * mesh.colour.a);
-  out.material = select(first + slot, NO_MATERIAL, first == NO_MATERIAL);
-  return out;
+  return coloured(out, mesh, linear_of(colour), extra & 0xffffu);
 }
 
 @vertex
@@ -187,14 +237,22 @@ fn vertex_cloth(flow : Flow, @builtin(vertex_index) i : u32) -> Out {
   let field = unpack4xU8(flow.fields);
   let p = flow.first + i * field.x + field.y;
   let n = flow.other + i * field.z + field.w;
-  let own = unpack4x8unorm(flow.colour);
   var out : Out;
   out.at = vec3<f32>(float_at(p), float_at(p + 1u), float_at(p + 2u));
   out.position = clip_of(out.at);
   out.normal = bitcast<vec3<f32>>(vec3<u32>(normal_words[n], normal_words[n + 1u], normal_words[n + 2u]));
-  out.colour = vec4<f32>(to_linear(own.rgb), own.a);
+  out.colour = linear_of(flow.colour);
   out.material = NO_MATERIAL;
+  out.occlusion = 1.0;
   return out;
+}
+
+// The longest step between two pixels, in texels, that keeps a filter inside of the 8 texels around a rectangle.
+const LONGEST_STEP = 8.0;
+
+// The factor that makes the steps of a pixel short enough. tests/sets/filter.mjs runs this function.
+fn less_of(dx : vec2<f32>, dy : vec2<f32>) -> f32 {
+  return LONGEST_STEP / max(max(length(dx), length(dy)), LONGEST_STEP);
 }
 
 // A material at one pixel. The derivatives are taken before any branch, as WGSL demands.
@@ -209,11 +267,19 @@ struct Coat {
 fn coat_of(in : Out) -> Coat {
   let dx = dpdx(in.uv);
   let dy = dpdy(in.uv);
-  var m = Material(vec3<f32>(0.0), 0xffffffffu, 0.8, 0.0, 0.0, 0u, vec4<f32>(0.0, 0.0, 1.0, 1.0));
-  if (in.material != NO_MATERIAL) {
-    m = materials[in.material];
+  var m = Material(vec3<f32>(0.0), 0xffffffffu, 0.8, 0.0, 0.0, 0u, vec4<f32>(0.0, 0.0, 1.0, 1.0), 0u, 0.0, 0.0, 0.0);
+  let number = in.material & 0xffffu;
+  if (number != NO_MATERIAL) {
+    m = materials[number];
   }
   var coat = Coat(m, in.colour * linear_of(m.base), m.uv.xy + in.uv * m.uv.zw, dx * m.uv.zw, dy * m.uv.zw);
+  if ((m.maps & IN_RECTANGLE) != 0u) {
+    // A map that no material of the set has is one texel. The others have the size of the page.
+    let page = vec2<f32>(max(max(textureDimensions(base_map), textureDimensions(normal_map)), textureDimensions(orm_map)));
+    let less = less_of(coat.uv_dx * page, coat.uv_dy * page);
+    coat.uv_dx *= less;
+    coat.uv_dy *= less;
+  }
   if ((m.maps & HAS_BASE) != 0u) {
     coat.base *= textureSampleGrad(base_map, sheet_sampler, coat.uv, m.maps & 0xffffu, coat.uv_dx, coat.uv_dy);
   }
@@ -226,12 +292,13 @@ fn light_of(in : Out, coat : Coat, front : bool) -> vec3<f32> {
   let m = coat.material;
   // Pipelines without culling light a back face from its own side.
   var n = normalize(in.normal) * select(-1.0, 1.0, front);
-  var occlusion = 1.0;
+  var occlusion = select(1.0, in.occlusion, (m.maps & HAS_VERTEX_OCCLUSION) != 0u);
   var rough = m.rough;
   var metal = m.metal;
+  var orm = vec4<f32>(1.0);
   if ((m.maps & HAS_ORM) != 0u) {
-    let orm = textureSampleGrad(orm_map, sheet_sampler, coat.uv, m.maps & 0xffffu, coat.uv_dx, coat.uv_dy).rgb;
-    occlusion = select(1.0, orm.r, (m.maps & HAS_OCCLUSION) != 0u);
+    orm = textureSampleGrad(orm_map, sheet_sampler, coat.uv, m.maps & 0xffffu, coat.uv_dx, coat.uv_dy);
+    occlusion *= select(1.0, orm.r, (m.maps & HAS_OCCLUSION) != 0u);
     rough *= orm.g;
     metal *= orm.b;
   }
@@ -254,9 +321,12 @@ fn light_of(in : Out, coat : Coat, front : bool) -> vec3<f32> {
   }
   var glow = m.emissive;
   if ((m.maps & HAS_GLOW) != 0u) {
-    glow *= textureSampleGrad(base_map, sheet_sampler, coat.uv, (m.maps & 0xffffu) + 1u, coat.uv_dx, coat.uv_dy).rgb;
+    let is_below = (m.maps & IN_RECTANGLE) != 0u;
+    let down = f32((m.maps >> 26u) * 64u) / f32(textureDimensions(base_map).y);
+    glow *= textureSampleGrad(base_map, sheet_sampler, coat.uv + vec2<f32>(0.0, down), (m.maps & 0xffffu) + select(1u, 0u, is_below), coat.uv_dx, coat.uv_dy).rgb;
   }
-  return light_surface(Surface(in.at, n, coat.base.rgb, metal, rough, occlusion)) + glow;
+  let surface = Surface(in.at, n, coat.base.rgb, metal, rough, occlusion);
+  return light_surface(surface) + glow;
 }
 
 @fragment

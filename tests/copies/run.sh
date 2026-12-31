@@ -11,10 +11,11 @@
 # is "# refused: TEXT", and the messages of the compiler must have TEXT.
 #
 # ROC, ZIG and NODE name the tools (default: tools/roc/roc, tools/zig/zig, node). KEEP=<dir>
-# keeps the outputs. The mutants of this check: tests/copies/mutants.py.
+# keeps the outputs. CASES=<dir> has the cases of another folder (tests/banners/match.sh). The mutants of this check: tests/copies/mutants.py.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
+cases=$(cd "${CASES:-$here/cases}" && pwd)
 
 tool() { if [ -x "$root/$1" ]; then echo "$root/$1"; else echo "$2"; fi; }
 ROC=${ROC:-$(tool tools/roc/roc roc)}
@@ -50,7 +51,7 @@ build() { # <roc target> <output> <app>
 }
 
 counts() { # <target> <package>
-	local app=$here/cases/$2/app.roc out=$work/$2-$1.txt
+	local app=$cases/$2/app.roc out=$work/$2-$1.txt
 	case $1 in
 	x64)
 		build x64musl "$work/$2-x64" "$app" && "$work/$2-x64" >"$out"
@@ -63,7 +64,7 @@ counts() { # <target> <package>
 
 refused() { # <package>
 	local file text
-	for file in "$here/cases/$1/refused/"*.roc; do
+	for file in "$cases/$1/refused/"*.roc; do
 		[ -f "$file" ] || continue
 		text=$(sed -n '1s/^# refused: //p' "$file")
 		"$ROC" check "$file" >"$work/refused.log" 2>&1 || true
@@ -82,14 +83,14 @@ for arg in "$@"; do
 	case $arg in
 	x64 | wasm32) targets+=("$arg") ;;
 	*)
-		[ -f "$here/cases/$arg/app.roc" ] || { echo "unknown target or package $arg" >&2; exit 2; }
+		[ -f "$cases/$arg/app.roc" ] || { echo "unknown target or package $arg" >&2; exit 2; }
 		packages+=("$arg")
 		;;
 	esac
 done
 [ ${#targets[@]} -gt 0 ] || targets=(x64 wasm32)
 if [ ${#packages[@]} -eq 0 ]; then
-	for app in "$here"/cases/*/app.roc; do packages+=("$(basename "$(dirname "$app")")"); done
+	for app in "$cases"/*/app.roc; do packages+=("$(basename "$(dirname "$app")")"); done
 fi
 
 status=0
@@ -108,7 +109,7 @@ for target in "${targets[@]}"; do
 			continue
 		fi
 		[ -z "${KEEP:-}" ] || cp "$work/$package-$target.txt" "$KEEP/"
-		python3 -I "$here/compare.py" "$package $target" "$here/cases/$package/bounds.txt" "$work/$package-$target.txt" || status=1
+		python3 -I "$here/compare.py" "$package $target" "$cases/$package/bounds.txt" "$work/$package-$target.txt" || status=1
 	done
 done
 exit $status

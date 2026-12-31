@@ -42,6 +42,8 @@ speakers = Speakers.new({ voices: 64 }).on_port(audio.port())
 
 `camera` is the `math.Camera` that the picture uses (`Deep(camera)` of `stage`). A 2D game calls `hear_picture`: the picture is 40 units wide for the sounds, whatever the unit of the plane, so `near` and `far` count in these units. `hear2` takes the places as they are.
 
+A game whose rules also run on a server or in tests keeps the sounds out of its cue type: `.take_with(library, state.cues, |cue| ..)` has the function `sound` apart.
+
 `clock` joins the times of the frame, the audio words of `Frame.Input` and the tick of the game. `pen` is any value with `post : p, U32, U64, List(U8) -> p`, such as the `Encoder` of roc-boink core. The adapter `roc-boink/rocco` does both.
 
 ## Voices

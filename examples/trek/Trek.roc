@@ -32,7 +32,7 @@ Trek :: [].{
 	spec : Kit.Spec(World.W, Signals.Act, Signals.Ev, Signals.Cue)
 	spec = {
 		canvas: "trek",
-		picture: { ..Stage.solid, clear: sky, shadows: Cascades({ count: 3, size: 2048, far: 140 }) },
+		picture: { ..Stage.solid, clear: sky, haze, shadows: Cascades({ count: 3, size: 2048, far: 140 }) },
 		keys: Signals.keys,
 		game: Trek.game,
 		start: World.start,
@@ -52,7 +52,7 @@ Trek :: [].{
 
 	## The picture for phones.
 	light_picture : Stage.Config
-	light_picture = { ..Stage.light_solid, clear: sky }
+	light_picture = { ..Stage.light_solid, clear: sky, haze }
 
 	## The service that makes the cells.
 	maker : Worker.Service
@@ -69,15 +69,20 @@ Trek :: [].{
 			Zone.phase("cells", World.zone, |w| w.zone, |w| w.spots, RoccoFrame.here, |change| Land(change)),
 			Ground.phase("ground", World.ground, World.sim, |w| w.zone, |x| x.cache.cells),
 		].concat(
-			Bodies.phases(World.sim, |g, _, _| g, [
-				Bodies.pair("walkers", World.walkers, World.sim),
-				Bodies.pair("crates", World.crates, World.sim),
-			], [
-				Game.run("look", look_around),
-				Game.on("events", happened),
-				Game.each_out("walkers", World.walkers, |w| { yaw: w.yaw, stick: w.stick }, Things.Walker.step),
-				Game.each_out("crates", World.crates, |w| w.zone, Things.Crate.step),
-			]),
+			Bodies.phases(
+				World.sim,
+				|g, _, _| g,
+				[
+					Bodies.pair("walkers", World.walkers, World.sim),
+					Bodies.pair("crates", World.crates, World.sim),
+				],
+				[
+					Game.run("look", look_around),
+					Game.on("events", happened),
+					Game.each_out("walkers", World.walkers, |w| { yaw: w.yaw, stick: w.stick }, Things.Walker.step),
+					Game.each_out("crates", World.crates, |w| w.zone, Things.Crate.step),
+				],
+			),
 		),
 		huds: [Game.hud("metres", |w| w.metres.floor_to_u64_try() ?? 0)],
 		merge: Actions.merge,
@@ -87,19 +92,21 @@ Trek :: [].{
 look_around : Trek.G, Trek.Ctx -> Trek.G
 look_around = |g, c| {
 	turn = c.input.motion2(Look)
-	g.edit(|w| {
-		player = w.walkers.fold(w.player, |_, _, p| p.body.at)
-		(dx, dz) = (player.x - w.player.x, player.z - w.player.z)
-		{
-			..w,
-			player,
-			stick: c.input.axis2(Move),
-			yaw: w.yaw - turn.x,
-			pitch: (w.pitch + turn.y).min(0.3).max(-1.2),
-			metres: w.metres + Math.sqrt(dx * dx + dz * dz),
-			spots: w.spots.set(0, { x: player.x, z: player.z }) ?? [],
-		}
-	})
+	g.edit(
+		|w| {
+			player = w.walkers.fold(w.player, |_, _, p| p.body.at)
+			(dx, dz) = (player.x - w.player.x, player.z - w.player.z)
+			{
+				..w,
+				player,
+				stick: c.input.axis2(Move),
+				yaw: w.yaw - turn.x,
+				pitch: (w.pitch + turn.y).min(0.3).max(-1.2),
+				metres: w.metres + Math.sqrt(dx * dx + dz * dz),
+				spots: w.spots.set(0, { x: player.x, z: player.z }) ?? [],
+			}
+		},
+	)
 }
 
 # The crates of a cell come with it. The walker comes with the first cell.
@@ -135,6 +142,10 @@ words = {
 	inks: [{ name: "bold", font: "bold", outline: 0.09, outline_colour: 0xFF25_1418, soft: 0, min_px: 0, max_px: 0 }],
 	words: [{ key: "trouble", font: "bold" }],
 }
+
+# It ends before the last cells of the land.
+haze : [NoHaze, Haze(Stage.HazePart)]
+haze = Stage.haze_over({ near: 150, far: 1450, colour: Hills.sky })
 
 sky : { r : F32, g : F32, b : F32, a : F32 }
 sky = { r: 0.6196, g: 0.7608, b: 0.8784, a: 1 }

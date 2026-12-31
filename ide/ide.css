@@ -6,6 +6,7 @@ scroll { background: transparent; border-radius: 0 }
 .panel > code_editor { border-width: 0; border-radius: 0 }
 .side { background: var(--boink-surface-hover) }
 .bar { display: flex; align-items: center; gap: 4px; padding: 4px 8px; background: var(--boink-surface-subtle) }
+.tools { display: flex; align-items: center; gap: 4px }
 .bar button, .notice button { padding: 3px 10px }
 .bar label { color: var(--boink-text-muted); font-size: 13px }
 .message { flex: 1; padding-left: 12px }
@@ -52,3 +53,14 @@ scroll { background: transparent; border-radius: 0 }
 .field button { font-size: 13px; padding: 2px 8px }
 .field .code { color: var(--boink-text-muted) }
 .swatch { width: 14px; height: 14px; margin-right: 6px }
+.table { display: flex; flex-direction: column; align-items: stretch }
+.head, .gridrow { display: flex; align-items: center; gap: 2px; padding: 0 8px }
+.head .cell { font-size: 13px; font-weight: 700; padding: 4px 0 }
+.cell { flex: 0 0 92px; width: 92px; min-width: 0; font-size: 13px }
+.cell.item { flex: 0 0 120px; width: 120px; padding: 2px 4px }
+.cell .number { width: 80px; font-size: 13px; padding: 2px 4px }
+.cell button { font-size: 13px; padding: 2px 4px }
+.cell .code { color: var(--boink-text-muted) }
+.gridrow.active { background-color: var(--boink-selection) }
+/* The panel's width, so that wider rows scroll. */
+.sheet { flex: 1 1 0; width: 100%; min-width: 0; min-height: 0 }

@@ -1,0 +1,3 @@
+# Bounds as in tests/copies/cases/core/bounds.txt: <name> <allocs> <bytes> <largest>.
+fight 0 0 0
+rivals 0 0 0

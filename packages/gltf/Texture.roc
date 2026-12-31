@@ -9,12 +9,17 @@ Texture :: [].{
 	Role : [Colour, Normal, Mask, Pixels]
 
 	## A picture file in a rectangle of the texture. `channels`: which channels it gives, 1 red,
-	## 2 green, 4 blue and 8 alpha. `id` is `Files.id_of(bytes)`.
-	Part : { channels : U32, left : U64, top : U64, width : U64, height : U64, id : Str, bytes : List(U8) }
+	## 2 green, 4 blue and 8 alpha. Its outer texels go on for `edge` texels around the rectangle, at most 15.
+	## `turned_alpha` in `channels`: alpha gets 255 minus red of the file.
+	## `id` is `Files.id_of(bytes)`.
+	Part : { channels : U32, left : U64, top : U64, width : U64, height : U64, edge : U64, id : Str, bytes : List(U8) }
 
 	## `fill` is the texel where no part is, with red in the lowest byte. `levels`: down to one
 	## texel, or only the first one.
 	Spec : { role : Texture.Role, width : U64, height : U64, levels : [All, One], fill : U32, parts : List(Texture.Part) }
+
+	turned_alpha : U32
+	turned_alpha = 256
 
 	## The number of mip levels.
 	levels_of : Texture.Spec -> U32
@@ -32,7 +37,7 @@ Texture :: [].{
 	key_of : Texture.Spec -> Str
 	key_of = |spec| {
 		numbers = |list| Str.join_with(list.map(|n| n.to_str()), " ")
-		parts = spec.parts.map(|p| "${p.channels.to_str()} ${numbers([p.left, p.top, p.width, p.height])} ${p.id}")
+		parts = spec.parts.map(|p| "${p.channels.to_str()} ${numbers([p.left, p.top, p.width, p.height, p.edge])} ${p.id}")
 		"${name_of(spec.role)} ${numbers([spec.width, spec.height])} ${Texture.levels_of(spec).to_str()} ${spec.fill.to_str()} ${Str.join_with(parts, " ")}"
 	}
 
@@ -50,7 +55,7 @@ Texture :: [].{
 	run : Texture.Spec -> { tool : Str, args : List(Str), input : List(U8) }
 	run = |spec| {
 		small = |n| n.to_u32_wrap()
-		parts = spec.parts.join_map(|p| [p.channels, small(p.left), small(p.top), small(p.width), small(p.height), small(p.bytes.len())])
+		parts = spec.parts.join_map(|p| [p.channels + 16 * small(p.edge), small(p.left), small(p.top), small(p.width), small(p.height), small(p.bytes.len())])
 		numbers = [small(spec.width), small(spec.height), Texture.levels_of(spec), first_small(spec), spec.fill, small(spec.parts.len())].concat(parts)
 		start = List.with_capacity(4 * numbers.len() + spec.parts.fold(0.U64, |sum, p| sum + p.bytes.len()))
 		head = numbers.fold(start, |out, n| out.append(n.to_u8_wrap()).append(n.shr_zf_wrap(8).to_u8_wrap()).append(n.shr_zf_wrap(16).to_u8_wrap()).append(n.shr_zf_wrap(24).to_u8_wrap()))
@@ -103,14 +108,14 @@ bytes_from = |spec, first| {
 # Tests.
 
 test_spec : Texture.Spec
-test_spec = { role: Mask, width: 128, height: 32, levels: All, fill: 0xFF000001, parts: [{ channels: 6, left: 1, top: 2, width: 3, height: 4, id: "a", bytes: [9, 8] }, { channels: 1, left: 0, top: 0, width: 128, height: 32, id: "b", bytes: [7] }] }
+test_spec = { role: Mask, width: 128, height: 32, levels: All, fill: 0xFF000001, parts: [{ channels: 6, left: 1, top: 2, width: 3, height: 4, edge: 0, id: "a", bytes: [9, 8] }, { channels: 1, left: 0, top: 0, width: 128, height: 32, edge: 2, id: "b", bytes: [7] }] }
 
 expect [(1, 1), (1024, 16), (5, 8192)].map(|(width, height)| Texture.levels_of({ ..test_spec, width, height })) == [1, 11, 14] and Texture.levels_of({ ..test_spec, levels: One }) == 1
 
 expect {
 	{ args, input, .. } = Texture.run(test_spec)
 	word = |k| U32.from_le_bytes(input, 4 * k) ?? 0
-	args == ["picture", "mask"] and List.repeat(0.U64, 18).map_with_index(|_, k| word(k)) == [128, 32, 8, 1, 0xFF000001, 2, 6, 1, 2, 3, 4, 2, 1, 0, 0, 128, 32, 1] and input.drop_first(72) == [9, 8, 7]
+	args == ["picture", "mask"] and List.repeat(0.U64, 18).map_with_index(|_, k| word(k)) == [128, 32, 8, 1, 0xFF000001, 2, 6, 1, 2, 3, 4, 2, 33, 0, 0, 128, 32, 1] and input.drop_first(72) == [9, 8, 7]
 }
 
 # The levels behind the first one have 64 x 16, 32 x 8, 16 x 4, 8 x 2, 4 x 1, 2 x 1 and 1 x 1 texels.
@@ -120,7 +125,7 @@ expect Texture.slices({ ..test_spec, levels: One }, [0, 0, 0, 0, 5]) == Ok({ sma
 
 # Only equal textures are one.
 expect {
-	part = |channels, id| { channels, left: 0, top: 0, width: 1, height: 1, id, bytes: [] }
+	part = |channels, id| { channels, left: 0, top: 0, width: 1, height: 1, edge: 0, id, bytes: [] }
 	spec = |role, parts| { ..test_spec, role, parts }
 	list = [spec(Colour, [part(1, "a")]), spec(Mask, [part(1, "a")]), spec(Colour, [part(2, "a")]), spec(Colour, [part(1, "b")]), spec(Colour, [part(1, "a")])]
 	Texture.unique(list) == list.take_first(4)

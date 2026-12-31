@@ -5,8 +5,9 @@
 ## A new case is one `dbg` line in the module of its package. A new package is a new module
 ## `<Name>Cases.roc`, listed below, with its dependencies.
 package
-	[ClothCases, CrowdCases, CullCases, FluidCases, Holds, IndirectCases, LbvhCases, ParticlesCases, PhysCases, PrimsCases, RaysCases, Rec, SteerCases]
+	[ClothCases, CrowdCases, CullCases, FluidCases, Holds, IndirectCases, LbvhCases, ParticlesCases, PhysCases, PrimsCases, RaysCases, Rec, StageCases, SteerCases, ThroughCases, VertexCases]
 	{
+		assets: "../../packages/assets/main.roc",
 		cloth: "../../packages/cloth/main.roc",
 		conf: "../../packages/phys-conformance/main.roc",
 		crowd: "../../packages/crowd/main.roc",
@@ -21,4 +22,5 @@ package
 		rbgpu: "../../packages/gpu/main.roc",
 		rbphys: "../../packages/phys/main.roc",
 		roc: "nightly-2026-12-28-23ebd0a",
+		stage: "../../packages/stage/main.roc",
 	}

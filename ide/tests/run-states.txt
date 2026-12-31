@@ -1,0 +1,59 @@
+# Run and Stop with a stand-in for `boink dev` (run-states.dev), which says a line at each check.
+until 5000 expect count .file 4
+expect text #run "Run"
+click text "Same.roc"
+until 3000 expect count #editor 1
+write "# mine "
+# Another program changed the file, so Run cannot save it and does not start the game.
+key f9
+until 3000 expect count #outside 1
+key f5
+until 3000 expect text #message "The game did not start. Same.roc was not saved, because it changed on the disk"
+expect text #run "Run"
+click #keep
+# Run saves the text first.
+key f5
+until 5000 expect text #run "Stop (starts)"
+until 3000 expect text #message "The game starts"
+expect texts ".tab .show" "Same.roc"
+# A second Run does nothing.
+key f5
+wait 300
+expect text #run "Stop (starts)"
+# An error of the build has its place. The check finds it too, and the list has it once.
+key f9
+until 3000 expect text #run "Stop (failed)"
+until 3000 expect text #summary "1 problem - boink check failed"
+expect texts .problem "Arena.rocl:18:12  type mismatch: The first line."
+key f8
+until 3000 expect text #place "Arena.rocl:18:12"
+key f9
+until 3000 expect text #run "Stop (runs)"
+until 3000 expect count .problem 0
+expect text #message "The game has the saved text"
+# The author closed the page: Run opens it again.
+key f5
+wait 300
+# A crash with a text has the place of that text. Any other crash has none.
+key f9
+until 3000 expect text #run "Stop (failed)"
+until 3000 expect count .problem 1
+key f8
+until 3000 expect text ".tab.active .show" "Same.roc"
+key f9
+until 3000 expect count .problem 2
+expect texts .problem "Same.roc:35:3  The game crashed: no crates" "The game crashed: Integer overflow"
+key f9
+until 3000 expect text #run "Stop (runs)"
+expect count .problem 0
+# The server ends by itself.
+key f9
+until 5000 expect text #run "Run (failed)"
+expect text #message "The game ended: ports 8788 to 8807 are all in use: give a free one with --port=N"
+click #run
+until 3000 expect text #run "Stop (starts)"
+click #run
+expect text #run "Run"
+expect text #message "The game is stopped"
+key shift+f5
+expect text #run "Run"

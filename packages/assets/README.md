@@ -2,6 +2,8 @@
 
 Handles of packed assets, what an entity looks like, and the residency of asset packs. The package imports no host. The engine adapter runs its load jobs.
 
+The design of the renderer, its textures and shaders is in [docs/renderer.md](../../docs/renderer.md). A change of this package that touches them updates it.
+
 | Module | Content |
 | --- | --- |
 | `Handle` | Constants that the bake writes: `Pack`, `Model`, `Image`, `Sound`, `Font`, `Data`, `Clip`, `Marker`, `Socket`, `Mask` |
@@ -54,7 +56,9 @@ Before the loader shows the levels it asks `holds(job.pack, job.ticket)`, becaus
 - A pack with no owner stays loaded until a wanted pack needs its room. The pack that lost its last owner first is evicted first.
 - A wanted pack that does not fit is `Failed("no room: ...")`. A `release` or a failed load tries it again.
 - A load that ended with an error is `Failed` until no owner wants the pack.
-- `indexed` with a changed index frees and reloads each pack whose record changed. Those packs show boxes until they are loaded.
+- `indexed` with a changed index loads each pack whose record changed again. The old pack stays in the picture until the new one is complete, and both take room for that time.
+- The old pack goes first, and its models show boxes until the new one is there, when the new record has other ids or other counts of models, sounds, images or clips, or when the config has no room for both.
+- A new pack that fails to load leaves the old one in place, and the adapter tells the error.
 - `indexed` gives `Stale` when a `Handle.Pack` of the config is not in the index, or when the index has fewer packs than before.
 
 The buffers have the fixed capacities of `Library.Config` and do not grow. `builtin` sets the rows of the models 0 to 4 and reserves the start of the vertex and index buffers. Call it before `indexed`.
@@ -70,7 +74,7 @@ The buffers have the fixed capacities of `Library.Config` and do not grow. `buil
 | Sheets of a pack | 64, each at most 8192 x 8192 with 256 layers and 14 levels |
 | Levels of detail of a model | 4 |
 | Sheets of one pack | need neighbouring slots of `Config.sheets` |
-| GPU buffers | the fixed capacities of `Library.Config` |
+| GPU buffers | the fixed capacities of `Library.Config`. `Library.defaults` takes 16 MB, and 3 MB more for the poses of figures. A game for phones gives about what its packs need, with `library` in the spec of `rocco`. A pack with no room fails with the number that it needs |
 
 ## Determinism
 
@@ -83,6 +87,7 @@ Paths are relative to the assets folder of the app.
 | Path | Content | Caching |
 | --- | --- | --- |
 | `packs.index` | The pack index | Revalidated at each start |
+| `packs.names` | The ids and the names of all models, one in each line. Only `boink dev` reads it, for its messages | Revalidated |
 | `<pack>.<hash>.<extension>` | The bytes of the sections of a pack. `<hash>` is a hash of the content | Can be cached for ever |
 
 The index refuses a path that is empty, has more than 1024 bytes, has a byte below 32, a backslash or a colon, or has an empty part, `.` or `..` between `/`.
@@ -186,10 +191,10 @@ The sections of kind 4 for `Vertices`, `Skinned` and `Indices` of a pack overlap
 
 | Pool | Code | Stride | Element |
 | --- | --- | --- | --- |
-| `Vertices` | 0 | 20 | position 3 x snorm16 of the model's `extent` and U16 material slot, normal 2 x snorm16 (octahedral), UV 2 x unorm16, colour 4 x unorm8 |
+| `Vertices` | 0 | 20 | a vertex, see `Vertex` and the README of `draw` |
 | `Skinned` | 1 | 28 | a vertex, then joints 4 x U8 and weights 4 x unorm8 |
 | `Indices` | 2 | 4 | U32, counted from the first vertex of the model |
-| `Materials` | 3 | 48 | a material row. `draw` defines the fields |
+| `Materials` | 3 | 64 | a material row. `draw` defines the fields |
 | `Joints` | 4 | 64 | a joint of a skeleton. The README of `anim` has the fields |
 | `Keys` | 5 | 16 | one joint of one pose. The README of `anim` has the fields |
 
@@ -246,7 +251,7 @@ A role says what the texels are, and the device chooses the format of the textur
 | lods | list of Lod | 1 to 4, the finest first |
 | sockets | list of Socket | At most 64 |
 
-Lod is `first_index` (`u32`, in the `Indices` block), `index_count` (`u32`) and `error` (`f32`, the size of the largest detail that the level removes).
+Lod is `first_index` (`u32`, in the `Indices` block), `index_count` (`u32`), `error` (`f32`, the size of the largest detail that the level removes) and `hero_count` (`u32`, how many of its last indices are triangles of hero skin).
 
 ### Image, 24 bytes
 
@@ -292,5 +297,4 @@ Another model with the same skeleton can use the socket too, because only the nu
 ## Not in this version
 
 - The motion of the root of a clip as a track for the simulation.
-- Hot reload that keeps the old data of a changed pack until the new data is loaded.
 - Buffers that grow.

@@ -7,6 +7,7 @@
 ## Gameplay reads only the view of the world and the pads, so every peer that gets the same
 ## pads in the same steps makes the same batches.
 import math.Math
+import math.Random
 import phys.Phys
 import phys.Sim
 import phys.Snapshot
@@ -252,12 +253,7 @@ hider_drive = |s, hider, d, shot, found|
 
 # A number from 0 to 1 for `n`, the same on every target.
 noise : U64 -> F32
-noise = |n| {
-	a = n.to_u32_wrap().times_wrap(2654435761).bitwise_xor(0x9E3779B9)
-	b = a.bitwise_xor(a.shr_zf_wrap(15)).times_wrap(2246822519)
-	c = b.bitwise_xor(b.shr_zf_wrap(13)).times_wrap(3266489917)
-	c.bitwise_xor(c.shr_zf_wrap(16)).shr_zf_wrap(8).to_f32() / 16777216
-}
+noise = |n| Random.at({ seed: 0, key: n.to_u32_wrap(), salt: 1 }).unit()
 
 find_body : List(U8), Phys.Body, U64, U64 -> Try(Phys.Pose, [Missing])
 find_body = |bytes, body, i, count|

@@ -4,6 +4,7 @@
 PACKAGE = "packages/save"
 
 MUTANTS = [
+    ("a difference looks at the first piece only", "Save.roc", "while $found == Same and $i < n.max(m).max(1) {", "while $found == Same and $i < 1 {"),
     ('the state of a world is not written', 'Save.roc', 'got.fold(out, |acc, bytes| acc.concat(bytes))', 'out'),
     ('the state of a world is not read', 'Save.roc', 'Ok(resumed) => (resumed, [])', 'Ok(_) => (sim, [])'),
     ("the checksum is not compared", "Save.roc", "if hash_range(file, hash_seed, 0, end).to_u64() != get_le(file, end, 4) {", "if Bool.False {"),
@@ -21,7 +22,7 @@ MUTANTS = [
     ("a map has half its values", "Save.roc", "(3, 0, 2 * items_at(bytes, at, 2)?)", "(3, 0, items_at(bytes, at, 2)?)"),
     ("a long string has no body", "Save.roc", "(3, size_at(bytes, at, 2)?, 0)", "(3, 0, 0)"),
     ("a missing section is not skipped", "Save.roc", "Err(_) => {}\n\t\t}\n\t}\n\tOk($world)", "Err(_) => return Err(Damaged(\"gone\"))\n\t\t}\n\t}\n\tOk($world)"),
-    ("the events are lost", "Save.roc", "Ok(items.fold(Events.with_capacity(items.len()), |q, ev| q.emit(ev)))", "Ok(Events.with_capacity(items.len()))"),
+    ("the events are lost", "Save.roc", "Ok(items.fold(Events.with_capacity(items.len()), |q, ev| q.emit(ev)))", "Ok(items.fold(Events.with_capacity(items.len()), |q, ev| if (items.is_empty()) q.emit(ev) else q))"),
     ("the tick is not loaded", "Save.roc", "{ user, events }, tick)", "{ user, events }, 0)"),
     ("a store of one piece writes no tables", "Save.roc", "if (to == items.len()) put_words", "if (to == 0) put_words"),
     ("a piece starts again at the head", "Save.roc", "var $out = if (from == 0) put_le(out, items.len(), 4) else out", "var $out = put_le(out, items.len(), 4)"),

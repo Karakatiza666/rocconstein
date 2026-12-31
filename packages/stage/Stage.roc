@@ -10,12 +10,22 @@ import math.Math
 import math.Vec3
 import "bloom.wgsl" as bloom_file : Str
 import "display.wgsl" as display_file : Str
+import "haze.wgsl" as haze_file : Str
 import "layout.wgsl" as layout_file : Str
 import "light.wgsl" as light_file : Str
+import "shine.wgsl" as shine_file : Str
+import "shine_plain.wgsl" as shine_plain_file : Str
+import "sky_map.wgsl" as sky_map_file : Str
 import "show_direct.wgsl" as show_direct_file : Str
 import "show_flat.wgsl" as show_flat_file : Str
 import "show_hdr.wgsl" as show_hdr_file : Str
+import "shown_fine.wgsl" as shown_fine_file : Str
+import "shown_one.wgsl" as shown_one_file : Str
+import "sky.wgsl" as sky_file : Str
+import "surface.wgsl" as surface_file : Str
 import "tone.wgsl" as tone_file : Str
+import "through.wgsl" as through_file : Str
+import "veil.wgsl" as veil_file : Str
 import "view.wgsl" as view_file : Str
 
 bloom_source : Str
@@ -24,11 +34,26 @@ bloom_source = Gfx.wgsl(bloom_file)
 display_source : Str
 display_source = Gfx.wgsl(display_file)
 
+haze_source : Str
+haze_source = Gfx.wgsl(haze_file)
+
+through_source : Str
+through_source = Gfx.wgsl(through_file)
+
 layout_source : Str
 layout_source = Gfx.wgsl(layout_file)
 
 light_source : Str
 light_source = Gfx.wgsl(light_file)
+
+shine_source : Str
+shine_source = Gfx.wgsl(shine_file)
+
+shine_plain_source : Str
+shine_plain_source = Gfx.wgsl(shine_plain_file)
+
+sky_map_source : Str
+sky_map_source = Gfx.wgsl(sky_map_file)
 
 show_direct : Str
 show_direct = Gfx.wgsl(show_direct_file)
@@ -38,6 +63,21 @@ show_flat = Gfx.wgsl(show_flat_file)
 
 show_hdr : Str
 show_hdr = Gfx.wgsl(show_hdr_file)
+
+shown_fine : Str
+shown_fine = Gfx.wgsl(shown_fine_file)
+
+shown_one : Str
+shown_one = Gfx.wgsl(shown_one_file)
+
+sky_source : Str
+sky_source = Gfx.wgsl(sky_file)
+
+surface_source : Str
+surface_source = Gfx.wgsl(surface_file)
+
+veil_source : Str
+veil_source = Gfx.wgsl(veil_file)
 
 view_source : Str
 view_source = Gfx.wgsl(view_file)
@@ -76,7 +116,7 @@ Stage :: {
 	lamps : Lamps,
 }.{
 
-	## Make one from `flat`, `solid` or `light_solid`, and pass it through `fit`.
+	## Make one from `flat`, `solid`, `light_solid`, `above` or `light_above`, and pass it through `fit`.
 	##
 	## | Picture | Use | Passes |
 	## | --- | --- | --- |
@@ -93,7 +133,11 @@ Stage :: {
 		samples : U8,
 
 		## 1 to 4 cascades of `size` x `size` texels, up to `far` from the eye.
-		shadows : [NoShadows, Cascades({ count : U32, size : U32, far : F32 })],
+		##
+		## `Ground` is for a camera above the land: the cascades enclose the land in the picture, at
+		## each height and zoom of the camera. The land and all on it lie between the heights `low`
+		## and `high`. A narrow range gives sharper shadows.
+		shadows : Stage.Shadows,
 
 		## The size of the frame buffer. A room that does not fit is dropped.
 		frame_bytes : U64,
@@ -106,14 +150,123 @@ Stage :: {
 
 		## The colour behind everything, encoded as sRGB. `Hdr` maps its tone like that of all light.
 		clear : { r : F32, g : F32, b : F32, a : F32 },
+
+		## Darkness over the ground, such as what a player of a strategy game does not see:
+		## `width` x `height` cells of `cell` metres in x and z, the corner of the first one at
+		## (`x`, `z`). `veil` sets how much light reaches each cell, and `light_surface`
+		## multiplies with it. Before the first `veil` all cells are dark. `Flat` has no veil. Make
+		## it with `veil_over`.
+		veil : [NoVeil, Veil(Stage.VeilPart)],
+
+		## Air that takes the colour of the sky with the distance: `light_surface` blends into
+		## `colour` (sRGB, r in the low byte) from `near` metres from the eye on, and gives `colour`
+		## alone from `far` on. With the colour of `clear`, the world has no edge that a player sees.
+		## `Flat` has no haze. Make it with `haze_over`.
+		haze : [NoHaze, Haze(Stage.HazePart)],
+
+		## Reflections of the sky: `light_surface` gives a reflection the colour `up` or `down` of
+		## `Ambient` by its direction, and more of it at a flat angle. Without it a reflection has
+		## the light of the matte surface, and metal looks flat. `Flat` has none. Write
+		## `Stage.sky_shine`, which needs no texture, or `Stage.sky_map` for the light of a real sky.
+		shine : [NoShine, Shine(Stage.ShinePart)],
+
+		## Light through leaves, wax and skin: the materials that the build of the packs gives a `scatter`.
+		## Without it they are solid. `Flat` has no such light. Take `light_through`.
+		through : [NoThrough, Through(Stage.ThroughPart)],
 		caps : Gfx.Caps,
 	}
+
+	## The distances and the colour of `Config.haze`.
+	Haze : { near : F32, far : F32, colour : U32 }
+
+	HazePart : { air : Stage.Haze, fits : Stage.Haze, Bool -> Bool, surface : Stage.Haze, Str -> Str }
+
+	## A haze with these numbers, for `Config.haze`.
+	haze_over : Stage.Haze -> [NoHaze, Haze(Stage.HazePart)]
+	haze_over = |air| Haze({ air, fits: |h, is_flat| !is_flat and h.near >= 0 and h.far > h.near, surface: hazy_surface })
+
+	# The code comes with the value, as that of the veil.
+	ShinePart : {
+		sky : {} -> Str,
+		slots : List(Gfx.Slot) -> List(Gfx.Slot),
+		kit : Gfx.Kit -> Gfx.Kit,
+		# The number of textures that the kit has after that of the map.
+		map : Gfx.Made, U64 -> Stage.Map,
+	}
+
+	## The texture and the buffer of `sky_map`. 0 without it.
+	Map : { texture : U64, numbers : U64 }
+
+	## Reflections of the sky, for `Config.shine`.
+	sky_shine : [NoShine, Shine(Stage.ShinePart)]
+	sky_shine = Shine({ sky: |_| Str.concat(shine_plain_source, shine_source), slots: |lit| lit, kit: |made| made, map: |_, _| no_map })
+
+	## Light from a map of a real sky, for `Config.shine`: reflections show it, sharp or rough, and
+	## matte surfaces have its light from all sides. The build makes the map from a `.hdr` panorama,
+	## and `Stage.sky` shows it. The colours of `Ambient` scale the map, `up` where it shows the sky
+	## and `down` where it shows the ground: 1 for both gives the light of the file. Before the first
+	## `Stage.sky` the light is black.
+	sky_map : [NoShine, Shine(Stage.ShinePart)]
+	sky_map = Shine({ sky: |_| Str.concat(sky_map_source, shine_source), slots: map_slots, kit: with_sky_map, map: map_of })
+
+	# `lights`, `surface` and `model` change light.wgsl, surface.wgsl or veil.wgsl, and model.wgsl of `draw`.
+	ThroughPart : { fits : Bool -> Bool, lights : Str -> Str, surface : Str -> Str, model : Str -> Str }
+
+	## The light through surfaces, for `Config.through`.
+	light_through : [NoThrough, Through(Stage.ThroughPart)]
+	light_through = Through({ fits: |is_flat| !is_flat, lights: lights_through, surface: surface_through, model: model_through })
+
+	## The text of model.wgsl for this config. For `draw` only.
+	model_text : Stage.Config, Str -> Str
+	model_text = |raw, text|
+		match Stage.fit(raw, raw.caps).through {
+			Through(part) => (part.model)(text)
+			NoThrough => text
+		}
+
+	## The shadows of the sun, for `Config.shadows`.
+	Shadows : [
+		NoShadows,
+		Cascades({ count : U32, size : U32, far : F32 }),
+		Ground({ count : U32, size : U32, far : F32, low : F32, high : F32 }),
+	]
+
+	## The cells of `Config.veil`.
+	Veil : { x : F32, z : F32, cell : F32, width : U32, height : U32 }
+
+	# The code comes with the cells, so a game that makes no veil has none of it. The compiler keeps
+	# both branches of a `match` on a config, but not a call of a function that no code makes. So a
+	# branch for `Veil` or `Haze` does nothing before it calls one of these.
+	VeilPart : {
+		cells : Stage.Veil,
+		fit : Stage.Veil, U32 -> Try(Stage.Veil, [NoCells]),
+		slots : List(Gfx.Slot) -> List(Gfx.Slot),
+		kit : Gfx.Kit, Stage.Veil -> Gfx.Kit,
+		texture : List(U64) -> U64,
+		cover : Stage.Veil -> Stage.Cover,
+		surface : {} -> Str,
+	}
+
+	## A veil over these cells, for `Config.veil`.
+	veil_over : Stage.Veil -> [NoVeil, Veil(Stage.VeilPart)]
+	veil_over = |cells|
+		Veil({
+			cells,
+			fit: fit_veil,
+			slots: veil_slots,
+			kit: with_veil,
+			texture: |made| made.last() ?? 0,
+			cover: |v| { x: v.x, z: v.z, per_width: 1 / (v.width.to_f32() * v.cell), per_height: 1 / (v.height.to_f32() * v.cell), width: v.width, height: v.height },
+			surface: |_| veil_source,
+		})
 
 	## When and how a draw is drawn, in the order of the frame. `Casters` draws into each shadow
 	## cascade. `Blend` has the distance from the eye: far draws come first, and equal distances
 	## keep the order of the calls. `Over` is in the world but not depth tested. `Screen` has CSS
-	## pixels from the top left corner.
-	Phase : [Casters, Opaque, Sky, Blend(F32), Debug, Over, Screen]
+	## pixels from the top left corner. `Ground` is the land under all solid things: it comes after
+	## them, so the GPU lights only what they do not cover, and at an equal depth they win. A
+	## picture with no depth, `Flat`, draws its ground in `Opaque`, before what stands on it.
+	Phase : [Casters, Opaque, Ground, Sky, Blend(F32), Debug, Over, Screen]
 
 	## The camera of a frame. `Field` shows a field from (0, 0) to its size, whole and in the
 	## middle of the target. `Plane` has its point in the middle, with `zoom` CSS pixels a unit.
@@ -147,8 +300,8 @@ Stage :: {
 	## | `tan_x`, `tan_y` | half the picture at distance 1 | half the picture in units |
 	## | `sec_x`, `sec_y` | the secants of the half angles | 1 |
 	## | `pixels` | device pixels of a unit at distance 1 | device pixels of a unit |
-	## | `shadow_far` | the reach of the shadows, 0 without | 0 |
-	View : { eye : Vec3.Vec3, right : Vec3.Vec3, up : Vec3.Vec3, forward : Vec3.Vec3, tan_x : F32, tan_y : F32, sec_x : F32, sec_y : F32, near : F32, far : F32, pixels : F32, shadow_far : F32, deep : Bool }
+	## | `shadow_at`, `shadow_far` | a thing in this sphere can throw a shadow into the picture. The radius is 0 without shadows | 0 |
+	View : { eye : Vec3.Vec3, right : Vec3.Vec3, up : Vec3.Vec3, forward : Vec3.Vec3, tan_x : F32, tan_y : F32, sec_x : F32, sec_y : F32, near : F32, far : F32, pixels : F32, shadow_at : Vec3.Vec3, shadow_far : F32, deep : Bool }
 
 	## A place in the frame buffer, whose handle is `buffer`. `bytes` is 0 when the room was
 	## dropped, and then nothing may be drawn from it.
@@ -180,6 +333,10 @@ Stage :: {
 		view_group : U64,
 		lit_group : U64,
 
+		## The texture of `Config.veil`.
+		veil : U64,
+		map : Stage.Map,
+
 		## The group 2 of CPU records: the whole frame buffer.
 		records : U64,
 		display : { pipeline : U64, group : U64 },
@@ -188,10 +345,16 @@ Stage :: {
 
 	## The part of a stage that a turn does not write. It is in a box, so that a turn does not
 	## copy its bytes into the new model.
-	Base : { cfg : Stage.Config, parts : Stage.Parts }
+	# `Kept` is what a frame needs of the config. It has no functions: the compiler does not see
+	# through a box, so there each of them would keep its code in every game.
+	Base : { cfg : Stage.Kept, parts : Stage.Parts }
+	Kept : { picture : [Flat, Direct, Hdr({ bloom : Bool, scale : F32 })], shadows : Stage.Shadows, frame_bytes : U64, clear : { r : F32, g : F32, b : F32, a : F32 }, veil : Stage.Cover }
+
+	# The veil for a frame: the corner, 1 over its size, and its cells. All are 0 with no veil.
+	Cover : { x : F32, z : F32, per_width : F32, per_height : F32, width : U32, height : U32 }
 
 	## The values of one frame. For the package only.
-	Now : { base : Box(Stage.Base), ready : Bool, live : Bool, sun : Lit.Sun, sky : Lit.Sky, view : Stage.View, dropped : U32, posed : Stage.Posed }
+	Now : { base : Box(Stage.Base), ready : Bool, live : Bool, sun : Lit.Sun, sky : Lit.Sky, view : Stage.View, dropped : U32, posed : Stage.Posed, shown : U32 }
 
 	## The matrices for joints that the draws of a turn took, and the actors of the turn that
 	## found no room. For the package `draw` only.
@@ -207,6 +370,10 @@ Stage :: {
 		tone: KeepHue,
 		frame_bytes: 4194304,
 		clear: { r: 0, g: 0, b: 0, a: 1 },
+		veil: NoVeil,
+		haze: NoHaze,
+		shine: NoShine,
+		through: NoThrough,
 		caps: { bc: Bool.False, astc: Bool.False, rg11b10: Bool.False, timestamps: Bool.False, texture_2d: 8192, layers: 256 },
 	}
 
@@ -218,6 +385,17 @@ Stage :: {
 	light_solid : Stage.Config
 	light_solid = { ..flat, picture: Direct, samples: 4, shadows: Cascades({ count: 2, size: 1024, far: 60 }) }
 
+	## `above` for phones: no bloom, and 4 samples for the smooth edges. The GPU of a phone keeps them in its own
+	## memory, and no later pass reads the picture.
+	light_above : Stage.Config
+	light_above = { ..light_solid, shadows: Ground({ count: 1, size: 1536, far: 400, low: -10, high: 20 }) }
+
+	## 3D for a camera above the land, on desktop GPUs. One cascade follows the land in the picture. A
+	## main picture larger than the target gives smooth edges, and thin things such as pikes, for less
+	## than 4 samples where many small things have many edges. Give `low` and `high` of the own land.
+	above : Stage.Config
+	above = { ..flat, picture: Hdr({ bloom: Bool.True, scale: 1.4 }), samples: 1, shadows: Ground({ count: 1, size: 2048, far: 400, low: -10, high: 20 }) }
+
 	## The config for a device: it keeps the caps and lowers what the device or the picture
 	## cannot do. Use the result for `kit`, `parts`, `new`, `fit_of` and the pipelines.
 	fit : Stage.Config, Gfx.Caps -> Stage.Config
@@ -227,17 +405,42 @@ Stage :: {
 			Hdr(h) => Hdr({ ..h, scale: h.scale.max(0.1).min(2) })
 			other => other
 		}
+		fitting = |count, size| (count.min(4), size.min(caps.texture_2d // count.min(4).max(1)))
 		shadows = match c.shadows {
 			Cascades(s) if !is_flat and s.count > 0 and s.size > 0 => {
-				count = s.count.min(4)
-				Cascades({ ..s, count, size: s.size.min(caps.texture_2d // count) })
+				(count, size) = fitting(s.count, s.size)
+				Cascades({ ..s, count, size })
+			}
+			Ground(s) if !is_flat and s.count > 0 and s.size > 0 => {
+				(count, size) = fitting(s.count, s.size)
+				Ground({ ..s, count, size })
 			}
 			_ => NoShadows
+		}
+		cover = match c.veil {
+			Veil(part) =>
+				match (part.fit)(part.cells, if (is_flat) 0 else caps.texture_2d) {
+					Ok(cells) => Veil({ ..part, cells })
+					Err(NoCells) => NoVeil
+				}
+			NoVeil => NoVeil
+		}
+		haze = match c.haze {
+			Haze(part) => if ((part.fits)(part.air, is_flat)) Haze(part) else NoHaze
+			NoHaze => NoHaze
+		}
+		through = match c.through {
+			Through(part) => if ((part.fits)(is_flat)) Through(part) else NoThrough
+			NoThrough => NoThrough
 		}
 		{
 			..c,
 			picture,
 			shadows,
+			veil: cover,
+			haze,
+			shine: if (is_flat) NoShine else c.shine,
+			through,
 			samples: if (is_flat or c.samples < 2) 1 else 4,
 			# Whole words, room for the parts of the stage, and the storage binding limit of WebGPU.
 			frame_bytes: (c.frame_bytes // 4 * 4).max(8192).min(134217728),
@@ -257,15 +460,17 @@ Stage :: {
 			color_targets: [{ format: main_format(c), blend }],
 			samples: c.samples,
 			bias: { constant: 0, slope: 0 },
-			group0: if (is_flat) view_slots else lit_slots,
+			group0: if (is_flat) view_slots else lit_slots_of(c),
 			records: record_slots,
 			prelude: prelude_of(c, if (is_flat) show_flat else if (is_hdr) show_hdr else show_direct),
 		}
 		# The depth of the main pass is 1 at the near plane and 0 at infinity.
 		tested = |writes| if (is_flat) NoDepth else Depth({ compare: GreaterEqual, write: writes })
+		behind = if (is_flat) NoDepth else Depth({ compare: Greater, write: Bool.True })
 		match phase {
 			Casters => { ..main, depth: Depth({ compare: LessEqual, write: Bool.True }), color_targets: [], samples: 1, bias: { constant: 2, slope: 2 }, group0: view_slots }
 			Opaque => { ..main, depth: tested(Bool.True) }
+			Ground => { ..main, depth: behind }
 			Sky | Blend(_) | Debug => { ..main, depth: tested(Bool.False) }
 			Over | Screen => {
 				late = { ..main, prelude: prelude_of(c, show_flat) }
@@ -306,7 +511,7 @@ Stage :: {
 			buffers: [frame],
 			groups: [{ shape: 0, group: 0, entries: [view_entry] }, { shape: 0, group: 2, entries: [Buf(0)] }],
 		}
-		if c.picture == Flat {
+		made = if c.picture == Flat {
 			base
 		} else {
 			picture = |scale, format, samples, usage| {
@@ -320,27 +525,28 @@ Stage :: {
 			# With no shadows, group 0 still needs a depth texture.
 			(wide, high) = match c.shadows {
 				Cascades(s) => (s.count * s.size, s.size)
+				Ground(s) => (s.count * s.size, s.size)
 				NoShadows => (1, 1)
 			}
 			atlas = { size: Fixed({ width: wide, height: high }), layers: 0, mips: 1, samples: 1, format: Depth32, usage: [Target, Sampled], data: [] }
-			depth = picture(scale, Depth32, c.samples, [Target])
+			depth = picture(scale, Depth32, c.samples, [Target, Transient])
 			format = texture_format(c)
-			many = if (c.samples > 1) [picture(scale, format, c.samples, [Target])] else []
+			many = if (c.samples > 1) [picture(scale, format, c.samples, [Target, Transient])] else []
 			lit = {
 				..base,
-				shapes: base.shapes.append({ ..view_shape, depth: main.depth, samples: 1, groups: [lit_slots, [], record_slots] }),
+				shapes: base.shapes.append({ ..view_shape, depth: main.depth, samples: 1, groups: [lit_slots_of(c), [], record_slots] }),
 				samplers: [
 					{ filter: Linear, wrap: Clamp, compare: LessEqual, anisotropy: 1 },
 					{ filter: Linear, wrap: Clamp, compare: NoCompare, anisotropy: 1 },
 				],
-				groups: base.groups.append({ shape: 1, group: 0, entries: [view_entry, BufPart(0, 0, Lit.size), Tex(0), Samp(0)] }),
+				groups: base.groups.append({ shape: 1, group: 0, entries: [view_entry, BufPart(0, 0, Lit.size), Tex(0), Samp(0), Buf(0)] }),
 			}
 			match c.picture {
 				Hdr(h) => {
 					late = Stage.fit_of(c, Over, Replace)
 					display = {
 						..view_shape,
-						source: Str.concat(late.prelude, display_source),
+						source: late.prelude |> Str.concat(display_source) |> Str.concat(if (scale > 1) shown_fine else shown_one),
 						fragment: if (h.bloom) "fragment_bloom" else "fragment",
 						groups: [view_slots, if (h.bloom) picture_slots.append({ binding: 2, stages: FragmentStage, kind: Texture2d }) else picture_slots],
 						depth: NoDepth,
@@ -353,12 +559,13 @@ Stage :: {
 						groups: lit.groups.append({ shape: 2, group: 1, entries: [Tex(2), Samp(1)] }),
 					}
 					if h.bloom {
-						# The textures of the 4 levels, which are 1/2, 1/4, 1/8 and 1/16 of the main picture.
+						# The textures of the 4 levels, which are 1/2, 1/4, 1/8 and 1/16 of the main picture, or of the target if
+						# that is smaller.
 						level = |i| plain.textures.len() + i
 						{
 							..plain,
 							shapes: plain.shapes.concat([bloom_shape(display, c, "first", Replace), bloom_shape(display, c, "smaller", Replace), bloom_shape(display, c, "larger", Add)]),
-							textures: plain.textures.concat([0.5, 0.25, 0.125, 0.0625].map(|part| picture(scale * part, format, 1, [Target, Sampled]))),
+							textures: plain.textures.concat([0.5, 0.25, 0.125, 0.0625].map(|part| picture(scale.min(1) * part, format, 1, [Target, Sampled]))),
 							groups: lit.groups.concat([{ shape: 2, group: 1, entries: [Tex(2), Samp(1), Tex(level(0))] }].concat([2, level(0), level(1), level(2), level(3)].map(bloom_group))),
 						}
 					} else {
@@ -367,6 +574,15 @@ Stage :: {
 				}
 				_ => { ..lit, textures: [atlas, depth].concat(many) }
 			}
+		}
+		# The texture of the veil stays the last one.
+		shining = match c.shine {
+			Shine(part) => (part.kit)(made)
+			NoShine => made
+		}
+		match c.veil {
+			Veil(part) => (part.kit)(shining, part.cells)
+			NoVeil => shining
 		}
 	}
 
@@ -395,6 +611,20 @@ Stage :: {
 			view_group: at(made.groups, 0),
 			records: at(made.groups, 1),
 			lit_group: at(made.groups, 2),
+			veil: match c.veil {
+				Veil(part) => (part.texture)(made.textures)
+				NoVeil => 0
+			},
+			map: match c.shine {
+				Shine(part) => {
+					after = match c.veil {
+						Veil(_) => 1
+						NoVeil => 0
+					}
+					(part.map)(made, after)
+				}
+				NoShine => no_map
+			},
 			display: { pipeline: if (is_hdr) at(made.pipelines, 2) else 0, group: at(made.groups, 3) },
 			bloom: if (has_bloom) [step(3, 4, 0), step(4, 5, 1), step(4, 6, 2), step(4, 7, 3), step(5, 8, 2), step(5, 7, 1), step(5, 6, 0)] else [],
 		}
@@ -403,15 +633,16 @@ Stage :: {
 	## Parts with no objects. `install` with them gives a stage that writes its whole list, for
 	## tests with no GPU.
 	no_parts : Stage.Parts
-	no_parts = { target: 0, colour: 0, depth: 0, resolved: 0, atlas: 0, frame: 0, view_group: 0, lit_group: 0, records: 0, display: { pipeline: 0, group: 0 }, bloom: [] }
+	no_parts = { target: 0, colour: 0, depth: 0, resolved: 0, atlas: 0, frame: 0, view_group: 0, lit_group: 0, veil: 0, map: no_map, records: 0, display: { pipeline: 0, group: 0 }, bloom: [] }
 
 	## A stage with no GPU objects yet. Call it at run time, because it reserves its memory.
 	new : Stage.Config -> Stage
 	new = |raw| {
 		cfg = Stage.fit(raw, raw.caps)
+		kept = kept_of(cfg)
 		{
 			now: {
-				base: Box.box({ cfg, parts: Stage.no_parts }),
+				base: Box.box({ cfg: kept, parts: Stage.no_parts }),
 				ready: Bool.False,
 				live: Bool.False,
 				sun: no_sun,
@@ -419,9 +650,11 @@ Stage :: {
 				view: flat_view(Vec3.zero, { width: 1, height: 1, scale: 1 }, 1),
 				dropped: 0,
 				posed: { matrices: 0, unposed: 0 },
+				shown: 0,
 			},
 			out: List.with_capacity(cfg.frame_bytes + 262144),
-			side: List.with_capacity(65536),
+			# Room for the cells of the veil, which `veil` writes there.
+			side: List.with_capacity(65536 + kept.veil.width.to_u64() * kept.veil.height.to_u64()),
 			draws: List.with_capacity(65536),
 			keys: List.with_capacity(1024),
 			spans: List.with_capacity(1024),
@@ -433,7 +666,7 @@ Stage :: {
 	install : Stage, Stage.Parts -> Stage
 	install = |s, made| {
 		{ now, out, side, draws, keys, spans, lamps } = s
-		{ now: { ..now, base: Box.box({ cfg: Box.unbox(now.base).cfg, parts: made }), ready: Bool.True }, out, side, draws, keys, spans, lamps }
+		{ now: { ..now, base: Box.box({ cfg: Box.unbox(now.base).cfg, parts: made }), ready: Bool.True, shown: 0 }, out, side, draws, keys, spans, lamps }
 	}
 
 	## The parts of the last `install`, for GPU objects that are made after the load, such as
@@ -464,12 +697,12 @@ Stage :: {
 		if now.live {
 			{ now, out, side, draws, keys, spans, lamps }
 		} else {
-			view = view_of(eye, size, Box.unbox(now.base).cfg.shadows)
+			view = view_of(eye, size, Box.unbox(now.base).cfg)
 			next = { ..now, view, live: now.ready }
 			head = if now.ready {
 				write_head(out, Box.unbox(now.base).parts.frame, 0)
-					|> put_view(view, size, 0, 0)
-					|> put_view(flat_view(Vec3.zero, size, size.scale), size, -1, 1)
+					|> put_view(view, size, 0, 0, Box.unbox(now.base).cfg.veil)
+					|> put_view(flat_view(Vec3.zero, size, size.scale), size, -1, 1, no_cover)
 			} else {
 				out
 			}
@@ -477,24 +710,28 @@ Stage :: {
 		}
 	}
 
+	## The most lamps of a picture. The stage drops and counts those after them.
+	most_lamps : U64
+	most_lamps = Lamps.max
+
 	## Set the sun or the ambient light of the frame, or add a lamp. Call it after `begin`.
-	## A lamp that lights nothing in the picture is left out. The picture shows 32 lamps. More
+	## A lamp that lights nothing in the picture is left out. The picture shows 256 lamps. More
 	## are dropped and counted, so add the important ones first. `Flat` has no light.
 	light : Stage, Stage.Light -> Stage
 	light = |s, l| {
 		{ now, out, side, draws, keys, spans, lamps } = s
 		match l {
 			Sun(sun) => { now: { ..now, sun }, out, side, draws, keys, spans, lamps }
-			Ambient(sky) => { now: { ..now, sky }, out, side, draws, keys, spans, lamps }
+			Ambient(colours) => { now: { ..now, sky: colours }, out, side, draws, keys, spans, lamps }
 			Point(p) => {
 				lamp = { at: p.at, range: p.range, colour: p.colour, toward: Vec3.zero, outer: -2, inner: -1 }
-				(next, more) = add_lamp(now, lamps, lamp, { at: p.at, radius: p.range })
+				(next, more) = add_lamp(now, out.len(), lamps, lamp, { at: p.at, radius: p.range })
 				{ now: next, out, side, draws, keys, spans, lamps: more }
 			}
 			Spot(p) => {
 				toward = Vec3.normalize(p.toward)
 				lamp = { at: p.at, range: p.range, colour: p.colour, toward, outer: Math.cos(p.outer), inner: Math.cos(p.inner) }
-				(next, more) = add_lamp(now, lamps, lamp, Lamps.around({ at: p.at, range: p.range, toward, outer: p.outer }))
+				(next, more) = add_lamp(now, out.len(), lamps, lamp, Lamps.around({ at: p.at, range: p.range, toward, outer: p.outer }))
 				{ now: next, out, side, draws, keys, spans, lamps: more }
 			}
 		}
@@ -531,7 +768,7 @@ Stage :: {
 
 	## The bytes that the rooms of this frame can still take, 0 outside of a picture.
 	left : Stage -> U64
-	left = |s| if (s.now.live) room_end(Box.unbox(s.now.base).cfg).minus_saturated(s.out.len() - head_bytes) else 0
+	left = |s| if (s.now.live) room_end(Box.unbox(s.now.base).cfg, s.lamps.count()).minus_saturated(s.out.len() - head_bytes) else 0
 
 	## Append the bytes that `f` writes to the frame buffer, at a multiple of `align`. If they do
 	## not fit, the whole room is dropped and counted in `stats`.
@@ -544,7 +781,7 @@ Stage :: {
 			offset = start.len() - head_bytes
 			done = f(RoomBytes.on(start)).done()
 			bytes = done.len() - head_bytes - offset
-			if offset + bytes <= room_end(Box.unbox(now.base).cfg) {
+			if offset + bytes <= room_end(Box.unbox(now.base).cfg, lamps.count()) {
 				({ now, out: done, side, draws, keys, spans, lamps }, { buffer: Box.unbox(now.base).parts.frame, offset, bytes })
 			} else {
 				kept = done.drop_last(done.len() - before)
@@ -563,6 +800,50 @@ Stage :: {
 		at = side.len()
 		done = f(RoomBytes.on(write_head(side, to.buffer, to.offset))).done()
 		{ now, out, side: end_write(done, at), draws, keys, spans, lamps }
+	}
+
+	## Write a rectangle of level 0 of a texture of the app before all passes, also on a turn that
+	## draws nothing: `bytes` are its rows, `bytes_per_row` apart. The texture needs the usage
+	## `CopyDst`.
+	write_texture : Stage, { texture : U64, x : U32, y : U32, width : U32, height : U32, bytes_per_row : U32 }, List(U8) -> Stage
+	write_texture = |s, to, bytes| write_level(s, to, 0, bytes)
+
+	## Set the light of each cell of `Config.veil`: a byte for each, rows of x one after the
+	## other in z, 0 for dark and 255 for full light. The picture blends the cells that are
+	## beside each other, and a place outside of them has the light of the nearest one. It stays
+	## until the next `veil`. A list of another length, a stage with no veil and one before
+	## `install` change nothing.
+	veil : Stage, List(U8) -> Stage
+	veil = |s, cells| {
+		base = Box.unbox(s.now.base)
+		{ width, height, .. } = base.cfg.veil
+		if s.now.ready and width > 0 and cells.len() == width.to_u64() * height.to_u64() {
+			Stage.write_texture(s, { texture: base.parts.veil, x: 0, y: 0, width, height, bytes_per_row: width }, cells)
+		} else {
+			s
+		}
+	}
+
+	## Show the light of a map (`Library.data` of a `.hdr` file of a pack) with `Config.shine` as
+	## `Stage.sky_map`. Call it in each turn: it writes the map only when it is another one than the
+	## last one. A list of another length, a stage without `sky_map` and one before `install` change
+	## nothing.
+	sky : Stage, List(U8) -> Stage
+	sky = |s, map| {
+		to = Box.unbox(s.now.base).parts.map
+		if s.now.ready and to.texture != 0 and map.len() == map_bytes {
+			matte = map.take_first(numbers_bytes)
+			shown = mark_of(matte)
+			if shown == s.now.shown {
+				s
+			} else {
+				with = Stage.write(s, { buffer: to.numbers, offset: 0 }, |b| b.list(matte))
+				{ now, out, side, draws, keys, spans, lamps } = write_levels(with, to.texture, map, numbers_bytes, 0)
+				{ now: { ..now, shown }, out, side, draws, keys, spans, lamps }
+			}
+		} else {
+			s
+		}
 	}
 
 	## The records of an `Encoder` of roc-boink, as the bytes of its whole list. They run before
@@ -596,13 +877,27 @@ Stage :: {
 		}
 	}
 
+	## Draw `instances` of 6 vertices into a texture of the app before all passes, over what it
+	## has: for a picture that changes rarely. The pipeline has no depth and reads `group` as its
+	## group 0. Writes of this turn that come before this call are there for it.
+	draw_into : Stage, { target : U64, pipeline : U64, group : U64, instances : U32 } -> Stage
+	draw_into = |{ now, out, side, draws, keys, spans, lamps }, to| {
+		passed = Record.pass(side, { colour: to.target, resolve: 0, flags: keep_colour, clear: { r: 0, g: 0, b: 0, a: 0 }, depth: 0, clear_depth: 0 })
+			|> Record.pipeline(to.pipeline)
+			|> Record.group(0, to.group)
+			|> Record.draw({ vertices: 6, instances: to.instances, first_vertex: 0, first_instance: 0 })
+			|> Put.u32(end_pass)
+		{ now, out, side: passed, draws, keys, spans, lamps }
+	}
+
 	## End the turn: `commands` has the whole list.
 	finish : Stage -> Stage
 	finish = |s| {
 		{ now, out, side, draws, keys, spans, lamps } = s
 		if now.live {
 			sorted = in_order(keys)
-			{ now, out: assemble(now, out, side, draws, sorted, spans, lamps), side, draws, keys: sorted, spans, lamps }
+			ready = lamps.placed()
+			{ now, out: assemble(now, out, side, draws, sorted, spans, ready), side, draws, keys: sorted, spans, lamps: ready }
 		} else {
 			{ now, out: out.concat(side), side, draws, keys, spans, lamps }
 		}
@@ -629,6 +924,26 @@ Stage :: {
 view_size : U64
 view_size = 256
 
+write_level : Stage, { texture : U64, x : U32, y : U32, width : U32, height : U32, bytes_per_row : U32 }, U32, List(U8) -> Stage
+write_level = |s, to, level, bytes| {
+	{ now, out, side, draws, keys, spans, lamps } = s
+	count = bytes.len()
+	# `WriteTexture` in the long form of a record: its length counts the two words of the head.
+	head = side
+		|> Put.u32(0x0202)
+		|> Put.u32((11 + (count + 3) // 4).to_u32_wrap())
+		|> Put.id(to.texture)
+		|> Put.u32(to.x)
+		|> Put.u32(to.y)
+		|> Put.u32(to.width)
+		|> Put.u32(to.height)
+		|> Put.u32(to.bytes_per_row)
+		|> Put.u32(count.to_u32_wrap())
+		|> Put.u32(level)
+		|> Put.u32(0)
+	{ now, out, side: Put.zeros(head.concat(bytes), (4 - count % 4) % 4), draws, keys, spans, lamps }
+}
+
 view_slots : List(Gfx.Slot)
 view_slots = [{ binding: 0, stages: BothStages, kind: Uniform({ size: 256, dynamic: Bool.True }) }]
 
@@ -637,7 +952,105 @@ lit_slots = view_slots.concat([
 	{ binding: 1, stages: FragmentStage, kind: Uniform({ size: Lit.size.to_u32_wrap(), dynamic: Bool.True }) },
 	{ binding: 2, stages: FragmentStage, kind: TextureDepth },
 	{ binding: 3, stages: FragmentStage, kind: CompareSampler },
+	{ binding: 4, stages: FragmentStage, kind: Storage({ stride: 16 }) },
 ])
+
+lit_slots_of : Stage.Config -> List(Gfx.Slot)
+lit_slots_of = |c| {
+	shining = match c.shine {
+		Shine(part) => (part.slots)(lit_slots)
+		NoShine => lit_slots
+	}
+	match c.veil {
+		Veil(part) => (part.slots)(shining)
+		NoVeil => shining
+	}
+}
+
+map_slots : List(Gfx.Slot) -> List(Gfx.Slot)
+map_slots = |lit| lit.concat([
+	{ binding: 8, stages: FragmentStage, kind: Texture2d },
+	{ binding: 9, stages: FragmentStage, kind: Sampler },
+	{ binding: 10, stages: FragmentStage, kind: Uniform({ size: numbers_bytes.to_u32_wrap(), dynamic: Bool.False }) },
+])
+
+# A map of packages/gltf/Sky.roc: the numbers of the matte light, and 4 levels from `map_side` texels
+# a side, 8 bytes each.
+numbers_bytes : U64
+numbers_bytes = 144
+
+map_side : U64
+map_side = 128
+
+map_bytes : U64
+map_bytes = numbers_bytes + 8 * 340 * (map_side // 16) * (map_side // 16)
+
+no_map : Stage.Map
+no_map = { texture: 0, numbers: 0 }
+
+with_sky_map : Gfx.Kit -> Gfx.Kit
+with_sky_map = |kit| {
+	side = map_side.to_u32_wrap()
+	texture = { size: Fixed({ width: side, height: side }), layers: 0, mips: 4, samples: 1, format: Rgba16Float, usage: [Sampled, CopyDst], data: [] }
+	groups = match kit.groups.get(2) {
+		Ok(lit) => kit.groups.set(2, { ..lit, entries: lit.entries.concat([Tex(kit.textures.len()), Samp(1), Buf(kit.buffers.len())]) }) ?? []
+		Err(_) => kit.groups
+	}
+	{ ..kit, groups, textures: kit.textures.append(texture), buffers: kit.buffers.append({ size: numbers_bytes, usage: [Uniform, CopyDst], data: [] }) }
+}
+
+map_of : Gfx.Made, U64 -> Stage.Map
+map_of = |made, after| {
+	texture: made.textures.get(made.textures.len().minus_saturated(after + 1)) ?? 0,
+	numbers: made.buffers.last() ?? 0,
+}
+
+# The levels of a map from byte `at` on.
+write_levels : Stage, U64, List(U8), U64, U32 -> Stage
+write_levels = |s, texture, map, at, level| {
+	if level == 4 {
+		s
+	} else {
+		side = map_side.shr_zf_wrap(level.to_u8_wrap()).to_u32_wrap()
+		len = 8 * side.to_u64() * side.to_u64()
+		more = write_level(s, { texture, x: 0, y: 0, width: side, height: side, bytes_per_row: 8 * side }, level, map.sublist({ start: at, len }))
+		write_levels(more, texture, map, at + len, level + 1)
+	}
+}
+
+# A number for the 9 colours of a map. Two maps with equal colours are the same map. 0 is no map.
+mark_of : List(U8) -> U32
+mark_of = |matte| matte.fold(1.U64, |h, b| (h * 16777619 + b.to_u64()) % 4294967291).to_u32_wrap().max(1)
+
+veil_slots : List(Gfx.Slot) -> List(Gfx.Slot)
+veil_slots = |lit| lit.concat([{ binding: 5, stages: FragmentStage, kind: Texture2d }, { binding: 6, stages: FragmentStage, kind: Sampler }])
+
+# `side`: the most cells of a side, 0 for a picture that has no veil.
+fit_veil : Stage.Veil, U32 -> Try(Stage.Veil, [NoCells])
+fit_veil = |v, side| if (side > 0 and v.cell > 0 and v.width > 0 and v.height > 0) Ok({ ..v, width: v.width.min(side), height: v.height.min(side) }) else Err(NoCells)
+
+kept_of : Stage.Config -> Stage.Kept
+kept_of = |c| {
+	veil = match c.veil {
+		Veil(part) => (part.cover)(part.cells)
+		NoVeil => no_cover
+	}
+	{ picture: c.picture, shadows: c.shadows, frame_bytes: c.frame_bytes, clear: c.clear, veil }
+}
+
+no_cover : Stage.Cover
+no_cover = { x: 0, z: 0, per_width: 0, per_height: 0, width: 0, height: 0 }
+
+# The kit of a lit picture, with the texture of the veil in its lit group.
+with_veil : Gfx.Kit, Stage.Veil -> Gfx.Kit
+with_veil = |kit, v| {
+	texture = { size: Fixed({ width: v.width, height: v.height }), layers: 0, mips: 1, samples: 1, format: R8, usage: [Sampled, CopyDst], data: [] }
+	groups = match kit.groups.get(2) {
+		Ok(lit) => kit.groups.set(2, { ..lit, entries: lit.entries.concat([Tex(kit.textures.len()), Samp(1)]) }) ?? []
+		Err(_) => kit.groups
+	}
+	{ ..kit, groups, textures: kit.textures.append(texture) }
+}
 
 record_slots : List(Gfx.Slot)
 record_slots = [{ binding: 0, stages: VertexStage, kind: Storage({ stride: 16 }) }]
@@ -657,7 +1070,44 @@ bloom_group = |texture| { shape: 3, group: 1, entries: [Tex(texture), Samp(1)] }
 prelude_of : Stage.Config, Str -> Str
 prelude_of = |c, show| {
 	curve = if (c.tone == Clamp) tone_clamp else tone_keep_hue
-	view_source |> Str.concat(curve) |> Str.concat(light_source) |> Str.concat(show)
+	near_surface = match c.veil {
+		Veil(part) => (part.surface)({})
+		NoVeil => surface_source
+	}
+	(lights, through_surface) = match c.through {
+		Through(part) => ((part.lights)(light_source), (part.surface)(near_surface))
+		NoThrough => (light_source, near_surface)
+	}
+	surface = match c.haze {
+		Haze(part) => (part.surface)(part.air, through_surface)
+		NoHaze => through_surface
+	}
+	sky = match c.shine {
+		Shine(part) => (part.sky)({})
+		NoShine => sky_source
+	}
+	view_source |> Str.concat(curve) |> Str.concat(lights) |> Str.concat(sky) |> Str.concat(surface) |> Str.concat(show)
+}
+
+# light.wgsl with through.wgsl around its `light_from`.
+lights_through : Str -> Str
+lights_through = |text| text.replace_each("fn light_from(", "fn light_front(").concat(through_source)
+
+# The sun also shines on what looks away from it, when light comes through.
+surface_through : Str -> Str
+surface_through = |text| text
+	.replace_each("if (dot(s.normal, lit.sun.xyz) > 0.0)", "if (dot(s.normal, lit.sun.xyz) > 0.0 || through.kind != 0u)")
+	.replace_each("sun_shadow(s.at, s.normal)", "sun_through(s.at, s.normal)")
+
+# model.wgsl sets `through` from the row of the material, and the change of the normal from the pixels.
+model_through : Str -> Str
+model_through = |text| text.replace_each("  return light_surface(surface) + glow;", "  through = Through(in.material >> 16u, weight_of(m.maps, m.tint, orm), linear_of(m.tint).rgb, m.reach, m.power, m.bend, curve_of(in.at, in.normal));\n  return light_surface(surface) + glow;")
+
+# The text of surface.wgsl or veil.wgsl, with the haze around its `light_surface`.
+hazy_surface : Stage.Haze, Str -> Str
+hazy_surface = |h, near_surface| {
+	numbers = "const haze_bits = vec3<u32>(${h.near.to_bits().to_str()}u, ${h.far.to_bits().to_str()}u, ${h.colour.to_str()}u);\n"
+	near_surface.replace_each("fn light_surface(", "fn clear_light(").concat(numbers).concat(haze_source)
 }
 
 # The format of a pipeline target that is the target of the stage, and that of the main pass.
@@ -702,12 +1152,13 @@ scaled = |side, scale| (side.to_f32() * scale).to_u32_wrap().max(1)
 head_bytes : U64
 head_bytes = 28
 
-# Where the rooms must end. After them come the lit block and the view of each cascade.
-room_end : Stage.Config -> U64
-room_end = |c|
+# Where the rooms must end. After them come the lit block, the lamps and the view of each cascade. The
+# lit block and the views start at multiples of 256.
+room_end : Stage.Kept, U64 -> U64
+room_end = |c, lamps|
 	match c.picture {
 		Flat => c.frame_bytes
-		_ => c.frame_bytes - 256 - 2560 - 4 * view_size
+		_ => c.frame_bytes.minus_saturated(2 * 256 + Lit.size + Lamps.size(lamps) + 4 * view_size)
 	}
 
 no_room : Stage.Room
@@ -742,8 +1193,8 @@ end_write = |b, at| {
 	}
 }
 
-view_of : Stage.Eye, Stage.Size, [NoShadows, Cascades(Lit.Cascades)] -> Stage.View
-view_of = |eye, size, shadows| {
+view_of : Stage.Eye, Stage.Size, Stage.Kept -> Stage.View
+view_of = |eye, size, cfg| {
 	wide = size.width.max(1).to_f32()
 	high = size.height.max(1).to_f32()
 	match eye {
@@ -751,7 +1202,7 @@ view_of = |eye, size, shadows| {
 			{ c0, c1, c2, .. } = Camera.view(c)
 			tan_y = Math.sin(c.fovy * 0.5) / Math.cos(c.fovy * 0.5)
 			tan_x = tan_y * wide / high
-			{
+			view = {
 				eye: c.eye,
 				right: { x: c0.x, y: c1.x, z: c2.x },
 				up: { x: c0.y, y: c1.y, z: c2.y },
@@ -763,17 +1214,44 @@ view_of = |eye, size, shadows| {
 				near: c.near,
 				far: c.far,
 				pixels: high * 0.5 / tan_y,
-				shadow_far: match shadows {
-					Cascades(s) => s.far
-					NoShadows => 0
-				},
+				shadow_at: c.eye,
+				shadow_far: 0,
 				deep: Bool.True,
+			}
+			match cfg.shadows {
+				NoShadows => view
+				Cascades(s) => { ..view, shadow_far: s.far }
+				Ground(_) => {
+					ball = Lit.reach(cascades_of(cfg, view), cone_of(view))
+					{ ..view, shadow_at: Vec3.add(c.eye, Vec3.scale(view.forward, ball.distance)), shadow_far: ball.radius }
+				}
 			}
 		}
 		Plane(p) => flat_view({ x: p.x, y: p.y, z: 0 }, size, p.zoom * size.scale)
 		Field(f) => flat_view({ x: f.width * 0.5, y: f.height * 0.5, z: 0 }, size, (wide / f.width).min(high / f.height))
 	}
 }
+
+cone_of : Stage.View -> Lit.Cone
+cone_of = |view| { eye: view.eye, forward: view.forward, tan_x: view.tan_x, tan_y: view.tan_y }
+
+# The cascades of a frame.
+cascades_of : Stage.Kept, Stage.View -> Lit.Cascades
+cascades_of = |cfg, view|
+	match cfg.shadows {
+		NoShadows => { count: 0, size: 1, near: 0, land: 0, far: 0 }
+		Cascades({ count, size, far }) => { count, size, near: 0, land: far, far }
+		Ground({ count, size, far, low, high }) => {
+			# What the steepest and the flattest edge of the picture fall in a unit along the view.
+			spread = view.tan_y * view.up.y.abs() + view.tan_x * view.right.y.abs()
+			steep = spread - view.forward.y
+			flat = 0 - spread - view.forward.y
+			land = if (flat > 0 and view.eye.y > low) ((view.eye.y - low) / flat).min(far) else far
+			near = if (steep > 0 and view.eye.y > high) ((view.eye.y - high) / steep).min(0.9 * land) else 0
+			# The end of the last cascade fades, and no land in the picture is there.
+			{ count, size, near, land, far: (1.12 * land).min(far) }
+		}
+	}
 
 flat_view : Vec3.Vec3, Stage.Size, F32 -> Stage.View
 flat_view = |eye, size, pixels| {
@@ -788,13 +1266,14 @@ flat_view = |eye, size, pixels| {
 	near: 0,
 	far: 0,
 	pixels,
+	shadow_at: eye,
 	shadow_far: 0,
 	deep: Bool.False,
 }
 
 # The structure `View` of view.wgsl. The eye of a flat view lands on the clip position (`x`, `y`).
-put_view : List(U8), Stage.View, Stage.Size, F32, F32 -> List(U8)
-put_view = |b, v, size, x, y| {
+put_view : List(U8), Stage.View, Stage.Size, F32, F32, Stage.Cover -> List(U8)
+put_view = |b, v, size, x, y, veil| {
 	sx = 1 / v.tan_x
 	sy = 1 / v.tan_y
 	matrix = if v.deep {
@@ -810,27 +1289,30 @@ put_view = |b, v, size, x, y| {
 			|> Put.vec4(0, 0, 0, 0)
 			|> Put.vec4(x, y, 0.5, 1)
 	}
-	put_facts(matrix, v, size)
+	put_facts(matrix, v, size, veil)
 }
 
 # The part of `View` after the matrix.
-put_facts : List(U8), Stage.View, Stage.Size -> List(U8)
-put_facts = |b, v, size|
-	b
+put_facts : List(U8), Stage.View, Stage.Size, Stage.Cover -> List(U8)
+put_facts = |b, v, size, veil| {
+	facts = b
 		|> Put.vec3(v.eye, 0)
 		|> Put.vec4(size.width.max(1).to_f32(), size.height.max(1).to_f32(), size.scale, v.pixels)
 		|> Put.vec3(v.right, v.near)
 		|> Put.vec3(v.up, v.far)
 		|> Put.vec3(v.forward, if (v.deep) 1 else 0)
-		|> Put.zeros(112)
+	# `free` of view.wgsl. veil.wgsl reads its first four numbers.
+	Put.zeros(facts |> Put.vec4(veil.x, veil.z, veil.per_width, veil.per_height), 96)
+}
 
-# Add a lamp whose light is inside `ball`, if the picture shows it. Its `at` is in the world.
-add_lamp : Stage.Now, Lamps, Lamps.Lamp, { at : Vec3.Vec3, radius : F32 } -> (Stage.Now, Lamps)
-add_lamp = |now, lamps, lamp, ball| {
+# Add a lamp whose light is inside `ball`, if the picture shows it. Its `at` is in the world. `written`:
+# the bytes of the command list up to the end of the rooms.
+add_lamp : Stage.Now, U64, Lamps, Lamps.Lamp, { at : Vec3.Vec3, radius : F32 } -> (Stage.Now, Lamps)
+add_lamp = |now, written, lamps, lamp, ball| {
 	{ view, .. } = now
 	if !now.live or Box.unbox(now.base).cfg.picture == Flat or !(lamp.range > 0) or !Stage.sees(view, ball.at, ball.radius) {
 		(now, lamps)
-	} else if lamps.count() >= Lamps.max {
+	} else if lamps.count() >= Lamps.max or written > head_bytes + room_end(Box.unbox(now.base).cfg, lamps.count() + 1) {
 		({ ..now, dropped: now.dropped + 1 }, lamps)
 	} else {
 		d = Vec3.sub(ball.at, view.eye)
@@ -851,6 +1333,7 @@ key_of = |phase, i| {
 	(rank, nearness) = match phase {
 		Casters => (0.U64, 0.U64)
 		Opaque => (1, 0)
+		Ground => (1, 1)
 		Sky => (2, 0)
 		# The bits of positive floats have the order of the floats. `max` gives 0 for NaN.
 		Blend(distance) => (3, 0x7F80_0000 - (if (distance > 0) distance.to_bits() else 0).to_u64())
@@ -931,14 +1414,13 @@ assemble = |now, out, side, draws, keys, spans, lamps| {
 	{ sun, view, .. } = now
 	{ cfg, parts } = Box.unbox(now.base)
 	is_flat = cfg.picture == Flat
-	cascades = match cfg.shadows {
-		Cascades(c) => { ..c, count: if (sun.casts and view.deep) c.count else 0 }
-		NoShadows => { count: 0, size: 1, far: 0 }
-	}
-	cone = { eye: view.eye, forward: view.forward, tan_x: view.tan_x, tan_y: view.tan_y }
+	all_cascades = cascades_of(cfg, view)
+	cascades = { ..all_cascades, count: if (sun.casts and view.deep) all_cascades.count else 0 }
+	cone = cone_of(view)
 	lit_start = if (is_flat) out else pad(out, 256)
 	lit_at = (lit_start.len() - head_bytes).to_u32_wrap()
-	views_start = if (is_flat) lit_start else pad(Lit.block(lit_start, sun, now.sky, cascades, cone, lamps), 256)
+	lamps_at = { count: lamps.count().to_u32_wrap(), at: (lit_at + Lit.size.to_u32_wrap()) // 16 }
+	views_start = if (is_flat) lit_start else pad(Lit.block(lit_start, sun, now.sky, cascades, cone, lamps_at) |> Lamps.put(lamps), 256)
 	views_at = (views_start.len() - head_bytes).to_u32_wrap()
 	frame = put_cascades(views_start, 0, sun, cascades, cone, view)
 	written = end_write(frame, 4).concat(side)
@@ -1016,7 +1498,7 @@ put_cascades = |b, i, sun, c, cone, view|
 		b
 	} else {
 		size = { width: c.size, height: c.size, scale: 1 }
-		Lit.matrix(b, i, sun, c, cone) |> put_facts(view, size) |> put_cascades(i + 1, sun, c, cone, view)
+		Lit.matrix(b, i, sun, c, cone) |> put_facts(view, size, no_cover) |> put_cascades(i + 1, sun, c, cone, view)
 	}
 
 # The casters, once for each cascade, in viewports side by side.
@@ -1144,7 +1626,7 @@ drawn : List(U32) -> Bool
 drawn = |r| op_of(r) == 0x0107 or (op_of(r) == 0x0104 and (r.get(1) ?? 0) != 0)
 
 fake_parts : Stage.Parts
-fake_parts = { target: 1, colour: 2, depth: 3, resolved: 4, atlas: 5, frame: 6, view_group: 7, lit_group: 8, records: 9, display: { pipeline: 10, group: 11 }, bloom: [{ target: 12, pipeline: 13, group: 14 }, { target: 15, pipeline: 16, group: 17 }] }
+fake_parts = { target: 1, colour: 2, depth: 3, resolved: 4, atlas: 5, frame: 6, view_group: 7, lit_group: 8, veil: 0, map: no_map, records: 9, display: { pipeline: 10, group: 11 }, bloom: [{ target: 12, pipeline: 13, group: 14 }, { target: 15, pipeline: 16, group: 17 }] }
 
 camera : Camera.Camera
 camera = Camera.look_at({ x: 0, y: 2, z: -10 }, { x: 0, y: 1, z: 0 })
@@ -1171,6 +1653,7 @@ busy = |s|
 		.draw(Blend(5), |d| tri(d, 104))
 		.draw(Blend(9), |d| tri(d, 103))
 		.draw(Sky, |d| tri(d, 102))
+		.draw(Ground, |d| tri(d, 108))
 		.draw(Opaque, |d| tri(d, 101))
 		.draw(Casters, |d| tri(d, 100))
 
@@ -1185,18 +1668,19 @@ expect seen(busy(opened(Stage.solid, Deep(camera)).light(daylight)).write({ buff
 	Other(0x0402),
 	Pass(0, 0, 0, 5),
 	Left(0),
-	View(7, 3072),
+	View(7, 1024),
 	Pipeline(100),
 	Left(2048),
-	View(7, 3328),
+	View(7, 1280),
 	Pipeline(100),
 	Left(4096),
-	View(7, 3584),
+	View(7, 1536),
 	Pipeline(100),
 	End,
 	Pass(2, 4, 12, 3),
 	LitView(8, 0, 512),
 	Pipeline(101),
+	Pipeline(108),
 	Pipeline(102),
 	Pipeline(103),
 	Pipeline(104),
@@ -1223,15 +1707,16 @@ expect seen(busy(opened(Stage.light_solid, Deep(camera)).light(daylight)).finish
 	Write(6),
 	Pass(0, 0, 0, 5),
 	Left(0),
-	View(7, 3072),
+	View(7, 1024),
 	Pipeline(100),
 	Left(1024),
-	View(7, 3328),
+	View(7, 1280),
 	Pipeline(100),
 	End,
 	Pass(2, 1, 12, 3),
 	LitView(8, 0, 512),
 	Pipeline(101),
+	Pipeline(108),
 	Pipeline(102),
 	Pipeline(103),
 	Pipeline(104),
@@ -1248,6 +1733,7 @@ expect seen(busy(opened(Stage.flat, Plane({ x: 0, y: 0, zoom: 1 })).light(daylig
 	Pass(1, 0, 0, 0),
 	View(7, 0),
 	Pipeline(101),
+	Pipeline(108),
 	Pipeline(102),
 	Pipeline(103),
 	Pipeline(104),
@@ -1263,6 +1749,9 @@ expect {
 	s = Stage.new({ ..Stage.light_solid, samples: 1 }).install({ ..fake_parts, colour: 0 }).turn().begin(Deep(camera), hd).finish()
 	seen(s) == [Write(6), Pass(1, 0, 8, 3), LitView(8, 0, 512), LitView(8, 256, 512), End]
 }
+
+# From above on a phone: one cascade and the main pass, and no pass for bloom or display.
+expect ops(busy(opened(Stage.light_above, Deep(camera)).light(daylight)).finish()).count_if(|op| op == 0x0101) == 2
 
 # No shadow pass without a sun that casts, and none for a flat view.
 expect {
@@ -1337,6 +1826,12 @@ expect {
 		.write({ buffer: 6, offset: 0 }, |b| b)
 		.write({ buffer: 7, offset: 4 }, |b| b.u32(9))
 	words(s.finish().commands()) == [1, 0x0201, 8, 5, 2, 1, 8, 0x0403_0201, 5, 0x0201, 7, 7, 4, 0, 4, 9]
+}
+
+# A write of a texture: a record of the long form with the whole bytes, padded to a word.
+expect {
+	s = Stage.new(Stage.flat).turn().write_texture({ texture: 5, x: 1, y: 2, width: 3, height: 1, bytes_per_row: 12 }, [1, 2, 3, 4, 5])
+	words(s.finish().commands()) == [1, 0x0202, 13, 5, 1, 2, 3, 1, 12, 5, 0, 0, 0x0403_0201, 5]
 }
 
 Mail :: List(U8).{
@@ -1537,9 +2032,10 @@ expect {
 	}
 	test = |write| Depth({ compare: GreaterEqual, write })
 	casters = (Depth({ compare: LessEqual, write: Bool.True }), 1, 1, 0)
-	[Casters, Opaque, Sky, Blend(1), Debug, Over, Screen].map(|p| fact(Stage.solid, p)) == [casters, (test(Bool.True), 4, 4, 1), (test(Bool.False), 4, 4, 1), (test(Bool.False), 4, 4, 1), (test(Bool.False), 4, 4, 1), (NoDepth, 1, 1, 1), (NoDepth, 1, 1, 1)]
-		and [Opaque, Blend(1), Over].map(|p| fact(Stage.light_solid, p)) == [(test(Bool.True), 4, 4, 1), (test(Bool.False), 4, 4, 1), (Depth({ compare: Always, write: Bool.False }), 4, 4, 1)]
-		and [Opaque, Over, Screen].map(|p| fact(Stage.flat, p)) == List.repeat((NoDepth, 1, 1, 1), 3)
+	behind = Depth({ compare: Greater, write: Bool.True })
+	[Casters, Opaque, Ground, Sky, Blend(1), Debug, Over, Screen].map(|p| fact(Stage.solid, p)) == [casters, (test(Bool.True), 4, 5, 1), (behind, 4, 5, 1), (test(Bool.False), 4, 5, 1), (test(Bool.False), 4, 5, 1), (test(Bool.False), 4, 5, 1), (NoDepth, 1, 1, 1), (NoDepth, 1, 1, 1)]
+		and [Opaque, Blend(1), Over].map(|p| fact(Stage.light_solid, p)) == [(test(Bool.True), 4, 5, 1), (test(Bool.False), 4, 5, 1), (Depth({ compare: Always, write: Bool.False }), 4, 5, 1)]
+		and [Opaque, Ground, Over, Screen].map(|p| fact(Stage.flat, p)) == List.repeat((NoDepth, 1, 1, 1), 4)
 }
 
 # The output functions of the prelude follow the phase.
@@ -1607,6 +2103,220 @@ expect [Stage.flat, Stage.light_solid, Stage.solid].fold(
 	},
 )
 
+sighted : Stage.Config
+sighted = { ..Stage.light_solid, veil: Stage.veil_over({ x: -4, z: 8, cell: 2, width: 4, height: 2 }) }
+
+# A veil adds a texture at the end of the kit and two slots to the lit group. A picture without
+# it has no name of it in any shader, and the other objects are equal.
+expect [Stage.light_solid, Stage.solid].fold(
+	Bool.True,
+	|ok, c| {
+		plain = Stage.kit(c)
+		dark = Stage.kit({ ..c, veil: sighted.veil })
+		fit = Stage.fit_of(c, Opaque, Replace)
+		seen_fit = Stage.fit_of({ ..c, veil: sighted.veil }, Opaque, Replace)
+		entries = |k| (k.groups.get(2).map_ok(|g| g.entries) ?? [])
+		ok and entries(dark) == entries(plain).concat([Tex(plain.textures.len()), Samp(1)])
+			and dark.textures.len() == plain.textures.len() + 1
+			and dark.textures.drop_last(1) == plain.textures
+			and fit.group0.len() == 5 and seen_fit.group0.len() == 7
+			and !fit.prelude.contains("veil")
+			and seen_fit.prelude.contains("return light * veil_light(s.at);")
+			and Stage.parts({ ..c, veil: sighted.veil }, 9, handles({ ..c, veil: sighted.veil })).veil == 300 + plain.textures.len()
+			and Stage.parts(c, 9, handles(c)).veil == 0
+	},
+)
+
+# The view of the world has the place and the size of the veil, in a picture with a veil only.
+expect {
+	at = |config, word| U32.from_le_bytes(opened(config, Deep(camera)).finish().commands(), 28 + 144 + word * 4).map_ok(F32.from_bits) ?? 9
+	[0.U64, 1, 2, 3].map(|w| at(sighted, w)) == [-4, 8, 0.125, 0.25] and [0.U64, 1, 2, 3].map(|w| at(Stage.light_solid, w)) == [0, 0, 0, 0]
+}
+
+# `Flat` and a veil with no cells have none.
+expect {
+	none = |c|
+		match Stage.fit(c, c.caps).veil {
+			NoVeil => Bool.True
+			Veil(_) => Bool.False
+		}
+	none({ ..Stage.flat, veil: sighted.veil })
+		and none({ ..Stage.solid, veil: Stage.veil_over({ x: 0, z: 0, cell: 0, width: 4, height: 4 }) })
+		and none({ ..Stage.solid, veil: Stage.veil_over({ x: 0, z: 0, cell: 2, width: 0, height: 4 }) })
+		and none({ ..Stage.solid, veil: Stage.veil_over({ x: 0, z: 0, cell: 2, width: 4, height: 0 }) })
+}
+
+# `veil` writes the whole texture, and nothing for a list of another length, with no veil or
+# before `install`.
+expect {
+	cells = [0.U8, 128, 255, 0, 0, 0, 0, 0]
+	sent = |s| s.turn().veil(cells).finish().commands()
+	plain = Stage.new(Stage.light_solid).install(fake_parts)
+	dark = Stage.new(sighted).install({ ..fake_parts, veil: 40 })
+	written = plain.turn().write_texture({ texture: 40, x: 0, y: 0, width: 4, height: 2, bytes_per_row: 4 }, cells).finish().commands()
+	sent(dark) == written and written.len() > 8
+		and dark.turn().veil([1, 2]).finish().commands() == dark.turn().finish().commands()
+		and sent(plain) == plain.turn().finish().commands()
+		and sent(Stage.new(sighted)) == Stage.new(sighted).turn().finish().commands()
+}
+
+# `Ground` encloses the land in the picture, at each height and angle of the camera: where the corner
+# rays meet the lowest and the highest land is in the sphere of the casters. A camera that looks at
+# the horizon has shadows up to `far`.
+over_land : Stage.Config
+over_land = { ..Stage.above, shadows: Ground({ count: 1, size: 2048, far: 400, low: -10, high: 20 }) }
+
+expect [(9.F32, 3.F32), (30, 20), (81, 58), (81, 1), (140, 100)].fold(
+	Bool.True,
+	|ok, (height, back)| {
+		eye = { x: 70, y: 20 + height, z: -back }
+		v = Stage.eye_of(opened(over_land, Deep({ ..Camera.look_at(eye, { x: 70, y: 20, z: 0 }), fovy: 0.7 })))
+		c = cascades_of(kept_of(over_land), v)
+		held = |x, y, level| {
+			ray = Vec3.add(v.forward, Vec3.add(Vec3.scale(v.right, x * v.tan_x), Vec3.scale(v.up, y * v.tan_y)))
+			depth = (v.eye.y - level) / (0 - ray.y)
+			at = Vec3.add(v.eye, Vec3.scale(ray, depth))
+			depth >= 0.999 * c.near and depth <= 1.001 * c.land and Vec3.length(Vec3.sub(at, v.shadow_at)) <= 1.001 * v.shadow_far
+		}
+		corners = |level| held(1, 1, level) and held(-1, 1, level) and held(1, -1, level) and held(-1, -1, level)
+		ok and corners(-10) and corners(20) and v.shadow_far < 250
+	},
+)
+
+expect {
+	facts = |c, at| {
+		v = Stage.eye_of(opened(over_land, Deep(Camera.look_at(c, at))))
+		cascades_of(kept_of(over_land), v)
+	}
+	level = facts({ x: 0, y: 40, z: 0 }, { x: 0, y: 40, z: 9 })
+	below = facts({ x: 0, y: 5, z: 0 }, { x: 0, y: 4, z: 0.1 })
+	level.land == 400 and level.far == 400 and below.near == 0 and below.land < 40 and below.far > below.land
+}
+
+# The sphere of the casters is around the eye for `Cascades`, and there is none with no shadows.
+expect {
+	sphere = |c| {
+		v = Stage.eye_of(opened(c, Deep(camera)))
+		(v.shadow_at == v.eye, v.shadow_far)
+	}
+	sphere(Stage.solid) == (Bool.True, 120) and sphere({ ..Stage.solid, shadows: NoShadows }) == (Bool.True, 0)
+}
+
+# `fit` limits both kinds of cascades, and their kits are equal.
+expect {
+	caps = { ..Stage.solid.caps, texture_2d: 4096 }
+	ground = { ..Stage.solid, shadows: Ground({ count: 9, size: 2048, far: 90, low: 0, high: 1 }) }
+	plain = { ..Stage.solid, shadows: Cascades({ count: 9, size: 2048, far: 90 }) }
+	Stage.fit(ground, caps).shadows == Ground({ count: 4, size: 1024, far: 90, low: 0, high: 1 })
+		and Stage.fit({ ..ground, shadows: Ground({ count: 0, size: 9, far: 90, low: 0, high: 1 }) }, caps).shadows == NoShadows
+		and Stage.kit(Stage.fit(ground, caps)) == Stage.kit(Stage.fit(plain, caps))
+}
+
+# Light through surfaces changes the four places that it needs, also under a veil and in haze. A config without it
+# has no text of it, and `Flat` neither.
+expect {
+	prelude = |c| Stage.fit_of(c, Opaque, Replace).prelude
+	lit_through = |c| { ..c, through: Stage.light_through }
+	count = |text, part| text.split_on(part).len() - 1
+	has_all = |c| {
+		text = prelude(lit_through(c))
+		[("fn light_front(", 1), ("fn light_from(", 1), ("> 0.0 || through.kind != 0u)", 1), ("sun_through(s.at, s.normal);", 1), ("sun_shadow(s.at, s.normal)", 0)].all(|(part, n)| count(text, part) == n)
+	}
+	last = "  return light_surface(surface) + glow;"
+	[Stage.solid, Stage.light_solid, sighted, { ..sighted, haze: Stage.haze_over({ near: 1, far: 2, colour: 7 }) }].all(has_all)
+		and count(prelude(lit_through(sighted)), "veil") == count(prelude(sighted), "veil")
+		and !prelude(Stage.solid).contains("through") and prelude(lit_through(Stage.flat)) == prelude(Stage.flat)
+		and Stage.model_text(Stage.solid, last) == last and Stage.model_text(lit_through(Stage.flat), last) == last
+		and count(Stage.model_text(lit_through(Stage.solid), last), "through = Through(") == 1
+}
+
+# A main picture larger than the target is read at four places of each pixel, and the bloom keeps
+# the size of the target. Other configs do not have that shader.
+expect {
+	source = |scale| {
+		kit = Stage.kit({ ..Stage.solid, picture: Hdr({ bloom: Bool.True, scale }) })
+		(kit.shapes.any(|s| s.source.contains("sum * 0.25")), kit.textures.any(|t| t.size == Follow(0.5)))
+	}
+	source(1) == (Bool.False, Bool.True) and source(1.4) == (Bool.True, Bool.True) and source(0.5).0 == Bool.False
+}
+
+# Haze wraps the light of a surface, also under a veil. A picture without it has no name of it.
+expect {
+	prelude = |c| Stage.fit_of(c, Opaque, Replace).prelude
+	hazy = |c| { ..c, haze: Stage.haze_over({ near: 1, far: 2, colour: 7 }) }
+	wrapped = |text| text.contains("vec3<u32>(1065353216u, 1073741824u, 7u)") and text.split_on("fn light_surface(").len() == 2 and text.contains("fn clear_light(")
+	wrapped(prelude(hazy(Stage.solid))) and wrapped(prelude(hazy(sighted))) and prelude(hazy(sighted)).contains("veil_light(s.at)")
+		and !prelude(Stage.solid).contains("haze") and !prelude(Stage.solid).contains("clear_light")
+		and Stage.kit(hazy(Stage.solid)).textures == Stage.kit(Stage.solid).textures
+}
+
+# `shine` takes the place of the plain light of the sky, also under a veil and haze. A picture without
+# it, and `Flat`, have no name of it.
+expect {
+	prelude = |c| Stage.fit_of(c, Opaque, Replace).prelude
+	shiny = |c| { ..c, shine: Stage.sky_shine }
+	one = |text| text.split_on("fn sky_light(").len() == 2
+	has = |text| one(text) and text.contains("fn sky_curve(") and text.contains("mirrored")
+	has(prelude(shiny(Stage.solid))) and has(prelude(shiny({ ..sighted, haze: Stage.haze_over({ near: 1, far: 2, colour: 7 }) })))
+		and one(prelude(Stage.solid)) and !prelude(Stage.solid).contains("sky_curve") and !prelude(shiny(Stage.flat)).contains("sky_curve")
+		and Stage.kit(shiny(Stage.solid)).groups == Stage.kit(Stage.solid).groups
+}
+
+# `sky_map` has a texture and a buffer in the lit group, also beside a veil, whose texture stays the last
+# one. The bindings of the slots, the entries and the shader agree.
+expect [Stage.solid, sighted].fold(
+	Bool.True,
+	|ok, c| {
+		mapped = { ..c, shine: Stage.sky_map }
+		(plain, kit) = (Stage.kit(c), Stage.kit(mapped))
+		entries = (kit.groups.get(2).map_ok(|g| g.entries) ?? [])
+		place = Stage.kit({ ..c, veil: NoVeil }).textures.len()
+		fit = Stage.fit_of(mapped, Opaque, Replace)
+		slots = fit.group0.map(|s| s.binding)
+		parts = Stage.parts(mapped, 9, handles(mapped))
+		ok and slots.sublist({ start: 5, len: 3 }) == [8, 9, 10] and slots.len() == entries.len()
+			and entries.sublist({ start: 5, len: 3 }) == [Tex(place), Samp(1), Buf(1)]
+			and kit.textures.get(place).map_ok(|t| (t.mips, t.format)) == Ok((4, Rgba16Float))
+			and parts.map.texture == 300 + place and parts.map.numbers == (handles(mapped).buffers.get(1) ?? 0)
+			and parts.veil == Stage.parts(c, 9, handles(c)).veil + (if (parts.veil == 0) 0 else 1)
+			and plain.textures.len() + 1 == kit.textures.len()
+			and fit.prelude.contains("@binding(8)") and fit.prelude.contains("fn sky_curve(") and !Stage.fit_of({ ..c, shine: Stage.sky_shine }, Opaque, Replace).prelude.contains("@binding(8)")
+	},
+)
+
+# `sky` writes the numbers and each level once for a map, again for another map and after a new `install`.
+expect {
+	sides = [128.U64, 64, 32, 16]
+	map = sides.map_with_index(|side, i| List.repeat((i + 1).to_u8_wrap(), 8 * side * side)).fold(List.repeat(7.U8, 144), |a, b| a.concat(b))
+	parts = { ..fake_parts, map: { texture: 40, numbers: 41 } }
+	stage = Stage.new({ ..Stage.light_solid, shine: Stage.sky_map }).install(parts)
+	none = stage.turn().finish().commands()
+	first = stage.turn().sky(map).finish()
+	list = first.commands()
+	word = |i| U32.from_le_bytes(list, 4 * i) ?? 0
+	# The records of the 4 levels are the last ones: the width, the height, the level and the first byte.
+	start = (list.len() - 4 * 44 - (map.len() - 144)) // 4
+	(_, levels) = sides.fold((start, []), |(at, found), _| (at + word(at + 1).to_u64(), found.append((word(at + 5), word(at + 6), word(at + 9), word(at + 11) % 256))))
+	same = first.turn().sky(map).finish()
+	other = same.turn().sky(map.set(3, 9) ?? []).finish()
+	map.len() == map_bytes and word(start) == 0x0202
+		and levels == [(128, 128, 0, 1), (64, 64, 1, 2), (32, 32, 2, 3), (16, 16, 3, 4)]
+		and same.commands() == none and other.commands().len() == list.len()
+		and same.install(parts).turn().sky(map).finish().commands() == list
+		and stage.turn().sky(map.drop_last(1)).finish().commands() == none
+		and Stage.new(Stage.light_solid).install(fake_parts).turn().sky(map).finish().commands() == none
+}
+
+# `Flat` has no haze, and so has a haze that ends before it starts.
+expect {
+	none = |c, near, far|
+		match Stage.fit({ ..c, haze: Stage.haze_over({ near, far, colour: 7 }) }, c.caps).haze {
+			NoHaze => Bool.True
+			Haze(_) => Bool.False
+		}
+	none(Stage.flat, 1, 2) and none(Stage.solid, 2, 2) and none(Stage.solid, -1, 2) and !none(Stage.solid, 0, 2)
+}
+
 # The clear colour of `Hdr` is linear.
 expect {
 	c = linear({ r: 0, g: 0.5, b: 1, a: 0.5 })
@@ -1624,16 +2334,18 @@ expect {
 	levels = parts.bloom.map(|step| step.target)
 	sizes = k.textures.drop_first(4).map(|t| t.size)
 	s = Stage.new(Stage.solid).install(parts).turn().begin(Deep(camera), hd).finish()
-	passes = seen(s).keep_if(|x| match x {
-		Pass(_, _, _, 0) => Bool.True
-		_ => Bool.False
-	})
+	passes = seen(s).keep_if(
+		|x| match x {
+			Pass(_, _, _, 0) => Bool.True
+			_ => Bool.False
+		},
+	)
 	parts.bloom.map(read) == [parts.resolved].concat(levels.drop_last(1))
 		and sizes == [Follow(0.5), Follow(0.25), Follow(0.125), Follow(0.0625)]
 		and passes == levels.map_with_index(|t, i| Pass(t.to_u32_wrap(), 0, if (i < 4) 0 else 1, 0)).append(Pass(1, 0, 0, 0))
 }
 
-# The lit block of a frame at `word`: the count of lamps, the tiles and the lamps.
+# The lit block of a frame at `word`, and behind its 88 words the 116 of the masks and the lamps.
 lit_word : Stage, U64 -> U32
 lit_word = |s, word| word_at(s.finish().commands(), 7 + 128 + word)
 
@@ -1646,40 +2358,43 @@ bulb = |x, z| Point({ at: { x, y: 0, z }, range: 2, colour: Vec3.one })
 # A lamp is relative to the eye. One that is not in the picture is left out and not counted.
 expect {
 	s = ahead(Stage.light_solid).light(bulb(5, -10)).light(bulb(5, 10)).light(bulb(500, 10))
-	lit_word(s, 20) == 1
-		and [0.U64, 1, 2, 3].map(|i| F32.from_bits(lit_word(s, 232 + i))) == [0, 0, 10, 2]
+	(lit_word(s, 20), lit_word(s, 23)) == (1, (512 + 352) // 16)
+		and [0.U64, 1, 2, 3].map(|i| F32.from_bits(lit_word(s, 204 + i))) == [0, 0, 10, 2]
 		and s.stats().dropped == 0
 }
 
 # The cosines of a spot, and its direction with length 1.
 expect {
 	s = ahead(Stage.light_solid).light(Spot({ at: { x: 5, y: 0, z: 10 }, range: 2, colour: Vec3.one, toward: { x: 0, y: -4, z: 0 }, inner: 0, outer: 1.0471976 }))
-	near_to(F32.from_bits(lit_word(s, 239)), 0.5) and [240.U64, 241, 242, 243].map(|i| F32.from_bits(lit_word(s, i))) == [0, -1, 0, 1]
+	near_to(F32.from_bits(lit_word(s, 211)), 0.5) and [212.U64, 213, 214, 215].map(|i| F32.from_bits(lit_word(s, i))) == [0, -1, 0, 1]
 }
 
 # A lamp at the left has the first column and not the last. One up in the picture has the first row.
 expect {
 	at = |x, y| ahead(Stage.light_solid).light(Point({ at: { x, y, z: 10 }, range: 1, colour: Vec3.one }))
 	right = Stage.eye_of(ahead(Stage.light_solid)).right.x
-	tiles = |s| List.repeat(0.U8, 144).map_with_index(|_, i| lit_word(s, 88 + i))
-	column = |list, x| List.repeat(0.U8, 9).map_with_index(|_, y| list.get(y * 16 + x) ?? 0).sum()
-	row = |list, y| list.sublist({ start: y * 16, len: 16 }).sum()
-	left = tiles(at(5 - 9 * right, 0))
-	high = tiles(at(5, 5))
-	column(left, 0) > 0 and column(left, 15) == 0 and row(high, 0) > 0 and row(high, 8) == 0
+	mask = |s, i| lit_word(s, 88 + i)
+	left = at(5 - 9 * right, 0)
+	high = at(5, 5)
+	(mask(left, 0), mask(left, 31), mask(high, 32), mask(high, 49)) == (1, 0, 1, 0)
 }
 
-# The picture has 32 lamps. The next one is dropped and counted. The next turn has none.
+# The picture has 256 lamps. The next one is dropped and counted. The next turn has none.
 expect {
-	var $s = ahead(Stage.light_solid)
-	var $i = 0.U32
-	while $i < 33 {
-		$s = $s.light(bulb(5, 10))
-		$i = $i + 1
-	}
-	lit_word($s, 20) == 32
-		and $s.stats().dropped == 1
-		and lit_word($s.finish().turn().begin(Deep(camera), hd), 20) == 0
+	full = List.repeat({}, 257).fold(ahead(Stage.light_solid), |s, _| s.light(bulb(5, 10)))
+	lit_word(full, 20) == 256
+		and full.stats().dropped == 1
+		and lit_word(full.finish().turn().begin(Deep(camera), hd), 20) == 0
+}
+
+# Lamps take room from the frame buffer. The one that does not fit is dropped.
+expect {
+	small = ahead({ ..Stage.light_solid, frame_bytes: 8192 })
+	full = List.repeat({}, 200).fold(small, |s, _| s.light(bulb(5, 10)))
+	count = lit_word(full, 20).to_u64()
+	small.left() - small.light(bulb(5, 10)).left() == Lamps.size(1)
+		and count > 32 and count < 200 and full.stats().dropped.to_u64() == 200 - count and full.left() < 48 + 4 * 82 + 16
+		and full.finish().commands().len() < 8192 + 1000
 }
 
 # `Flat`, a turn with no picture and a lamp with no range have no lamps.

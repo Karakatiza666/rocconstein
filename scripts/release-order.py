@@ -3,7 +3,7 @@
 #   python3 -I scripts/release-order.py order                          the folders to release, dependencies first
 #   python3 -I scripts/release-order.py rewrite MAIN URLS              relative dependencies of MAIN to URLs
 #   python3 -I scripts/release-order.py manifest NEW VERSION COMMIT RUN ROC BASE
-#   python3 -I scripts/release-order.py headers DIR                    each bundle of DIR depends only on bundles of DIR
+#   python3 -I scripts/release-order.py headers DIR                    each bundle of DIR depends only on bundles of DIR and on those of other projects
 #   python3 -I scripts/release-order.py all-package DIR OUT            a package that imports every exposed module
 #   python3 -I scripts/release-order.py examples TREE DIR BOINK_URLS   the paths of TREE to the URLs of DIR and of roc-boink
 import glob, hashlib, json, os, re, subprocess, sys
@@ -115,8 +115,10 @@ def headers(dist):
         text = subprocess.run(["tar", "--zstd", "-xOf", file, "main.roc"], check=True,
                               capture_output=True, text=True).stdout
         head = header(text)
+        # A package of another project has the same URL in the source.
+        source = header(open(os.path.join(ROOT, "packages", name, "main.roc")).read())
         for dep in re.findall(r'"([^"]*(?:\.roc|\.tar\.zst))"', head):
-            if dep not in known:
+            if dep not in known and not (dep.startswith("https://") and f'"{dep}"' in source):
                 sys.exit(f"release-order: {name}: the dependency {dep} is not a bundle of this release")
 
 

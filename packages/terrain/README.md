@@ -2,6 +2,8 @@
 
 The ground of a streamed world: height tiles in the cells of `stream`, drawn into a `stage` and matched by a collider of `phys`.
 
+The design of the renderer, its textures and shaders is in [docs/renderer.md](../../docs/renderer.md). A change of this package that touches them updates it.
+
 ## Use
 
 ```roc
@@ -51,11 +53,94 @@ A file of an authored cell has the layout of an answer of the lane (`stream/Lane
 
 ## A land from files
 
+A large world can come from height pictures and not from a maker. The test game `tests/trek/land` does this.
+
+1. Name the land in `Build.roc`, in the options of the [asset plugin](../../plugins/assets/README.md#the-ground-of-a-large-world):
+
+```roc
+lands: [
+	{
+		file: "art/vale/land",
+		how: { low: 0, high: 160, spacing: 1, paint: Rules([{ material: 5, above: 99 }, { material: 4, steeper: 0.85 }, { material: 2, above: 60 }]) },
+	},
+],
+```
+
+2. Give the stream of the spec the land as its source. The pack `vale` has the constant `Vale.land`, and `Hills.terrain` is a `Terrain.Config`:
+
+```roc
+stream: {
+	cells: { dims: Flat, edge: Vale.land.edge, radii: [96, 192, 384, 768, 1536], keep: 1, capacity: 512, in_flight: 16, data_bytes: Terrain.data_bytes, solid_bytes: 0, lanes: [], only: All },
+	zone: |w| w.zone,
+	from: Kit.land(Vale.land),
+	ground: Kit.ground(Hills.terrain),
+},
+```
+
+3. `s.height_at(x, z)` in `show` gives `Ok(height)`, `Err(Pending)` where the ground is not loaded and `Err(Empty)` outside the world.
+4. Place trees, houses or crates when the zone says `Enter(cell)`: the step adds what stands in the cell from a list of your own.
+
 The plugin `assets` makes the cells from height pictures (option `lands`), and `Kit.land` of roc-boink loads them by distance. The heights in a file are rounded. The bound of the error is an option of the bake. The host decodes a cell into the two sections above, so the picture, the collider and `height_at` have the same heights. Samples on the edges of cells are equal at all levels. The slopes for the light come from the mean of near heights, where the ground is smooth, so the rounding does not show.
+
+## Ground from areas
+
+```roc
+kit = Terrain.painted(Terrain.kit(config, conf), Heath.built.picture({ look: look }))
+```
+
+With `painted` a paint function, such as that of the areas of `areas`, gives the colour of the ground, with exact edges and soft ones. Where no area paints, the material of the tile shows. The heights, the vertices and the colliders do not change. Give what the adapter makes of the kit to `install_painted`. `(terrain, stage) = terrain.repaint(stage, offset, bytes)` writes a part of the data again. `repaint_in` also takes the boxes in which the ground changed, and draws only the tiles there again.
+
+The function does not run for each pixel of each frame. It draws an atlas when the camera first needs a part of it, or after a `repaint`, and the ground reads the atlas.
+
+| | Value |
+| --- | --- |
+| Levels | each one half the texel of the next, down to about 16 mm; the coarsest one covers the map |
+| A level | 8 by 8 tiles around the point that the camera looks at; `level` texels a side (1024 or 512) |
+| Tiles in a frame | 24 at most (`Terrain.paint_budget`), plus the coarsest level in the first frame |
+| While a tile is not drawn | a coarser one shows |
+| A pixel | one sample of one level with no search; a second one on a steep slope |
+| Roughness | no sample when all that paints has one roughness (`rough` of the layer) |
+| Memory, map of 512 m | 32 MB at `level` 1024, 12.5 MB at 640, 8 MB at 512 | A game of `rocco` writes `Kit.painted_ground(layer)`. A terrain with no paint has the shaders that it had without this.
+
+## Water
+
+Lakes, rivers and the sea. Water is where the ground is below the level of a body.
+
+```roc
+waters : List(Water.Body)
+waters = [
+	{ level: 0, area: Water.everywhere, look: Water.sea },
+]
+
+# A lake in an area of a map of `areas`, with 2 m of room for its shore
+lake = { level: 12.5, area: Water.around(Heath.built.place(number)?, 2), look: { ..Water.lake, clear: 0.6 } }
+```
+
+| Who | Call |
+| --- | --- |
+| a game of `rocco` | `water: Kit.water` in the field `stream` or in `Kit.made_land`, and `s.terrain().water(waters, now_ns)` in `show` |
+| another loop | `Water.install(terrain, RoccoGpu.make!(gpu, Water.kit(config))?)` in the load, and `Water.draw(terrain, stage, cells, waters, now_ns)` after `Terrain.draw` |
+| a ship, a camera | `Water.level_at(waters, x, z)`: `Ok(level)`, or `Err(Dry)` outside of all areas |
+| a rule | `Water.depth_at(waters, x, z, ground)`, 0 on dry land |
+
+`now_ns` moves the ripples. Give it the time of the game, and a pause stops them.
+
+| Field of a look | Meaning |
+| --- | --- |
+| `shallow`, `deep` | the colour, sRGB with r in the low byte |
+| `clear` | the depth in metres that hides two thirds of the ground |
+| `foam` | the depth in metres where the foam of the shore ends, 0 for none |
+| `wave`, `size` | how steep the ripples are, and their size in metres |
+| `rough` | 0 for a sharp highlight of the sun, 1 for none |
+| `flow` | how fast the ripples go, in metres a second |
+
+To make the bed and the shore from an outline, use `level` and `cut` of the package `areas` (its README, Heights). The picture draws triangles between samples of 1 m: `Terrain.height_drawn(height, edge, x, z)` is the height that it shows near the camera, for a test or a rule that must agree with it.
+
+`Water.lake`, `Water.sea` and `Water.river(flow)` are looks to start from. The light is that of `stage`: the sky by direction, the sun, its shadow, lamps, veil and haze. The areas of two bodies must not overlap. There is water only where a tile of the ground is loaded. A game with no water has no code of it. How it works and what it costs is in [docs/renderer.md](../../docs/renderer.md#51-water).
 
 ## Haze
 
-`haze: { near, far, colour }` in the config lets the ground take a colour with the distance, from `near` on and whole at `far`. Give it the colour of `Stage.Config.clear` and a `far` below the last radius of the cells: then the player sees no edge of the world. Other models take no haze, so keep them nearer than `near`.
+Give `Stage.Config` a `haze` with the colour of `clear` and a `far` below the last radius of the cells. The ground and all models take that colour with the distance, so the player sees no edge of the world.
 
 ## The ground of the simulation
 

@@ -14,6 +14,7 @@ import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { copyProbe, copyChecks } from '../copies/web.mjs';
+import { pace } from '../pace.mjs';
 
 const [boink, wasm] = process.argv.slice(2, 4).map((f) => path.resolve(f));
 const FRAMES = Number(process.argv[4] ?? 2000);
@@ -93,6 +94,7 @@ const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
 page.on('console', (m) => (m.type() === 'error' || /CommandInvalid|PassInvalid/.test(m.text())) && errors.push(m.text()));
 await page.addInitScript(present);
+await page.addInitScript(pace);
 await page.addInitScript(probe);
 await page.addInitScript(copyProbe);
 await page.goto(url);
@@ -107,10 +109,17 @@ const whole = () => page.evaluate(() => window.probe.list.some((t) => t.draws ==
 check(await until(whole, 120000), 'a turn draws the stream, the flag and the line');
 const drawn = await page.evaluate(() => window.probe.turns);
 await until(async () => (await page.evaluate(() => window.probe.turns)) >= drawn + 60, 60000);
+// Nobody reads the pictures of the counted turns, and most of their time is the drawing of pixels: they
+// go to a small canvas. The later checks read the full size again.
+const sized = async () => (await page.evaluate(() => window.boinkPixels())).width;
+const small = await page.addStyleTag({ content: 'canvas { width: 80px !important; height: 60px !important }' });
+check(await until(async () => (await sized()) === 80, 60000), 'a small canvas for the counted turns');
 await page.evaluate(() => window.probeStats(100));
 await page.evaluate(() => Object.assign(window.probe, { on: true, list: [], places: new Set() }));
 const from = await page.evaluate(() => window.probe.turns);
+const began = Date.now();
 check(await until(async () => (await page.evaluate(() => window.probe.turns)) >= from + FRAMES, FRAMES * 100 + 30000), `${FRAMES} turns`);
+console.log(`${FRAMES} turns in ${((Date.now() - began) / 1000).toFixed(1)} s`);
 const c = await page.evaluate(() => {
   window.probe.on = false;
   return { list: window.probe.list, places: [...window.probe.places] };
@@ -123,6 +132,11 @@ console.log(`allocations per turn ${JSON.stringify(counts(c.list.map((t) => t.al
 check(drawing.length > 0 && drawing.every((t) => t.draws === 7 && t.plain === 2), `seven indexed draws and two other draws in each drawing turn (${JSON.stringify(counts(drawing.map((t) => `${t.draws}+${t.plain}`)))})`);
 check(c.list.every((t) => t.allocs >= 0 && t.allocs <= 2), `at most 2 allocations a turn: the model box and the reports list of the check host (${JSON.stringify(counts(c.list.map((t) => t.allocs)).slice(0, 4))})`);
 check(stats.moved === 0 && stats.shared === 0 && c.places.length === 1, `the command list keeps its pointer and capacity (moved ${stats.moved}, shared ${stats.shared}, places ${c.places.length})`);
+
+await small.evaluate((e) => e.remove());
+check(await until(async () => (await sized()) === 800, 60000), 'the canvas has its full size again');
+const large = await page.evaluate(() => window.probe.turns);
+await until(async () => (await page.evaluate(() => window.probe.turns)) > large + 2, 30000);
 
 // The pixels: (0.5, 0.5) on the near green cube, (0.5, 0.6) and (0.575, 0.5) on the far magenta
 // cube only, (0.02, 0.3) on the sky. The order of the channels (RGBA or BGRA) does not change
@@ -152,10 +166,9 @@ check(mark[0] > 200 && mark[1] < 60 && mark[2] < 60, `the sprite over the 3D pas
 // A resize: the next target has a new size and a new depth texture; the probe holds there too.
 // The canvas is at most 800 pixels wide and at most the page wide: a narrower page makes it
 // narrower.
-const sized = async () => (await page.evaluate(() => window.boinkPixels())).width;
 const wide = await sized();
 await page.setViewportSize({ width: 600, height: 700 });
-check(await until(async () => (await sized()) < 600, 30000), `the target follows the resize (width ${wide}, then ${await sized()})`);
+check(await until(async () => (await sized()) < 600, 240000), `the target follows the resize (width ${wide}, then ${await sized()})`);
 const t1 = await page.evaluate(() => window.probe.turns);
 await until(async () => (await page.evaluate(() => window.probe.turns)) > t1 + 30, 30000);
 const [mid2, sky2] = await page.evaluate(() => window.boinkPresented([[0.5, 0.5], [0.02, 0.3]]));

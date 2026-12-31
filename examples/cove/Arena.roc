@@ -17,6 +17,9 @@ Arena :: [].{
 		tiles(5, 5).at(-8, 0, -8),
 		tiles(5, 1).at(-8, 0.9, 12),
 		tiles(2, 2).at(22.4, 0, -2),
+		rims(5, 5).at(-8, -0.25, -8),
+		rims(5, 1).at(-8, 0.65, 12),
+		rims(2, 2).at(22.4, -0.25, -2),
 		# The foot of the terrace, and the steps up to it.
 		Thing.wall(10, 0.35, 0.1).at(0, 0.3, 10.1).paint(0xFF60_6A74),
 		step.at(0, 0.15, 8.5),
@@ -45,6 +48,20 @@ Arena :: [].{
 
 tiles : U64, U64 -> Thing(Arena.Kind)
 tiles = |wide, deep| Thing.wall(2, 0.25, 2).look(Look.model(Props.floor)).tune(opaque).at(0, -0.25, 0).copies(wide, (4, 0, 0)).copies(deep, (0, 0, 4))
+
+# The four sides of the floors of `tiles(wide, deep)`, from the middle of the first floor.
+rims : U64, U64 -> Thing(Arena.Kind)
+rims = |wide, deep| {
+	rim = Thing.new({}).look(Look.model(Props.rim))
+	far_x = wide.to_f32() * 4 - 2
+	far_z = deep.to_f32() * 4 - 2
+	Thing.new({}).things([
+		rim.at(0, 0, far_z).copies(wide, (4, 0, 0)),
+		rim.turn(Y, 3.1415927).at(0, 0, -2).copies(wide, (4, 0, 0)),
+		rim.turn(Y, 1.5707964).at(far_x, 0, 0).copies(deep, (0, 0, 4)),
+		rim.turn(Y, -1.5707964).at(-2, 0, 0).copies(deep, (0, 0, 4)),
+	])
+}
 
 opaque : Phys.Spec -> Phys.Spec
 opaque = |s| { ..s, layer: 1 + Arena.blocks_view }

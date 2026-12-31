@@ -1,0 +1,4 @@
+description = "What games with several players share: rooms, seats, a clock, hashes, replays"
+tags = ["game", "multiplayer", "network", "lobby"]
+license = "UPL-1.0"
+docs = "https://github.com/Karakatiza666/rocconstein/tree/main/packages/net"

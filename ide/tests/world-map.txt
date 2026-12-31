@@ -1,0 +1,38 @@
+# A map of areas: a drag of the mouse moves a point of the wood, a second one adds a point, and a button takes it away.
+# The file changes at each drop. `.steps` compares the file on the disk, and each undo gives the bytes from before.
+until 5000 expect count .file 8
+click text "Field.rocl"
+until 5000 expect count #editor 1
+click text "    wood"
+until 20000 expect text #area "`wood`: Land.Wood, 4 points, round 4, soft 1, line 9"
+# The view has 414 x 497 px, so the wood of 40 m has 9.3 px for a metre.
+key f6
+drag #world 21 62 68 109
+expect text #place "Field.rocl:9:44"
+until 5000 expect text #message "Saved Field.rocl"
+expect text ".tab.active .show" "Field.rocl"
+key f9
+until 5000 expect text #summary "No problems - boink check did not run: only the point"
+# Between the first two points, up by 7 m.
+drag #world 230 86 230 20
+until 5000 expect text #area "`wood`: Land.Wood, 5 points, round 4, soft 1, line 9"
+until 5000 expect text ".tab.active .show" "Field.rocl"
+key f9
+until 5000 expect text #summary "No problems - boink check did not run: one more point"
+click #without-point
+until 5000 expect text #area "`wood`: Land.Wood, 4 points, round 4, soft 1, line 9"
+until 5000 expect text ".tab.active .show" "Field.rocl"
+key f9
+until 5000 expect text #summary "No problems - boink check did not run: only the point again"
+key ctrl+z
+until 5000 expect text ".tab.active .show" "Field.rocl"
+key f9
+until 5000 expect text #summary "No problems - boink check did not run: one more point again"
+key ctrl+z
+key ctrl+z
+until 5000 expect text ".tab.active .show" "Field.rocl"
+key f9
+until 5000 expect text #summary "No problems - boink check did not run: the first bytes"
+# The last change of the file: the point again.
+key ctrl+shift+z
+until 5000 expect text ".tab.active .show" "Field.rocl"

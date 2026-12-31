@@ -1,0 +1,37 @@
+import Aim
+import Rules
+import scene.Table
+
+# The computer: three levels. A level owns the buildings that it wants, in their order; it puts
+# up a home on its own when it needs room, and again whatever it loses.
+plans : Table(Aim)
+plans = Table.new({})
+	easy = Aim.level({ think: 200, peasants: 24, army: 144, retreat: 0, counter: False, defend: False, learn: False })
+		Aim.build(Rules.names.mill)
+		Aim.build(Rules.names.storehouse)
+		Aim.build(Rules.names.mine)
+		Aim.build(Rules.names.barracks)
+		Aim.build(Rules.names.mine)
+	normal = Aim.level({ think: 60, peasants: 40, army: 216, retreat: 30, counter: False, defend: True, learn: False })
+		Aim.build(Rules.names.mill)
+		Aim.build(Rules.names.storehouse)
+		Aim.build(Rules.names.mine)
+		Aim.build(Rules.names.barracks)
+		Aim.build(Rules.names.mine)
+		Aim.build(Rules.names.barracks)
+		Aim.build(Rules.names.academy)
+		Aim.build(Rules.names.foundry)
+	hard = Aim.level({ think: 20, peasants: 55, army: 288, retreat: 35, counter: True, defend: True, learn: True })
+		Aim.build(Rules.names.mill)
+		Aim.build(Rules.names.storehouse)
+		Aim.build(Rules.names.mine)
+		Aim.build(Rules.names.barracks)
+		Aim.build(Rules.names.mine)
+		Aim.build(Rules.names.barracks)
+		Aim.build(Rules.names.mine)
+		Aim.build(Rules.names.barracks)
+		Aim.build(Rules.names.academy)
+		Aim.build(Rules.names.foundry)
+
+built : Table.Built(Aim)
+built = Aim.checked(plans.build(), Rules.built)

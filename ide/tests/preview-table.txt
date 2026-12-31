@@ -1,0 +1,17 @@
+# The table view: the rows of one call, a value that is code, and the model of a row with its name.
+until 5000 expect count .file 11
+click text "Tbl.rocl"
+until 5000 expect count #editor 1
+click #show-table
+until 5000 expect texts "#table-tags button" "unit"
+expect texts "#grid .head label" "item" "hp" "speed"
+expect attr "#cell-crate-hp text_input" value "40"
+expect text "#cell-lancer-hp .code" "10 * 6 (line 4)"
+expect count "#cell-lancer-hp text_input" 0
+# A row with the name of a model has its picture below the grid.
+click text "crate"
+until 9000 expect text #preview "Props.crate of art/props/kit.glb"
+until 20000 expect count #no-picture 0
+expect attr #world a11y "The asset"
+click text "lancer"
+until 5000 expect count #preview 0

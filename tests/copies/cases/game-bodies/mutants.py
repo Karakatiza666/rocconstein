@@ -7,10 +7,10 @@ MUTANTS = [
         'cleared = out.clear()\n\t\t({ world, out: cleared, arrivals: if (src.u32_at(0) == 0xFFFF_FFFF) arrivals else arrivals.clear() }, acc2)',
     ),
     (
-        'Slots.remove tests the whole value first, so each removal copies the lists',
+        'Slots.remove makes a new list of slots',
         'packages/phys/Slots.roc',
-        '\tremove = |all, key, step| {\n\t\t{ slots, ring,',
-        '\tremove = |all, key, step| if (!all.live(key)) (all, False) else {\n\t\t{ slots, ring,',
+        '({ slots: slots2, ring: ring2, head, count: count + 1, used, delay }, True)',
+        '({ slots: slots2.fold(List.with_capacity(slots2.len()), |l, e2| l.append(e2)), ring: ring2, head, count: count + 1, used, delay }, True)',
     ),
     (
         'Owners.fill gets the store alone',

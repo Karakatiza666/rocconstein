@@ -1,0 +1,4 @@
+description = "Paths for crowds on a 2D grid on the CPU: flow fields that are computed a limit of cells at a time"
+tags = ["game", "pathfinding", "crowd", "lockstep"]
+license = "UPL-1.0"
+docs = "https://github.com/Karakatiza666/rocconstein/tree/main/packages/navgrid"

@@ -11,6 +11,7 @@ The things of a level, prefabs, rigs and scripted actions as constants. A `.rocl
 | `Part` | a part of a rig, its joints and the parts that it owns |
 | `Rope` | a rope between two parts, for the picture |
 | `Do` | what an entity does over time |
+| `Table` | rows of game data that own other rows, such as the units of a building |
 
 ## A level
 
@@ -46,9 +47,51 @@ The game reads the rows with `enter_all`, or with `enter` in parts. A row with a
 
 `tests/copies/cases/scene` has a level of 42 things and its game.
 
+## A table
+
+Game data that has no place, such as units, costs and lessons, is a `Table` of a tag type of the game. A row owns rows: a barracks the soldiers that it trains, a soldier its lessons.
+
+```roc
+Kind := [House({ hp : U32 }), Unit({ hp : U32, needs ?: Ref })].{
+	encoder_for : _
+	parser_for : _
+}
+
+house : { hp : U32 } -> Table(Kind)
+house = |h| if (h.hp == 0) Table.row(House(h)).fails("a building needs `hp` above 0") else Table.row(House(h))
+```
+
+```rocl
+import Kind
+import scene.Table
+
+rules : Table(Kind)
+rules = Table.new({})
+	barracks = house({ hp: 3000 })
+		pikeman = Table.row(Kind.Unit({ hp: 100, needs: &barracks }))
+
+built : Table.Built(Kind)
+built = rules.build().acyclic(|kind| match kind {
+	Unit({ needs, .. }) => [needs ?? &barracks]
+	House(_) => []
+})
+```
+
+| Function | Use |
+| --- | --- |
+| `build` | one list of rows, each with the number of its owner. It stops at a row that `fails` and at a name that two rows have |
+| `Built.slot`, `Built.find` | the number of a row by its name |
+| `Built.resolve` | change each row. The lookup of a name stops at the line of the row |
+| `Built.acyclic` | stop when a row needs itself |
+| `Table.fault(line, why)` | a check of the game inside of `resolve` |
+
+A message has the line of its row, so `rocl check` and the IDE show it there. Make a built table a constant. The game reads it when a match begins and makes flat lists of numbers from it: a step reads those and no table. `examples/banners` has five tables and the numbers of each side (`Stats`). With `Live.table` of roc-boink a changed table reaches the running game with no build. A table of 200 rows checks in 0.5 s with 111 MB.
+
+`Do.checked` stops at the line of an action that a check of the game does not accept.
+
 ## Rigs
 
-A rig is a tree. The owner of a part carries it, and the joints of the part move it against its owner.
+A rig is a tree. The owner of a part carries it, and the joints of the part move it against its owner. `examples/crane` has a crane, a windmill and two doors.
 
 ```roc
 Door : { open : F32 }
@@ -116,6 +159,53 @@ A rig goes through walls, so give the joints `limits`. Two rigs go through each 
 A `Rig.Moving` of an older form of the rig is adapted in the next step. A joint keeps its value when a joint of the same kind is in the part with the same name, or in the same place of the tree for a part with no name. A new joint starts at the value of the state. So name the parts whose place in the tree may change.
 
 `tests/copies/cases/rig` has a crane, doors, a lift and a press, and what they do to crates and walkers. `examples/crane` is a yard in the browser.
+
+## A level in a `.rocl` file
+
+A `.rocl` file holds one Roc expression in each line, and an indented line belongs to the line above it. The plugin `plugins/rocl` of roc-boink reads the file and writes its Roc module, so an error shows at the line of the `.rocl` file. `Yard.rocl`:
+
+```roc
+import scene.Level
+import scene.Thing
+
+Kind := [Crate].{
+	is_eq : _
+	encoder_for : _
+	parser_for : _
+}
+
+yard : Level(Kind)
+yard = Level.new({})
+	Thing.wall(6, 0.5, 6).at(0, -0.5, 0)
+	Thing.wall(1, 0.5, 1).at(-3, 1, 0)
+	Thing.prop(Box({ hx: 0.4, hy: 0.4, hz: 0.4 })).at(-3, 4, 0).is(Kind.Crate)
+
+built : Level.Built(Kind)
+built = yard.build()
+```
+
+The app imports `Yard` and takes `Yard.built`. Name the plugin in `Build.roc`, by a path to a roc-boink checkout, because no release bundle has it:
+
+```roc
+app [build] {
+	pf: platform "../roc-boink/platforms/plugin/main.roc",
+	plugin: "../roc-boink/packages/plugin/main.roc",
+	rocl: "../roc-boink/plugins/rocl/main.roc",
+}
+
+import plugin.BoinkPlugin
+import plugin.Build
+import rocl.Rocl
+
+build : Build
+build = Build.{ plugins: [BoinkPlugin.use(Rocl.plugin, {})] }
+```
+
+The program `rocl` checks, formats and compares such files: `rocl check FILE`, `rocl tree FILE`, `rocl diff OLD NEW`, `rocl fmt FILE` and `rocl eval FILE`. The [IDE](../../ide/README.md) shows the world of a level and moves its things. `tests/rocl/yard` of roc-boink is a whole app of this kind.
+
+## Change a level while the game runs
+
+In `boink dev` on the web, a changed value in a `.rocl` level is in the running game after under a second, with no build. A thing that did not change goes on from its state. A change of code or of a type needs a build, and the game goes on from its state. A game needs `Live.level` of the package `live` and the field `keep`: the [README of `rocco`](https://github.com/Karakatiza666/roc-boink/blob/master/packages/rocco/README.md) says how, and `tests/live/yard` of roc-boink is an example.
 
 ## Scripted actions
 

@@ -132,8 +132,10 @@ class Mesh:
         for k in range(1, len(corners) - 1):
             part[1].extend((first, first + k, first + k + 1))
 
-    def box(self, half, at=(0, 0, 0), material="stone", top=None, bevel=0.04, per=2.0, low=1.0):
-        """A box with bevelled edges. A texture covers `per` metres. `low`: the grey at the foot."""
+    def box(self, half, at=(0, 0, 0), material="stone", top=None, bevel=0.04, per=2.0, low=1.0, only=None):
+        """A box with bevelled edges. A texture covers `per` metres. `low`: the grey at the foot.
+
+        `only`: the faces to make, each as (axis, side). It needs `bevel=0`."""
         def corner(axis, side, a, b):
             p = [0, 0, 0]
             p[axis], p[(axis + 1) % 3], p[(axis + 2) % 3] = side * half[axis], a, b
@@ -154,6 +156,8 @@ class Mesh:
         for axis in range(3):
             ha, hb = half[(axis + 1) % 3] - bevel, half[(axis + 2) % 3] - bevel
             for side in (-1, 1):
+                if only and (axis, side) not in only:
+                    continue
                 ring = [(-ha, -hb), (ha, -hb), (ha, hb), (-ha, hb)][:: side]
                 corners = [put(axis, side, corner(axis, side, a, b)) for a, b in ring]
                 faces[axis, side] = corners
@@ -286,7 +290,10 @@ def lamp():
 def models():
     return {
         # Floors and walls stand side by side, where each bevel would show as a dark line.
-        "floor": Mesh().box((2, 0.25, 2), material="stone", top="flags", bevel=0, per=2),
+        # A floor is a top only, and `rim` is a side of the yard. A side face between two floors
+        # shows as a dotted line at their edge on a software rasterizer (SwiftShader).
+        "floor": Mesh().box((2, 0.25, 2), top="flags", bevel=0, per=2, only=[(1, 1)]),
+        "rim": Mesh().box((2, 0.25, 0), bevel=0, per=2, only=[(2, 1)]),
         "wall": Mesh().box((2, 1.25, 0.3), bevel=0, low=0.55).box((2, 0.1, 0.4), (0, 1.35, 0), bevel=0.05),
         "pillar": Mesh().box((0.35, 1.5, 0.35), low=0.6, per=1.4).box((0.5, 0.15, 0.5), (0, -1.35, 0), low=0.7, per=1.4).box((0.48, 0.12, 0.48), (0, 1.42, 0), per=1.4),
         "step": Mesh().box((2, 0.15, 0.5), top="flags", bevel=0.03, low=0.75),

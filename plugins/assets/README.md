@@ -1,6 +1,8 @@
 # plugins/assets
 
-The asset plugin of roc-boink. It bakes the folders of `art/` into packs and writes a Roc module for each pack, so an app names an asset without a string.
+The asset plugin of roc-boink. A release of roc-boink has it as the bundle `plugin-assets`, and `header-build.roc` of the release names it by its URL as `packs`. With a checkout, name it by its path. It bakes the folders of `art/` into packs and writes a Roc module for each pack, so an app names an asset without a string.
+
+The design of the renderer, its textures and shaders is in [docs/renderer.md](../../docs/renderer.md). A change of this package that touches them updates it.
 
 ```roc
 app [build] {
@@ -38,9 +40,63 @@ Import the module (`import Hero`) and give `Hero.pack` to `Library`. The module 
 | `files` | How to read single files: `Gltf.Options` of the package [gltf](../../packages/gltf/README.md), which also lists what a file can have |
 | `sounds` | The quality of single sounds, as `{ file: "art/music.flac", quality: High }`: `Low`, `Normal`, `High` or `Exact`. `Normal` without it |
 | `lands` | The grounds of large worlds, from height pictures: see below |
-| `page` | The largest side of a sheet for sprites, 1,024 without it |
+| `page` | The largest side of a page for sprites and textures, 1,024 without it |
+| `sets` | Sets of textures with a name: see below |
 | `needs` | Packs that load together with another one |
 | `shorthand` | The name of the package `assets` in the header of the app, `assets` without it |
+
+## Sets of textures
+
+All textures of a pack are in two sets: one for models with only colours, and one for models that also have a normal map or a map of roughness. All materials of a model are in one set. Give a set a name to say more about it:
+
+```roc
+sets: [{ name: "signs", kind: Colour, page: 2048 }],
+files: [{ file: "art/village/signs.glb", how: { set: "signs" } }],
+```
+
+| Field | Meaning |
+| --- | --- |
+| `kind` | `Colour` or `Pbr`. Without it the models decide |
+| `page` | The side of its pages in texels, the option `page` without it |
+
+| Model | Set | Result |
+| --- | --- | --- |
+| only colours | `Colour` | goes in |
+| only colours | `Pbr` | goes in, and the build says how many KB of the GPU it wastes |
+| more maps | `Pbr` | goes in |
+| more maps | `Colour` | the build stops and names the material and the map |
+
+A name counts in one pack. The same name in two folders is two sets.
+
+## Sounds
+
+Put WAV, FLAC, MP3 or Ogg Vorbis files into the folder of a pack. The bake makes a small Opus sound of each one and chooses its size by a measure of the difference to the source. `sounds` sets the quality of a single file:
+
+```roc
+BoinkPlugin.use(Assets.plugin, { sounds: [{ file: "art/low.wav", quality: High }] })
+```
+
+| Quality | For |
+| --- | --- |
+| `Low` | noise and short effects that play under other sounds |
+| `Normal` | the default |
+| `High` | music and voices in front |
+| `Exact` | the file goes into the pack as it is, and an app with no Opus sound has no decoder |
+
+Music of 3 minutes in stereo at 48 kHz is about 1.4 MB as Opus, 1.7 MB as Ogg Vorbis and 34.5 MB as WAV. In the examples, the sounds of `dots` go from 233 to 26 KB and those of `cove` from 175 to 19 KB.
+
+A browser decodes Opus itself. A native app gets the decoder `libboink_opus` only when its assets have an Opus sound, and the decoder adds about 120 to 190 KB to the app. So for an app with little sound, `Exact` for each file can give a smaller download:
+
+| Host | Opus is smaller from about |
+| --- | --- |
+| Web | always |
+| Android | 140 KB of WAV: 3 s at 22 kHz mono, or 0.7 s at 48 kHz stereo |
+| Desktop | 140 KB of WAV, on macOS arm64 200 KB, on Windows 215 KB |
+| Android, against Ogg Vorbis files of your own | 60 s of music in stereo |
+
+The bake sees one pack at a time and not the whole app, so it does not choose by itself. `tests/dots/sounds` has a quality set.
+
+The encoder is the program `boink-sound`, which boink downloads once, at the first sound. Without a network, the build says which file to put where.
 
 ## The ground of a large world
 
@@ -83,8 +139,6 @@ A world has at most 268 million texels, such as 16 km x 16 km at 1 m. The packs 
 ## Limits
 
 The encoders in the runner of the plugins make meshes, animations and textures small. They take less time in `boink dev`. The files are then larger: animations and photos by a tenth, and textures with few colours by several times. boink keeps their output until the source changes.
-
-Sounds become small Opus files. Their encoder is the program `boink-sound`, which boink downloads once, at the first sound. Without a network, the build says where to put the file.
 
 The build writes `packs.index` and the pack files into the assets of the app. A folder is baked again only when one of its files, the options or the plugin changed. Put files that change often into small folders. All files of a folder must fit into the memory of the plugin, which is 1 GiB.
 

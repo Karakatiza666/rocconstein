@@ -13,6 +13,7 @@ import rocco.RoccoGpu
 import stage.Stage
 import world.Eye
 import world.Panel
+import world.Plan
 import world.Shown
 
 ## The picture of the world on the GPU: the models under a sun. World.boink draws its lines and
@@ -40,10 +41,10 @@ Scene := {
 	## The world panel in the model of the window. The frame loop owns it: it draws a frame after
 	## each write below `world`, and then sleeps. `has_news`: the last frame changed what the page
 	## shows.
-	World : { scene : Scene, focus : Focus, panel : Panel, has_news : Bool }
+	World : { scene : Scene, focus : Focus, panel : Panel, plan : Plan, has_news : Bool }
 
 	world : {} -> World
-	world = |{}| { scene: Scene.new({}), focus: Level, panel: Panel.new({}), has_news: False }
+	world = |{}| { scene: Scene.new({}), focus: Level, panel: Panel.new({}), plan: Plan.new({}), has_news: False }
 
 	## The name of the canvas.
 	canvas : Str
@@ -53,7 +54,7 @@ Scene := {
 	spec = { surface: Scene.canvas, at: "world", labels: [], ui_every_ns: 0 }
 
 	frame : World, Frame.Input -> World
-	frame = |{ scene, focus, panel, has_news: _ }, input| {
+	frame = |{ scene, focus, panel, plan, has_news: _ }, input| {
 		scale = input.surface.scale.max(0.1)
 		size = { width: input.surface.width.to_f32() / scale, height: input.surface.height.to_f32() / scale }
 		# After a sleep the gap is long.
@@ -63,15 +64,15 @@ Scene := {
 				is_resized = size != panel.size
 				sized = if (is_resized) panel.resized(size) else panel
 				next = sized.step(seconds)
-				{ scene: scene.draw(sun, next.eye.camera(), next.models(), Still, input), focus, panel: next, has_news: is_resized or panel.is_flying() }
+				{ scene: scene.draw(sun, next.eye.camera(), if (plan.is_on) [] else next.models(), Still, input), focus, panel: next, plan, has_news: is_resized or panel.is_flying() }
 			}
-			Says(_) => { scene, focus, panel, has_news: False }
+			Says(_) => { scene, focus, panel, plan, has_news: False }
 			Asset(s) => {
 				anim = match s.anim {
 					Plays(a) => Plays(a.advance(seconds))
 					Still => Still
 				}
-				{ scene: scene.draw(front_sun, s.eye.camera(), s.items, anim, input), focus: Asset({ ..s, anim }), panel, has_news: False }
+				{ scene: scene.draw(front_sun, s.eye.camera(), s.items, anim, input), focus: Asset({ ..s, anim }), panel, plan, has_news: False }
 			}
 		}
 	}

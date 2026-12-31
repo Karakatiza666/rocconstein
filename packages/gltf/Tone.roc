@@ -22,6 +22,10 @@ Tone :: [].{
 	colour_of : F64, F64, F64, F64 -> U32
 	colour_of = |r, g, b, a| Tone.byte_of(r) + 256 * Tone.byte_of(g) + 65536 * Tone.byte_of(b) + 16777216 * Tone.part255(a)
 
+	## The linear value of an sRGB byte.
+	light_of : U32 -> F64
+	light_of = |b| linear_of(b.to_f64() / 255)
+
 	## A part of 1 as a byte.
 	part255 : F64 -> U32
 	part255 = |x| (x.max(0).min(1) * 255 + 0.5).to_u32_wrap()

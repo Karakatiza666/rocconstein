@@ -1,0 +1,9 @@
+html, body { height: 100%; margin: 0; background: #20242b; color: #f2f3f5; font: 16px/1.4 system-ui, sans-serif; }
+main { max-width: 960px; margin: 0 auto; }
+canvas { display: block; width: min(100%, 104vh); aspect-ratio: 16 / 9; outline: none; background: #8cb3e6; }
+#panel { padding: 8px; }
+p { margin: 4px 0; }
+#role { display: inline-block; }
+input { font: inherit; background: #fff; color: #20242b; }
+button { font: inherit; margin: 4px 4px 4px 0; padding: 4px 14px; }
+#report { font-size: 14px; color: #aeb6c2; }

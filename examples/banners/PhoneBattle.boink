@@ -1,0 +1,38 @@
+<script lang="roc">
+import core.Ctx
+import rocco.Kit
+import Banners
+import World
+
+# The page of android_battle.roc: the battle, and under it what happens. For a measurement `stress` in the
+# start arguments has 10,000 men, and `watch` two computers.
+Model : { kit : Banners.K }
+
+init! : Str, Ctx(Model) => Model
+init! = |args, ctx| {
+	base = if (args.contains("stress")) World.stress else World.battle
+	setup = if (args.contains("watch")) { ..base, players: [Computer, Computer] } else base
+	{ kit: Kit.start!(ctx, Banners.on_phone(Banners.spec(setup)), kit_of) }
+}
+
+text_of_game : Banners.K -> Str
+text_of_game = |k|
+	match k.status {
+		Loading(_) => "loading"
+		Ready => "${Banners.result(Kit.world(k))} ${k.fault}"
+		Failed(why) => "failed: ${why}"
+	}
+</script>
+
+<script public lang="roc">
+import core.Lens
+import Banners
+
+kit_of : Lens(Model, Banners.K)
+kit_of = Lens.new(|m| m.kit, |m, f| { ..m, kit: f(m.kit) })
+</script>
+
+<column width={Fill} height={Fill}>
+	<gpu-surface name="banners" height={Fill} />
+	<text id="status">{text_of_game(kit)}</text>
+</column>

@@ -1,0 +1,28 @@
+import Act
+import input.Binding
+import input.Context
+
+# A drag with the primary button is a box, which the gestures of the view make. `Add` keeps the
+# selection while it is held. `Keep` with a group key stores the selection in that group.
+play : Context(Act)
+play = Context.new("play")
+	Binding.cross(Act.Pan, { up: Key(KeyW), left: Key(KeyA), down: Key(KeyS), right: Key(KeyD) })
+	Binding.cross(Act.Pan, { up: Key(ArrowUp), left: Key(ArrowLeft), down: Key(ArrowDown), right: Key(ArrowRight) })
+	Binding.on(Act.Pan, Stick(Left))
+	Binding.on(Act.Zoom, Wheel)
+	Binding.cross(Act.Turn, { up: Key(KeyR), left: Key(KeyQ), down: Key(KeyF), right: Key(KeyE) })
+	Binding.on(Act.Turn, Stick(Right))
+	Binding.on(Act.Select, Button(Primary))
+	Binding.on(Act.Order, Button(Secondary))
+	Binding.on(Act.Add, Key(ShiftLeft))
+	Binding.on(Act.Stop, Key(KeyX)).pressed()
+	Binding.on(Act.Hold, Key(KeyH)).pressed()
+	Binding.on(Act.Line, Key(KeyZ)).pressed()
+	Binding.on(Act.Column, Key(KeyC)).pressed()
+	Binding.on(Act.Square, Key(KeyV)).pressed()
+	Binding.on(Act.Group1, Key(Digit1)).pressed()
+	Binding.on(Act.Group2, Key(Digit2)).pressed()
+	Binding.on(Act.Group3, Key(Digit3)).pressed()
+	Binding.on(Act.Group4, Key(Digit4)).pressed()
+	Binding.on(Act.Keep, Key(ControlLeft))
+	Binding.on(Act.Menu, Key(Escape)).pressed()

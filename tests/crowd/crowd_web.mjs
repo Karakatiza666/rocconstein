@@ -10,6 +10,7 @@ import http from 'node:http';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { copyProbe, copyChecks } from '../copies/web.mjs';
+import { pace } from '../pace.mjs';
 const [boink, wasm] = process.argv.slice(2, 4).map((f) => path.resolve(f));
 const FRAMES = Number(process.argv[4] ?? 450);
 const { browserEnv } = await import(path.join(boink, 'scripts/browser-env.mjs'));
@@ -69,21 +70,6 @@ function probe() {
     };
     return { exports: { ...x, frame } };
   };
-}
-// A real browser holds the next frame while the GPU is behind. The stand-in canvas does not, and
-// SwiftShader is slower than the frame rate under load, so the queue of frames would grow and the
-// readbacks would come late: the next frame waits for the work of the last submit.
-function pace() {
-  if (!window.GPUQueue) return;
-  let done = Promise.resolve();
-  const submit = GPUQueue.prototype.submit;
-  GPUQueue.prototype.submit = function (...a) {
-    const r = submit.apply(this, a);
-    done = this.onSubmittedWorkDone();
-    return r;
-  };
-  const next = window.requestAnimationFrame.bind(window);
-  window.requestAnimationFrame = (f) => next(() => done.then(() => next(f)));
 }
 // A small canvas: SwiftShader draws a frame faster, so the answers of the steps wait less.
 const W = 400, H = 300;

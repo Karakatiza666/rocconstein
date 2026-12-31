@@ -8,8 +8,9 @@
 ## | `Outline` | the items of a `.rocl` file as rows, and the item at a caret |
 ## | `Paint` | the colours of a text |
 ## | `Check` | the reports of `boink check` as problems |
+## | `Play` | the state of the game that runs beside the IDE, from the lines of `boink dev` |
 package
-	[Check, Document, Outline, Paint, Session]
+	[Check, Document, Outline, Paint, Play, Session]
 	{
 		core: "../../.tmp/roc-boink/packages/core/main.roc",
 		roc: "nightly-2026-12-28-23ebd0a",

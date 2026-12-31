@@ -1,6 +1,6 @@
 # The IDE of rocconstein
 
-A desktop app for the files of a game: a list of the sources and the assets, a code editor, an outline of the items, the problems, the world of a level, and a preview of assets. It is built with [Boink](https://github.com/Karakatiza666/roc-boink) on its DVUI platform.
+A desktop app for the files of a game: a list of the sources and the assets, a code editor, an outline of the items, the problems, the world of a level, and a preview of assets. It also starts and stops the game. It is built with [Boink](https://github.com/Karakatiza666/roc-boink) on its DVUI platform.
 
 ```sh
 ide/run.sh path/to/game     # builds the IDE the first time, and opens the folder
@@ -18,12 +18,14 @@ The world is drawn with the GPU, so the IDE needs a driver for Vulkan. Without o
 | --- | --- |
 | `session/` | the package of the documents, the selection and the history. It is pure, so its tests need no window |
 | `State.roc` | the model of the window, and what the window shows of it |
-| `Work.roc` | what reads and writes: files, `boink check`, the watch on the folder, the stored state |
+| `Work.roc` | what reads and writes: files, `boink check`, the game that runs, the watch on the folder, the stored state |
 | `Command.roc` | the list of all commands with their keys |
 | `Window.boink`, `ide.css` | the window |
 | `world/` | the package of the world panel: the camera, the handles, what a click hits, and the edit of a drag. It is pure too |
 | `World.boink`, `Scene.roc`, `Rows.roc` | the panel, its picture, and the run of the level with `roc` |
 | `Inspector.boink`, `world/Fields.roc` | the values of the selected item |
+| `Table.boink`, `world/Grid.roc` | the table view |
+| `Cells.roc` | what both ask about a value |
 | `Preview.boink`, `Previews.roc`, `Stands.roc` | the panel for an asset, what it reads from files, and what it draws with the GPU |
 | `Packs.roc` | loads the packs of the game into the library of `Scene.roc`, for both panels |
 | `preview/` | the package of the preview: what the panel is about, the bitmaps, the names in the packs and the facts of a shader. It is pure too |
@@ -34,6 +36,25 @@ The world is drawn with the GPU, so the IDE needs a driver for Vulkan. Without o
 - One history. Edits of the text and of a panel are steps of one history, over all files. It stays after a save. When the next step to undo is in a file that is not the active one, the first Ctrl+Z only shows it, and the second one takes it back.
 - No text is lost. A closed tab keeps its text. 400 ms after an edit, a copy of all unsaved text goes to the data folder of the app, and the next start offers it. A save first reads the file, and does not write over a change of another program.
 - Two windows on one folder share that copy, so the last one that writes it wins. Open a folder once.
+
+## Run and Stop
+
+Run (F5) starts `boink dev` in the folder of the game. A web game opens in your browser after its first good build, and a desktop game opens its own window. Stop (Shift+F5, or the same button) ends the game and its server.
+
+| The button | Meaning |
+| --- | --- |
+| Run | no game runs |
+| Stop (starts) | the first build runs |
+| Stop (runs) | the game runs |
+| Stop (failed) | the last build failed, or the game crashed. Repair the text and save |
+| Run (failed) | `boink dev` ended by itself. The line at the top says why |
+
+- The game takes only saved text. Run saves all files first. When a file cannot be saved, for example because another program changed it, the game does not start, and the line at the top names the file. After that, each save (Ctrl+S) goes to the game. An edit that is not saved does not.
+- F5 while the game runs starts no second server. It opens the page again.
+- The page has the first free port from 8788 to 8807. When all are in use, the line at the top says so.
+- The errors of a build are in the list of problems with their places. A crash of the game is there too. It has a place when it comes from `crash "text"` in a file of the game and the text is written there as a whole. Any other crash, such as an overflow, has no place, because Roc does not tell it.
+- When you close the window of a desktop game, the game is stopped.
+- The IDE ends the game when it opens another folder, when it ends, and also when it crashes. It stops no program that it did not start.
 
 ## The world
 
@@ -60,6 +81,24 @@ The panel shows the level of the active `.rocl` file: the constant with the type
 - The IDE does not have the code of the game, so it cannot ask how a `Kind` looks. A thing shows its own `Look`, else the shape of its body. A body of a kind has a color of that kind, and a thing with no shape is a dot with an arrow. The names of the kinds and of the items are beside them.
 - The level runs with the packages in the header of `app.roc` or `main.roc` beside it. `save` must be one of them.
 
+### A map of areas
+
+A file with the type `Areas(...)` shows as a map from above, x to the right and z down.
+
+| To | Do |
+| --- | --- |
+| select an area | click it, or its item in the outline or the text. It gets its points, its center line and its true edge |
+| move a point, or the whole area | drag the point, or the area between its points |
+| add a point | drag the small dot in the middle of a side |
+| remove a point | select it, then Alt+Delete or the button |
+| see the selected area, or the whole map | F6, `Go to` |
+| come nearer, move the map | turn the wheel, drag beside the areas |
+
+- The map follows during a drag, and the text and the file change once, at the drop. Only the numbers of that point change, and it is one step to undo. The running game takes the file, and undo gives it the old one.
+- An area in a `for`, and a point that is code, as `(x + 4, 30)`, have no handles. A sentence says which line to change.
+- With a fault, such as an outline that crosses itself, the panel shows the line and the file stays as it is, so the game keeps the last good map.
+- With unsaved text of yours in the same file, a drag changes the text and not the file.
+
 ## The inspector
 
 The panel below the world has the values in the text of the selected item, one row for each call.
@@ -78,9 +117,18 @@ The panel below the world has the values in the text of the selected item, one r
 - The names of the values come from the engine's calls, from the record, or from the prefab in the same file. Another call with more than one value has `1`, `2`, ...
 - When a value is wrong for the game, as 1.5 for a `U32`, the last good world stays and the sentence below it names the line.
 
+## The table view
+
+The tab `Table` (Ctrl+3) shows the items of the active `.rocl` file that call one name, such as all the `unit` of `Rule.unit({ .. })`, as rows. The buttons above choose the name. There is one column for each value: the fields of a record, as `hp` and `cost.food`, and the values of the calls after the first one, as `at.x`.
+
+- A cell is a field of the inspector. It writes only the bytes of its literal, and it is one step to undo.
+- A value that is code, as `&hall`, `10 * 6` or a list, is shown with its line. A click goes there.
+- A click on the name of a row selects the item.
+- A row with the name of a model of a pack, or an item that names one, shows the model below the grid, with its clips. See "The preview".
+
 ## The preview
 
-The panel shows the asset file that you click in the list, else the asset that the selected item names, as `Props.crate`, else the prefab that it calls.
+The panel shows the asset file that you click in the list, else the asset that the selected item names, as `Props.crate`, or that has its name, else the prefab that it calls.
 
 | Kind | What the panel shows |
 | --- | --- |

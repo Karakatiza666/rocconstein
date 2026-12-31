@@ -4,6 +4,7 @@ package
 	[Shaders]
 	{
 		anim: "../../packages/anim/main.roc",
+		areas: "../../packages/areas/main.roc",
 		cloth: "../../packages/cloth/main.roc",
 		crowd: "../../packages/crowd/main.roc",
 		cull: "../../packages/cull/main.roc",
@@ -18,5 +19,6 @@ package
 		stage: "../../packages/stage/main.roc",
 		terrain: "../../packages/terrain/main.roc",
 		text: "../../packages/text/main.roc",
+		troops: "../../packages/troops/main.roc",
 		roc: "nightly-2026-12-28-23ebd0a",
 	}

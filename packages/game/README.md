@@ -11,6 +11,7 @@ Physics worlds for a game of `core`. The parts are phases for `Game.Spec`.
 | `Mirror` | proxies of the bodies of one world in another |
 | `Stride` | acceleration, turning and speed of a walking character |
 | `Chase` | a camera behind a character that walls do not hide |
+| `Overhead` | a camera that looks down on the land: pan, zoom and turn, the point of the land under a pixel, and the entities in a box of the picture |
 | `Replay` | runs a game again from its inputs, with `Game.one` |
 | `Reload` | loads a save into a running game |
 | `Link` | the parts of a step, for a game that does not use `Loop` |

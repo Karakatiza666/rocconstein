@@ -24,6 +24,10 @@ Gizmo :: { lines : List(U8), width : F32 }.{
 	## bound too.
 	Handles : { pipeline : U64, empty : U64, records : U64 }
 
+	## Handles before the load. Nothing is drawn with them.
+	no_handles : Gizmo.Handles
+	no_handles = { pipeline: 0, empty: 0, records: 0 }
+
 	kit : Stage.Config -> Gfx.Kit
 	kit = |config| {
 		fit = Stage.fit_of(config, Debug, Premultiplied)
@@ -150,7 +154,7 @@ Gizmo :: { lines : List(U8), width : F32 }.{
 	draw : Stage, Gizmo.Handles, Gizmo -> Stage
 	draw = |stage, set, g| {
 		n = g.count()
-		if n == 0 {
+		if n == 0 or set.pipeline == 0 {
 			stage
 		} else {
 			(s1, room) = stage.room(32, |b| b.list(g.lines))
@@ -275,6 +279,7 @@ expect {
 	starts = List.repeat(0.U64, list.len() // 4).map_with_index(|_, i| 4 * i)
 	starts.count_if(|at| list.sublist({ start: at, len: item.len() }) == item) == 1
 		and Gizmo.draw(start, set, Gizmo.new(3)).finish().stats().items == 0
+		and Gizmo.draw(start, Gizmo.no_handles, Gizmo.new(3).axes(at_rest, 1)).finish().stats().items == 0
 }
 
 # Lines that do not fit are dropped as a whole.

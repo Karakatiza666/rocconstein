@@ -4,15 +4,18 @@ import dvui.Dvui
 import dvui.Theme
 import session.Check
 import session.Outline
+import session.Play
 import session.Session
 import "ide.css" as css : Str
 import world.Fields
+import world.Grid
 import Command
 import Inspector
 import Preview
 import Previews
 import Scene
 import State
+import Table
 import Work
 import World
 
@@ -24,11 +27,14 @@ Model : {
 	lost : List(State.Lost),
 	check : State.Progress,
 	others : List(Check.Report),
+	play : Play,
+	faults : List(Check.Report),
 	panes : State.Panes,
 	side : Str,
 	world : Scene.World,
 	outline : List(Outline.Row),
 	fields : Fields,
+	grid : Grid.State,
 	preview : Previews.State,
 	packs : State.Packs,
 	message : Str,
@@ -72,8 +78,11 @@ part = |event| F64.from_str(event) ?? 0.5
 	<boink:key event="shortcut" keys="f8" on={|_, ctx| model = press!("f8", model, ctx)} />
 	<boink:key event="shortcut" keys="shift+f8" on={|_, ctx| model = press!("shift+f8", model, ctx)} />
 	<boink:key event="shortcut" keys="f9" on={|_, ctx| model = press!("f9", model, ctx)} />
+	<boink:key event="shortcut" keys="f5" on={|_, ctx| model = press!("f5", model, ctx)} />
+	<boink:key event="shortcut" keys="shift+f5" on={|_, ctx| model = press!("shift+f5", model, ctx)} />
 	<boink:key event="shortcut" keys="ctrl+1" on={|_, ctx| model = press!("ctrl+1", model, ctx)} />
 	<boink:key event="shortcut" keys="ctrl+2" on={|_, ctx| model = press!("ctrl+2", model, ctx)} />
+	<boink:key event="shortcut" keys="ctrl+3" on={|_, ctx| model = press!("ctrl+3", model, ctx)} />
 	<boink:window event="quit" on={|_, ctx| Work.keep_now!(model, ctx)} />
 	<boink:effect key={State.outline_key(session)} at={outline} run={|_, rows| {
 		rows.write!(|_| State.outline(session))
@@ -83,6 +92,9 @@ part = |event| F64.from_str(event) ?? 0.5
 	{#if root != "" and State.kept_key(session, panes, side, lost) != stored}
 		<boink:every ms="400" on={|_, ctx| Work.keep!(ctx)} />
 	{/if}
+	{#if world.plan.is_waiting()}
+		<boink:every ms="10" on={|_, ctx| Work.save_map!(ctx)} />
+	{/if}
 	<column class="panel">
 		<row class="bar">
 			<button id="open" tooltip={Command.hint(OpenFolder)} onclick={|_, ctx| model = Work.run!(OpenFolder, model, ctx)}>{Command.name(OpenFolder)}</button>
@@ -90,6 +102,7 @@ part = |event| F64.from_str(event) ?? 0.5
 			<button id="undo" tooltip={Command.hint(Undo)} onclick={|_, ctx| model = tool!(Undo, model, ctx)}>{Command.name(Undo)}</button>
 			<button id="redo" tooltip={Command.hint(Redo)} onclick={|_, ctx| model = tool!(Redo, model, ctx)}>{Command.name(Redo)}</button>
 			<button id="check" tooltip={Command.hint(Check)} onclick={|_, ctx| model = tool!(Check, model, ctx)}>{Command.name(Check)}</button>
+			<button id="run" class:active={play.is_on()} tooltip={Command.hint(if (play.is_on()) Stop else Run)} onclick={|_, ctx| model = tool!(if (model.play.is_on()) Stop else Run, model, ctx)}>{play.label()}</button>
 			<label id="message" class="message" wrap="ellipsis">{message}</label>
 		</row>
 		{#if !lost.is_empty()}
@@ -167,20 +180,24 @@ part = |event| F64.from_str(event) ?? 0.5
 						<row id="sides" class="tabs">
 							<row class="tab" class:active={side == "world"}><button id="show-world" onclick={|_, ctx| model = Work.run!(ShowWorld, model, ctx)}>World</button></row>
 							<row class="tab" class:active={side == "preview"}><button id="show-preview" onclick={|_, ctx| model = Work.run!(ShowPreview, model, ctx)}>Preview</button></row>
+							<row class="tab" class:active={side == "table"}><button id="show-table" onclick={|_, ctx| model = Work.run!(ShowTable, model, ctx)}>Table</button></row>
 						</row>
-						{#if side == "preview"}
+						{#if side == "table"}
+							<Table bind:session={session} bind:grid={grid} />
+						{/if}
+						{#if side == "preview" or (side == "table" and State.target(preview, session, packs) != Nothing)}
 							<Preview bind:session={session} bind:preview={preview} bind:world={world} bind:packs={packs} bind:others={others} bind:root={root} />
 						{/if}
-						<World bind:session={session} bind:world={world} bind:side={side} bind:root={root} />
+						<World bind:session={session} bind:world={world} bind:side={side} bind:root={root} bind:preview={preview} bind:packs={packs} />
 					</column>
 				</split>
 			</split>
 			<row class="below">
 				<column class="panel side problems">
-					<label id="summary" class="title">{State.summary(session, others, check)}</label>
+					<label id="summary" class="title">{State.summary(session, others, faults, check)}</label>
 					<scroll axis="y">
 						<column id="problems" class="list">
-							{#each State.problems(session, others) as problem (problem.key)}
+							{#each State.problems(session, others, faults) as problem (problem.key)}
 								<row class="line problem" class:broken={problem.is_error} class:old={problem.is_old} tooltip={problem.message} onclick={|_, ctx| Work.go_to!(problem, ctx)}><label>{State.problem_text(problem)}</label></row>
 							{/each}
 						</column>

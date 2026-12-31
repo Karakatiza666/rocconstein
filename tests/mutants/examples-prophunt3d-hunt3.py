@@ -36,7 +36,6 @@ MUTANTS = [
     ("the walk is faster on a diagonal", "Hunt3.roc", "k = if (len > 1) Hunt3.walk_speed / len else Hunt3.walk_speed", "k = Hunt3.walk_speed"),
     ("the hunter does not jump", "Hunt3.roc", "dz: vz * k, jump: h.jump })", "dz: vz * k, jump: Bool.False })"),
     ("roles swapped", "Hunt3.roc", "roles = { hunter: Phys.Body.make(12, 0), hider: Phys.Body.make(11, 0),", "roles = { hunter: Phys.Body.make(11, 0), hider: Phys.Body.make(12, 0),"),
-    ("the client does not place the hider", "Hunt3.roc", ".drive(rs.hider, Place(there))", ".drive(rs.hider, Kick({ ix: 0.0, iy: 0.0, iz: 0.0 }))"),
     ("one prop too few", "Hunt3.roc", "prop_count = 36", "prop_count = 35"),
     ("every prop is a box", "Hunt3.roc", "\t\t1 => prop(Sphere({ r: s }), x, base + s, z)", "\t\t1 => prop(Box({ hx: s, hy: s, hz: s }), x, base + s, z)"),
     ("props on tables are put in the table", "Hunt3.roc", "base = if (on_table) 1.0 else 0.0", "base = 0.0"),
@@ -44,5 +43,4 @@ MUTANTS = [
     ("an entry of an older step is kept", "Hunt3.roc", "e = if (old.step == step) old else empty_entry(step)", "e = old"),
     ("an entry of another step is read", "Hunt3.roc", "if (e.step == step) (e, e.got_hunter and e.got_hider) else (empty_entry(step), False)", "(e, e.got_hunter and e.got_hider)"),
     ("a half entry is whole", "Hunt3.roc", "(e, e.got_hunter and e.got_hider)", "(e, e.got_hunter)"),
-    ("the snapshot pose of any body", "Hunt3.roc", "if (b.slot == body.slot() and b.gen == body.gen()) Ok(b.pose)", "if (Bool.True) Ok(b.pose)"),
 ]

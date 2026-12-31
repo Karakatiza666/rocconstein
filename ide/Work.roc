@@ -9,6 +9,7 @@ import pf.Process
 import pf.Task
 import preview.Target
 import session.Check
+import session.Play
 import session.Session
 import Command
 import Packs
@@ -60,8 +61,22 @@ Work :: [].{
 				ctx.latest!("check", check!)
 				s
 			}
+			Run => {
+				# One key: a second Run cannot start a second server.
+				if s.play.is_on() {
+					ctx.run!(show_page!)
+				} else {
+					ctx.first!("play", play!)
+				}
+				s
+			}
+			Stop => {
+				ctx.cancel!("play")
+				if (s.play.is_on()) stopped(s) else s
+			}
 			ShowWorld => { ..s, side: "world" }
 			ShowPreview => { ..s, side: "preview" }
+			ShowTable => { ..s, side: "table" }
 		}
 	}
 
@@ -94,6 +109,21 @@ Work :: [].{
 	## Brings back the unsaved texts of the last run.
 	restore! : Ctx(State.Model) => {}
 	restore! = |ctx| ctx.run!(restore_lost!)
+
+	## Writes the file of the map after a drag, for the game that runs. No check runs: the panel and the game
+	## tell the faults of a map, and a check of the whole game would slow the picture down.
+	save_map! : Ctx(State.Model) => {}
+	save_map! = |ctx|
+		ctx.first!(
+			"save map",
+			|io| {
+				(path, saves) = io.read!(|s| (s.world.plan.path, s.world.plan.saves))
+				_ = save_files!(io, [path])?
+				# The last write: the block of the timer goes, and this task with it.
+				io.write!(|s| { ..s, world: { ..s.world, plan: s.world.plan.ended(saves) } })
+				Ok({})
+			},
+		)
 
 	## Stores the unsaved texts and the layout.
 	keep! : Ctx(State.Model) => {}
@@ -151,6 +181,8 @@ open_root! = |io, given| {
 	root = if (given.ends_with("/") and given != "/") given.drop_suffix("/") else given
 	# The texts of the folder that was open are stored before it goes.
 	store!(io)?
+	# The game of that folder ends.
+	io.cancel!("play")
 	found = scan!(io, root)?
 	kept = io.load!(kept_of(root)) ?? State.kept(State.new({}))
 	layout = kept.layout
@@ -265,6 +297,15 @@ with_file = |s, path, bytes| {
 # Writes files, then runs the check. It never writes over a change that the author has not seen.
 save! : Io(State.Model), List(Str) => Try({}, [Canceled])
 save! = |io, paths| {
+	if save_files!(io, paths)? {
+		io.latest!("check", check!)
+	}
+	Ok({})
+}
+
+# Whether a file was written.
+save_files! : Io(State.Model), List(Str) => Try(Bool, [Canceled])
+save_files! = |io, paths| {
 	saved = io.exclusive!(
 		"save ${io.read!(|s| s.root)}",
 		|c| {
@@ -279,14 +320,13 @@ save! = |io, paths| {
 		Ok(count) => {
 			if count > 0 {
 				store!(io)?
-				io.latest!("check", check!)
 			}
-			Ok({})
+			Ok(count > 0)
 		}
 		Err(Canceled) => Err(Canceled)
 		Err(Failed(e)) => {
 			say!(io, "Nothing was saved: ${e}")
-			Ok({})
+			Ok(False)
 		}
 	}
 }
@@ -423,13 +463,11 @@ reread! = |io, root, path| {
 
 check! : Io(State.Model) => Try({}, [Canceled])
 check! = |io| {
-	boink = Desktop.env!(io, "BOINK") ?? "boink"
-	roc = Desktop.env!(io, "ROC").map_ok(|path| ["--roc=${path}"]) ?? []
-	root = io.read!(|s| s.root)
+	cmd = boink!(io, ["check"])
 	# The check reads the disk, so its places belong to the texts there.
 	seen = io.read!(|s| s.session.documents().map(|d| { path: d.path, text: d.disk }))
 	io.write!(|s| { ..s, check: Running })
-	match Process.run!(io, { program: boink, args: ["check"].concat(roc), cwd: root }) {
+	match Process.run!(io, cmd) {
 		Ok(output) => {
 			reports = Check.reports(Str.from_utf8_lossy(output.stderr).concat(Str.from_utf8_lossy(output.stdout)))
 			io.write!(
@@ -448,24 +486,141 @@ check! = |io| {
 		}
 		Err(Canceled) => Err(Canceled)
 		Err(e) => {
-			reason = match e {
-				NotFound(_) => "${boink} is not in PATH (set BOINK)"
-				Denied(path) => "${path} is not a program"
-				ProcessIo(text) => text
-				TooLarge(_) => "its output is too large"
-				Canceled => "canceled"
-			}
-			io.write!(|s| { ..s, check: NotStarted(reason) })
+			io.write!(|s| { ..s, check: NotStarted(why_not(cmd, e)) })
 			Ok({})
 		}
 	}
 }
+
+# `boink` with these arguments, in the folder of the game.
+boink! : Io(State.Model), List(Str) => Process.Cmd
+boink! = |io, args| {
+	program: Desktop.env!(io, "BOINK") ?? "boink",
+	args: args.concat(Desktop.env!(io, "ROC").map_ok(|path| ["--roc=${path}"]) ?? []),
+	cwd: io.read!(|s| s.root),
+}
+
+why_not : Process.Cmd, Process.Err -> Str
+why_not = |cmd, e|
+	match e {
+		NotFound(_) => "${cmd.program} is not in PATH (set BOINK)"
+		Denied(path) => "${path} is not a program"
+		ProcessIo(text) => text
+		TooLarge(_) => "its output is too large"
+		Canceled => "canceled"
+	}
 
 place_of : Check.Report -> { line : U64, col : U64, len : U64, kind : [Error, Warning, Info], message : Str }
 place_of = |r| { line: r.line, col: r.col, len: r.len, kind: if (r.is_error) Error else Warning, message: "${r.title}: ${r.text}" }
 
 last_line : List(U8) -> Str
 last_line = |output| Str.from_utf8_lossy(output).trim().split_on("\n").last() ?? ""
+
+# ---------------------------------------------------------------- the game that runs
+
+# Saves all, and runs `boink dev` until Stop, or until it ends by itself. The game takes its text from
+# the disk, so a file that is not saved would show the author another game than the editor.
+play! : Io(State.Model) => Try({}, [Canceled])
+play! = |io| {
+	if io.read!(|s| s.root) == "" {
+		say!(io, "Open the folder of a game to run it")
+		return Ok({})
+	}
+	save!(io, io.read!(|s| s.session.unsaved().map(|d| d.path)))?
+	if !io.read!(|s| s.session.unsaved().is_empty()) {
+		io.write!(|s| { ..s, message: "The game did not start. ${s.message}" })
+		return Ok({})
+	}
+	io.write!(|s| { ..s, play: Play.started, faults: [], message: "The game starts" })
+	cmd = boink!(io, ["dev", "--stdio"])
+	match Process.spawn!(io, cmd) {
+		Ok(server) => follow!(io, server)
+		Err(Canceled) => Err(Canceled)
+		Err(e) => {
+			io.write!(|s| { ..s, play: Play.started.ended().0, message: "The game did not start: ${why_not(cmd, e)}" })
+			Ok({})
+		}
+	}
+}
+
+# Reads what the server says. The end of this task ends the server.
+follow! : Io(State.Model), Process.Proc => Try({}, [Canceled])
+follow! = |io, server| {
+	while True {
+		match server.read_line!(io) {
+			Ok(line) => {
+				(play, news) = io.read!(|s| s.play).read(line)
+				io.write!(|s| { ..s, play })
+				match news {
+					Nothing => {}
+					Packed => io.latest!("packs", Packs.load!)
+					Built({ reports, is_good, open }) => {
+						io.write!(|s| { ..s, faults: if (is_good) [] else reports, message: if (is_good) "The game has the saved text" else "The game did not build. It keeps the last good build" })
+						if is_good {
+							io.latest!("packs", Packs.load!)
+						}
+						# Not in this task: the opener can run as long as the browser does.
+						if open != "" {
+							io.run!(show_page!)
+						}
+					}
+					Crashed(text) => {
+						report = Play.report(text, sources!(io)?)
+						io.write!(|s| { ..s, faults: s.faults.append(report), message: "The game crashed: ${text}" })
+					}
+					Closed => {
+						io.write!(stopped)
+						return Ok({})
+					}
+				}
+			}
+			Err(Canceled) => return Err(Canceled)
+			Err(_) => {
+				(play, reason) = io.read!(|s| s.play).ended()
+				io.write!(|s| { ..s, play, message: "The game ended: ${if (reason == "") "boink dev gives no reason" else reason}" })
+				return Ok({})
+			}
+		}
+	}
+}
+
+stopped : State.Model -> State.Model
+stopped = |s| { ..s, play: Play.stopped, faults: [], message: "The game is stopped" }
+
+# Opens the page of the game in the browser. A desktop game has a window and no page.
+show_page! : Io(State.Model) => Try({}, [Canceled])
+show_page! = |io| {
+	play = io.read!(|s| s.play)
+	if play.good == 0 or !Play.is_web(play.page) {
+		return Ok({})
+	}
+	match Desktop.open!(io, play.page) {
+		Ok({}) => Ok({})
+		Err(Canceled) => Err(Canceled)
+		Err(OpenFailed(e)) => {
+			say!(io, "The browser did not open: ${e}. The game is at ${play.page}")
+			Ok({})
+		}
+	}
+}
+
+# The code and the levels of the game, as the server has them.
+sources! : Io(State.Model) => Try(List({ path : Str, text : Str }), [Canceled])
+sources! = |io| {
+	(root, files) = io.read!(|s| (s.root, s.files.keep_if(|f| f.ends_with(".roc") or f.ends_with(".rocl"))))
+	var $texts = []
+	for path in files {
+		match File.read!(io, join_path(root, path)) {
+			Ok(bytes) => {
+				$texts = $texts.append({ path, text: Str.from_utf8_lossy(bytes) })
+			}
+			Err(Canceled) => return Err(Canceled)
+			# It is gone since the build.
+			Err(_) => {}
+		}
+	}
+	Ok($texts)
+}
 
 # ---------------------------------------------------------------- the stored state
 
@@ -508,7 +663,7 @@ go_to_problem! = |io, way| {
 	(problems, active, at) = io.read!(
 		|s| {
 			d = s.session.active()
-			(State.problems(s.session, s.others), s.session.active_path(), d.map_ok(|doc| doc.position(doc.selection.caret)) ?? { line: 0, col: 0 })
+			(State.problems(s.session, s.others, s.faults), s.session.active_path(), d.map_ok(|doc| doc.position(doc.selection.caret)) ?? { line: 0, col: 0 })
 		},
 	)
 	is_after = |p| p.line > at.line or (p.line == at.line and p.col > at.col)

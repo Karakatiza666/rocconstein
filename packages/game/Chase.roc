@@ -169,6 +169,9 @@ expect {
 	near(open.far, 0.2) and near(open.up, 2.8) and near(roof.up, 1.1)
 }
 
+# A wall that touches the character does not push the camera into the head.
+expect after([ground, wall(-0.35, 8)], 0, 300).far >= Chase.tuning.near
+
 # A look from below goes to the ground and not through it.
 expect after([ground], 0.4, 200).far < 4
 

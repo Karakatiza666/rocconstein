@@ -9,6 +9,7 @@ import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { copyProbe, copyChecks } from '../copies/web.mjs';
+import { pace } from '../pace.mjs';
 const [boink, wasm] = process.argv.slice(2, 4).map((f) => path.resolve(f));
 const FRAMES = Number(process.argv[4] ?? 300);
 const { browserEnv } = await import(path.join(boink, 'scripts/browser-env.mjs'));
@@ -31,19 +32,6 @@ const server = http.createServer((req, res) => {
   }
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
-// SwiftShader runs the fluid slower than a headless page asks for frames; without this the GPU
-// queue grows and a read of the canvas waits for all of it. The next frame waits for the work of
-// the last one.
-function pace() {
-  let done = Promise.resolve();
-  const submit = GPUQueue.prototype.submit;
-  GPUQueue.prototype.submit = function (...a) {
-    submit.apply(this, a);
-    done = this.onSubmittedWorkDone();
-  };
-  const raf = window.requestAnimationFrame.bind(window);
-  window.requestAnimationFrame = (f) => raf((t) => done.then(() => f(t)));
-}
 function probe() {
   const p = (window.probe = { turns: 0, allocs: [], ops: new Set(), places: new Set(), lens: [] });
   const real = WebAssembly.instantiate;

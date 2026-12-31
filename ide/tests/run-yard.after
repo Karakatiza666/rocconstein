@@ -1,0 +1,2 @@
+[ "$(wc -l < .opened)" = 1 ]
+grep -q 'at(5, 4, 0)' Yard.rocl

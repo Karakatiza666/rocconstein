@@ -191,13 +191,18 @@ Speakers :: {
 	## The news of the cues: each new one plays once, and one that a rollback took back stops.
 	## A cue whose clip is not loaded is silent.
 	take : Speakers, Library, Cues(c) -> Speakers where [c.sound : c -> Speakers.Say]
-	take = |s, lib, cues|
+	take = |s, lib, cues| s.take_with(lib, cues, |cue| cue.sound())
+
+	## `take` with the sounds in a function of their own. The rules of the game then have only
+	## the names of the cues, and a server or a test needs no pack of sounds.
+	take_with : Speakers, Library, Cues(c), (c -> Speakers.Say) -> Speakers
+	take_with = |s, lib, cues, sound_of|
 		cues.fold(
 			s,
 			|acc, news|
 				match news {
 					Start({ id, tick, what }) =>
-						match what.sound() {
+						match sound_of(what) {
 							Quiet => acc
 							Say(sound, place) => start_cue(acc, lib, cue_key(id), sound, place, tick)
 						}

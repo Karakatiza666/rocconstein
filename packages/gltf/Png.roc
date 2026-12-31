@@ -95,6 +95,25 @@ Png :: [].{
 		}
 	}
 
+	## The colour of a PNG whose pixels are all equal, with r in the low byte. Such a file is small for
+	## its size, so other files are not decoded. `None` also for a JPEG.
+	one_colour : List(U8) -> Try(U32, [None])
+	one_colour = |bytes| {
+		{ width, height, kind } = Png.size(bytes).map_err(|_| None)?
+		if kind == Jpeg or bytes.len() > 400 + width * height // 125 {
+			return Err(None)
+		}
+		{ rgba, .. } = Png.decode(bytes).map_err(|_| None)?
+		var $at = 4.U64
+		while $at < rgba.len() {
+			if byte(rgba, $at) != byte(rgba, $at - 4) {
+				return Err(None)
+			}
+			$at = $at + 1
+		}
+		U32.from_le_bytes(rgba, 0).map_err(|_| None)
+	}
+
 	## A PNG file with 8 bits for each channel and alpha.
 	encode : Png.Pixels -> List(U8)
 	encode = |{ width, height, rgba }| {
@@ -444,3 +463,10 @@ expect {
 # No cut PNG passes.
 is_refused_cut : List(U8) -> Bool
 is_refused_cut = |whole| whole.map_with_index(|_, n| Png.check(whole.take_first(n)).is_err()).all(|is_refused| is_refused)
+
+# A picture of one colour, one with another last pixel, and a file that is too large to be one.
+expect {
+	flat = |last| Png.encode({ width: 9, height: 5, rgba: List.repeat([1, 2, 3, 4], 44).join().concat([1, 2, 3, last]) })
+	Png.one_colour(flat(4)) == Ok(0x0403_0201) and Png.one_colour(flat(5)) == Err(None)
+		and Png.one_colour(flat(4).concat(List.repeat(0, 400))) == Err(None) and Png.one_colour([0xFF, 0xD8, 0xFF, 0xC0, 0, 17, 8, 0, 1, 0, 1, 3]) == Err(None)
+}

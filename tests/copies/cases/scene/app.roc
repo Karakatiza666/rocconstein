@@ -24,6 +24,7 @@ import save.Save
 import scene.Do
 import scene.Level
 import scene.Ref
+import scene.Table
 import scene.Thing
 import Depot
 import Kind
@@ -35,43 +36,56 @@ import Kind
 # | 0 | depot | a step of the depot: `n` guards run one plan and send events and cues, and eight crates have bodies from the rows of the level |
 # | 1 | enter | the whole level of `n` things into a list, with a moved origin |
 # | 2 | poses | the pose of a resolved reference, `n` times |
+# | 3 | table | each row of a table of `n` rows by its number |
 
-Model : { depot : Game.State(W, {}, Event, Cue), events : List(Phys.Event), now : U64, city : Level.Built(Kind), sheet : List(F32), post : Ref, n : U64 }
+Model : { depot : Game.State(W, {}, Event, Cue), events : List(Phys.Event), now : U64, city : Level.Built(Kind), sheet : List(F32), post : Ref, rules : Table.Built(U64), n : U64 }
 
 main : App(Model)
-main = App.{ cases: 3, init, turn }
+main = App.{ cases: 4, init, turn }
 
 init : U64, U64 -> Model
 init = |case, n| {
 	posts = Thing.spawn(Kind.Post).named(Depot.names.post).copies(if (case == 0) 1 else n - 1, (1, 0, 0))
 	city = Level.new({}).things([posts]).build()
 	last = Depot.post(if (case == 0) 0 else n - 2)
-	{ depot: Game.start(depot_spec, begin(if (case == 0) n else 2)), events: List.with_capacity(1024), now: 1000000000, city, sheet: List.with_capacity(n), post: last.found(city.slot(last)), n }
+	{ depot: Game.start(depot_spec, begin(if (case == 0) n else 2)), events: List.with_capacity(1024), now: 1000000000, city, sheet: List.with_capacity(n), post: last.found(city.slot(last)), rules: Table.new({}).add(List.repeat(Table.row(3), n)).build(), n }
 }
 
 turn : Model, U64 -> Model
-turn = |{ depot, events, now, city, sheet, post, n }, case| match case {
+turn = |{ depot, events, now, city, sheet, post, rules, n }, case| match case {
 	0 => {
 		now2 = now + depot_spec.step_ns
 		(g, x) = Game.step(depot_spec, depot, { now_ns: now2, first: {}, later: {} }, Loop.lend({}, {}, Vsync, {}, events))
-		{ depot: Game.sent(g), events: x.events, now: now2, city, sheet, post, n }
+		{ depot: Game.sent(g), events: x.events, now: now2, city, sheet, post, rules, n }
 	}
 	1 => {
 		sheet2 = city.placed({ ..Phys.identity, x: 5 }).enter_all(sheet.clear(), |l, row, _| l.append(row.at.x))
 		if sheet2.len() != n {
 			crash "enter: not every row came"
 		}
-		{ depot, events, now, city, sheet: sheet2, post, n }
+		{ depot, events, now, city, sheet: sheet2, post, rules, n }
 	}
-	_ => {
+	2 => {
 		var $l = sheet.clear()
 		var $i = 0.U64
 		while $i < n {
 			$l = $l.append(city.pose(post).x)
 			$i = $i + 1
 		}
-		{ depot, events, now, city, sheet: $l, post, n }
+		{ depot, events, now, city, sheet: $l, post, rules, n }
 	}
+	_ => { depot, events, now, city, sheet: read_table(sheet.clear(), rules), post, rules, n }
+}
+
+read_table : List(F32), Table.Built(U64) -> List(F32)
+read_table = |sheet, rules| {
+	var $l = sheet
+	var $i = 0.U64
+	while $i < rules.len() {
+		$l = $l.append(rules.get($i).map_ok(|x| x.value.to_f32()) ?? 0)
+		$i = $i + 1
+	}
+	$l
 }
 
 # ------------------------------------------------------------ the depot

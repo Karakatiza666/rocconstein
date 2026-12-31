@@ -1,5 +1,6 @@
 app [Model, main] {
 	anim: "../packages/anim/main.roc",
+	areas: "../packages/areas/main.roc",
 	assets: "../packages/assets/main.roc",
 	core: "../.tmp/roc-boink/packages/core/main.roc",
 	draw: "../packages/draw/main.roc",

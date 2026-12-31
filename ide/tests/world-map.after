@@ -1,0 +1,2 @@
+# Only the two numbers of the point are other ones.
+diff <(sed 's/\[(236, 236), /[(241, 241), /' .Field.rocl) Field.rocl

@@ -35,17 +35,13 @@ Draw :: [].{
 	no_handles : Draw.Handles
 	no_handles = { world: 0, over: 0, group: 0, records: 0, pictures: 0, fields: 0, cells: 0, book: Book.empty }
 
-	## The objects to make for a book: two pipelines, the cells, the inks and the empty pages.
+	## The objects to make for a book: two pipelines, the cells, the inks and the empty pages. A book
+	## with no picture has one texel in place of the page of 4 MB.
 	kit : Stage.Config, Book.Built -> Gfx.Kit
 	kit = |config, built| {
 		page = |layers, format| {
-			size: Fixed({ width: built.page, height: built.page }),
-			layers,
-			mips: 1,
-			samples: 1,
-			format,
-			usage: [Sampled, CopyDst],
-			data: [],
+			side = if (layers == 0) 1 else built.page
+			{ size: Fixed({ width: side, height: side }), layers: layers.max(1), mips: 1, samples: 1, format, usage: [Sampled, CopyDst], data: [] }
 		}
 		buffer = |data| { size: data.len(), usage: [Storage, CopyDst], data }
 		{
@@ -491,10 +487,13 @@ expect {
 # The kit.
 
 expect {
-	kit = Draw.kit(Stage.solid, { ..sample, first_cells: [1, 2, 3, 4] })
+	kit = Draw.kit(Stage.solid, { ..sample, picture_layers: 1, first_cells: [1, 2, 3, 4] })
 	sizes = kit.textures.map(|t| (t.size, t.layers, t.format))
 	sizes == [(Fixed({ width: 1024, height: 1024 }), 1, Rgba8), (Fixed({ width: 1024, height: 1024 }), 1, R8)] and kit.buffers.map(|b| b.data) == [[1, 2, 3, 4], sample.book.inks()] and kit.buffers.all(|b| b.size == b.data.len()) and kit.groups.map(|g| (g.group, g.entries.len())) == [(1, Draw.page_slots.len())]
 }
+
+# A book with no picture has one texel in place of their page. The page of its letters is whole.
+expect Draw.kit(Stage.solid, { ..sample, picture_layers: 0 }).textures.map(|t| (t.size, t.layers)) == [(Fixed({ width: 1, height: 1 }), 1), (Fixed({ width: 1024, height: 1024 }), 1)]
 
 # A sprite tests the depth of the world and does not write it. `Over` has no depth.
 expect {

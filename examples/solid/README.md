@@ -20,8 +20,8 @@ Besides the stores, the frame draws:
 | `Pen.disc` | a red disc in the screen layer, over the 3D picture |
 
 The camera stands still at (0, 1, 10) and looks at (0, 1, 0). The light is a sun and an ambient
-light, with no shadows. A second task makes the buffers and bind groups of the stream and the
-flag, and writes them into the world.
+light, with no shadows. `objects` of the spec makes the buffers and bind groups of the stream
+and the flag.
 
 ## What it needs
 

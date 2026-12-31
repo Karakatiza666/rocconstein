@@ -1,0 +1,31 @@
+import Ground
+import Rules
+import scene.Table
+
+# `Start` has shares of the side of the map. Every start gets the same hills by point symmetry.
+maps : Table(Ground.Row)
+maps = Table.new({})
+	fords = Ground.map({ side: 512, seed: 7 })
+		Ground.of(Hills({ height: 24, scale: 90, steep: 0.6 }))
+		Ground.of(Water({ level: 3 }))
+		Ground.of(Woods({ share: 14, clump: 30 }))
+		Ground.of(Mines({ what: Gold, each_start: 2, near: 60, far: 120 }))
+		Ground.of(Mines({ what: Iron, each_start: 2, near: 50, far: 140 }))
+		Ground.of(Mines({ what: Coal, each_start: 1, near: 50, far: 140 }))
+		for (x, z) in [(0.15, 0.2), (0.85, 0.8)]
+			Ground.of(Start({ x, z }))
+				Ground.of(Stock({ food: 2000, wood: 2500, stone: 2000, gold: 1000, iron: 500, coal: 500 }))
+				Ground.of(Units({ who: Rules.names.peasant, count: 18 }))
+	heath = Ground.map({ side: 256, seed: 0 })
+		Ground.of(Hills({ height: 8, scale: 40, steep: 0.3 }))
+		Ground.of(Woods({ share: 22, clump: 20 }))
+		Ground.of(Mines({ what: Gold, each_start: 1, near: 30, far: 70 }))
+		Ground.of(Mines({ what: Iron, each_start: 1, near: 30, far: 70 }))
+		Ground.of(Mines({ what: Coal, each_start: 1, near: 30, far: 70 }))
+		for (x, z) in [(0.2, 0.2), (0.8, 0.8), (0.2, 0.8), (0.8, 0.2)]
+			Ground.of(Start({ x, z }))
+				Ground.of(Stock({ food: 3000, wood: 3000, stone: 2500, gold: 1500, iron: 800, coal: 800 }))
+				Ground.of(Units({ who: Rules.names.peasant, count: 18 }))
+
+built : Table.Built(Ground.Row)
+built = Ground.checked(maps.build(), Rules.built)

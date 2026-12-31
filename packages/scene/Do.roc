@@ -90,6 +90,22 @@ Do(a) :: { op : Do.Op(a), line : U32 }.{
 		{ op, line: d.line }
 	}
 
+	## The same plan, when `f` accepts each action. It stops at the line of the first one that it
+	## does not accept, so that a plan of a `.rocl` file can be checked in a constant.
+	checked : Do(a), (a -> Try({}, Str)) -> Do(a)
+	checked = |d, f| {
+		_ = match d.op {
+			Act(a) =>
+				match f(a) {
+					Ok({}) => {}
+					Err(why) => crash "${place(d.line)}${why}"
+				}
+			Wait(_) => {}
+			Seq(l) | First(l) | Loop(l) => l.map(|step| step.checked(f)).fold({}, |_, _| {})
+		}
+		d
+	}
+
 	## The plan as rows. Each row knows where to go when it is done and when it fails, so a step
 	## of the game walks no tree.
 	build : Do(a) -> Do.Plan(a)
@@ -302,6 +318,8 @@ expect words(
 	),
 	61,
 ).keep_if(|l| !l.is_empty()) == [["a!", "b!"]]
+
+expect Do.seq({}).own(3, say("a")).checked(|_| Ok({})).build().rows.len() == 3
 
 # `map` keeps the tree and the waits.
 expect {

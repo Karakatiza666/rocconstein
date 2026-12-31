@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Stands in for the browser of the author. With IDE_PAGE the page opens in a headless Chromium (page.mjs).
+echo "$1" >> "$IDE_GAME/.opened"
+# It can run as long as the browser does, so the IDE must not wait for it.
+[ -n "${IDE_PAGE:-}" ] || exec sleep 8
+"$IDE_NODE" "$(dirname "$0")/../page.mjs" "$1" "$IDE_GAME/.page" < /dev/null > "$IDE_GAME/.page.log" 2>&1 &

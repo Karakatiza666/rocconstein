@@ -1,15 +1,6 @@
 // The prelude of `stage`, part 2: the lights. Only the world phases of `Direct` and `Hdr` have
 // the bindings 1 to 3, so other pipelines must not use `lit`, `sun_shadow` or `light_surface`.
 // Lit.roc writes the block.
-struct Lamp {
-  // Relative to the eye. w: the range.
-  at : vec4<f32>,
-  // w: the cosine of the outer angle, -2 for a lamp that shines in all directions.
-  colour : vec4<f32>,
-  // w: the cosine of the inner angle.
-  toward : vec4<f32>,
-};
-
 struct Lit {
   // xyz: the unit direction to the sun. w: the number of cascades, 0 for no shadow.
   sun : vec4<f32>,
@@ -22,16 +13,20 @@ struct Lit {
   lamp_count : u32,
   tan_x : f32,
   tan_y : f32,
-  free : f32,
+  // The place of the masks of the lamps in `lamp_words`.
+  lamps_at : u32,
   cascades : array<mat4x4<f32>, 4>,
-  // One bit for each lamp, 16 x 9 tiles from the top left, 4 in a vector.
-  tiles : array<vec4<u32>, 36>,
-  lamps : array<Lamp, 32>,
 };
 
 @group(0) @binding(1) var<uniform> lit : Lit;
 @group(0) @binding(2) var shadow_atlas : texture_depth_2d;
 @group(0) @binding(3) var shadow_sampler : sampler_comparison;
+// The frame buffer. From `lit.lamps_at` on it has the masks and then the lamps (Lamps.roc).
+@group(0) @binding(4) var<storage, read> lamp_words : array<vec4<u32>>;
+
+const COLUMNS = 32u;
+const ROWS = 18u;
+const SLICES = 32u;
 
 // What the light falls on. `at` is in the world, `normal` has length 1, `base` is linear.
 struct Surface {
@@ -112,7 +107,12 @@ fn light_from(s : Surface, to_eye : vec3<f32>, to_light : vec3<f32>, colour : ve
   return (s.base * (1.0 - s.metal) + fresnel * spread * visible) * colour * facing;
 }
 
-// The light of all lamps on a surface. `to_eye` has length 1.
+fn mask_at(i : u32) -> u32 {
+  return lamp_words[lit.lamps_at + i / 4u][i % 4u];
+}
+
+// The light of all lamps on a surface. `to_eye` has length 1. A lamp counts for a pixel when it has
+// a bit in the masks of its column, its row and its slice in depth.
 fn light_lamps(s : Surface, to_eye : vec3<f32>) -> vec3<f32> {
   if (lit.lamp_count == 0u) {
     return vec3<f32>(0.0);
@@ -120,37 +120,40 @@ fn light_lamps(s : Surface, to_eye : vec3<f32>) -> vec3<f32> {
   let from_eye = s.at - view.eye.xyz;
   let depth = select(1.0, dot(from_eye, view.forward.xyz), view.forward.w > 0.5);
   let place = vec2<f32>(dot(from_eye, view.right.xyz) / lit.tan_x, -dot(from_eye, view.up.xyz) / lit.tan_y) / depth;
-  let tile = vec2<u32>(clamp((place * 0.5 + 0.5) * vec2<f32>(16.0, 9.0), vec2<f32>(0.0), vec2<f32>(15.0, 8.0)));
-  let i = tile.y * 16u + tile.x;
-  var mask = lit.tiles[i / 4u][i % 4u];
+  let grid = vec2<f32>(f32(COLUMNS), f32(ROWS));
+  let tile = vec2<u32>(clamp((place * 0.5 + 0.5) * grid, vec2<f32>(0.0), grid - 1.0));
+  // As `slice_of` in Lamps.roc: four slices for each doubling of the distance, from 1 on.
+  let slice = u32(clamp(i32(bitcast<u32>(depth) >> 21u) - 508, 0, i32(SLICES) - 1));
+  let words = (lit.lamp_count + 31u) / 32u;
+  let ends = (COLUMNS + ROWS + SLICES) * words;
+  let lamps = lit.lamps_at + (ends + SLICES + 3u) / 4u;
+  // The first and the last word with a lamp of this slice.
+  let used = mask_at(ends + slice);
   var sum = vec3<f32>(0.0);
-  while (mask != 0u) {
-    let lamp = lit.lamps[firstTrailingBit(mask)];
-    mask &= mask - 1u;
-    let away = lamp.at.xyz - from_eye;
-    let distance2 = max(dot(away, away), 0.0001);
-    // The inverse square, brought to 0 at the range.
-    let far = distance2 / (lamp.at.w * lamp.at.w);
-    let fade = clamp(1.0 - far * far, 0.0, 1.0);
-    let to_light = away * inverseSqrt(distance2);
-    let cone = clamp((dot(-to_light, lamp.toward.xyz) - lamp.colour.w) / max(lamp.toward.w - lamp.colour.w, 0.0001), 0.0, 1.0);
-    let strength = fade * fade * cone * cone / max(distance2, 0.01);
-    if (strength > 0.0) {
-      sum += light_from(s, to_eye, to_light, lamp.colour.rgb * strength);
+  for (var w = used & 0xffffu; w <= used >> 16u; w++) {
+    var mask = mask_at(tile.x * words + w) & mask_at((COLUMNS + tile.y) * words + w) & mask_at((COLUMNS + ROWS + slice) * words + w);
+    while (mask != 0u) {
+      let i = lamps + 3u * (32u * w + firstTrailingBit(mask));
+      mask &= mask - 1u;
+      // Relative to the eye, and the range.
+      let at = bitcast<vec4<f32>>(lamp_words[i]);
+      // The colour, and the cosine of the outer angle, -2 for a lamp that shines in all directions.
+      let colour = bitcast<vec4<f32>>(lamp_words[i + 1u]);
+      // The direction, and the cosine of the inner angle.
+      let toward = bitcast<vec4<f32>>(lamp_words[i + 2u]);
+      let away = at.xyz - from_eye;
+      let distance2 = max(dot(away, away), 0.0001);
+      // The inverse square, brought to 0 at the range.
+      let far = distance2 / (at.w * at.w);
+      let fade = clamp(1.0 - far * far, 0.0, 1.0);
+      let to_light = away * inverseSqrt(distance2);
+      let cone = clamp((dot(-to_light, toward.xyz) - colour.w) / max(toward.w - colour.w, 0.0001), 0.0, 1.0);
+      let strength = fade * fade * cone * cone / max(distance2, 0.01);
+      if (strength > 0.0) {
+        sum += light_from(s, to_eye, to_light, colour.rgb * strength);
+      }
     }
   }
   return sum;
 }
 
-// All light of the frame on a surface, in linear light. Give the result to `show_light`.
-fn light_surface(s : Surface) -> vec3<f32> {
-  let to_eye = normalize(view.eye.xyz - s.at);
-  let sky = mix(lit.sky_down.rgb, lit.sky_up.rgb, 0.5 + 0.5 * s.normal.y);
-  let f0 = mix(vec3<f32>(0.04), s.base, s.metal);
-  let from_sky = (s.base * (1.0 - s.metal) + f0) * sky * s.occlusion;
-  var light = from_sky + light_lamps(s, to_eye);
-  if (dot(s.normal, lit.sun.xyz) > 0.0) {
-    light += light_from(s, to_eye, lit.sun.xyz, lit.sun_colour.rgb) * sun_shadow(s.at, s.normal);
-  }
-  return light;
-}

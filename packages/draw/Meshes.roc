@@ -1,3 +1,4 @@
+import assets.Vertex
 import math.Math
 import math.Vec3
 
@@ -23,7 +24,7 @@ Meshes :: [].{
 	## The levels are in the order of the meshes, the finer level of a mesh first.
 	all : {} -> Meshes.Made
 	all = |{}| {
-		none = { vertices: List.with_capacity(20 * 2000), indices: List.with_capacity(4 * 7000), levels: List.with_capacity(8) }
+		none = { vertices: List.with_capacity(Vertex.bytes * 2000), indices: List.with_capacity(4 * 7000), levels: List.with_capacity(8) }
 		none
 			|> add(0, |m| cube_faces.fold(m, |l, (c, u, w)| quad(l, c, u, w)))
 			|> round(1)
@@ -36,20 +37,13 @@ Meshes :: [].{
 	coarse_error : F32
 	coarse_error = 0.053
 
-	## Append one vertex of 20 bytes: the position as a part of `extent`, material slot 0, the
-	## normal (length 1), texture coordinates 0 and the colour white.
+	## Append one vertex: the position as a part of `extent`, material 0, the normal (length 1),
+	## texture coordinates 0 and the colour white, opaque, all of which takes the colour of the instance.
 	vertex : List(U8), F32, Vec3.Vec3, Vec3.Vec3 -> List(U8)
 	vertex = |list, extent, at, n| {
 		(ex, ey) = fold_normal(n)
-		list
-			|> half(snorm(at.x / extent))
-			|> half(snorm(at.y / extent))
-			|> half(snorm(at.z / extent))
-			|> half(0)
-			|> half(snorm(ex))
-			|> half(snorm(ey))
-			|> word(0)
-			|> word(0xFFFF_FFFF)
+		number = |e| ((e + 1) * Vertex.normal_one.to_f32() + 0.5).to_u32_wrap()
+		list |> Vertex.put({ x: snorm(at.x / extent), y: snorm(at.y / extent), z: snorm(at.z / extent), nx: number(ex), ny: number(ey), u: 0, v: 0, colour: 0x00FF_FFFF + 16777216 * Vertex.alpha(Opaque), material: 0, team: 255, other: 255 })
 	}
 }
 
@@ -71,7 +65,7 @@ round = |s, mesh|
 		|> add(mesh, |m| lathe(m, profile(mesh, 8), 12))
 
 next_vertex : Making -> U32
-next_vertex = |m| (m.vertices.len() // 20).to_u32_wrap()
+next_vertex = |m| (m.vertices.len() // Vertex.bytes).to_u32_wrap()
 
 # The faces of the cube: the middle (also the normal) and two axes `u` and `w` with u x w = n.
 cube_faces : List((Vec3.Vec3, Vec3.Vec3, Vec3.Vec3))
@@ -197,15 +191,14 @@ word = |l, x| l |> half(x) |> half(x.shr_zf_wrap(16))
 # The position of vertex `i` as a part of the extent, and its normal.
 corner_of : Meshes.Made, U32 -> (Vec3.Vec3, Vec3.Vec3)
 corner_of = |made, i| {
-	part = |at| {
-		x = made.vertices.get(20 * i.to_u64() + at).ok_or(0).to_u32() + 256 * made.vertices.get(20 * i.to_u64() + at + 1).ok_or(0).to_u32()
-		if (x >= 32768) (x.to_f32() - 65536) / 32767 else x.to_f32() / 32767
-	}
-	(ex, ey) = (part(8), part(10))
+	p = Vertex.read(made.vertices, Vertex.bytes * i.to_u64())
+	part = |x| if (x >= 32768) (x.to_f32() - 65536) / 32767 else x.to_f32() / 32767
+	one = Vertex.normal_one.to_f32()
+	(ex, ey) = (p.nx.to_f32() / one - 1, p.ny.to_f32() / one - 1)
 	z = 1 - ex.abs() - ey.abs()
 	t = (0 - z).max(0)
 	open = |e| if (e >= 0) e - t else e + t
-	({ x: part(0), y: part(2), z: part(4) }, Vec3.normalize({ x: open(ex), y: open(ey), z }))
+	({ x: part(p.x), y: part(p.y), z: part(p.z) }, Vec3.normalize({ x: open(ex), y: open(ey), z }))
 }
 
 index_at : Meshes.Made, U32 -> U32
@@ -217,7 +210,7 @@ all_below = |n, f| if (n == 0) Bool.True else f(n - 1) and all_below(n - 1, f)
 # Each triangle names vertices that exist, has an area, and turns to the side of its normals.
 expect {
 	made = Meshes.all({})
-	vertices = (made.vertices.len() // 20).to_u32_wrap()
+	vertices = (made.vertices.len() // Vertex.bytes).to_u32_wrap()
 	all_below(
 		(made.indices.len() // 12).to_u32_wrap(),
 		|t| {
@@ -250,3 +243,9 @@ expect {
 expect snorm(1) == 32767 and snorm(-1) == 0x8001 and snorm(0) == 0 and snorm(2) == 32767 and snorm(-0.5) == 0xC000
 
 expect fold_normal({ x: 0, y: 0, z: -1 }) == (1, 1) and fold_normal({ x: 0, y: 0, z: 1 }) == (0, 0) and fold_normal({ x: 0, y: -1, z: 0 }) == (0, -1)
+
+# No vertex lets light through: 255 in the alpha of its colour would be hero skin.
+expect {
+	made = Meshes.all({})
+	made.vertices.len() > 0 and List.repeat({}, made.vertices.len() // Vertex.bytes).map_with_index(|_, i| Vertex.read(made.vertices, Vertex.bytes * i)).all(|v| v.colour == 0x00FF_FFFF and v.team == 255 and v.material == 0)
+}

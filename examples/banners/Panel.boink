@@ -1,0 +1,67 @@
+<script lang="roc" component>
+import core.Frame
+import Desk
+
+# What a player sees of his town, over the picture. `sell` is the good that he gives at a market.
+# `asked` is what he asks for, with the number of the request.
+Props : { board : Desk.Board }
+
+Binds : { sell : U64, asked : { n : U64, text : Str } }
+</script>
+
+<section class="panel" aria-label="Town">
+	{#if asked.n > 0}
+		<boink:effect do={|c| Frame.tell!(c, asked.text)} key={asked.n.to_str()} />
+	{/if}
+	<ul class="goods">
+		{#each board.goods as good (good.name)}
+			<li class="good {good.name}"><span class="name">{good.name}</span> <b id="good-{good.name}">{good.have}</b></li>
+		{/each}
+		<li class="good"><span class="name">People</span> <b id="people">{board.people} / {board.room}</b></li>
+		<li>
+			<button id="idle" class="small" disabled={board.idle == 0} onclick={|_| asked = { n: asked.n + 1, text: "idle" }}>{board.idle} idle</button>
+		</li>
+	</ul>
+	<p id="trouble" class="trouble" role="status">{board.trouble}</p>
+	{#if board.title != ""}
+		<div class="picked">
+			<div class="facts">
+				<h2 id="title">{board.title}</h2>
+				<p id="detail">{board.detail}</p>
+				{#if board.health > 0}
+					<meter id="health" min="0" max="100" value={board.health.to_str()} aria-label="Health"></meter>
+				{/if}
+				{#if board.work != ""}
+					<p id="work">{board.work}</p>
+					<progress id="part" max="100" value={board.part.to_str()} aria-label="Progress"></progress>
+					<button id="halt" class="small" onclick={|_| asked = { n: asked.n + 1, text: "halt" }}>Stop</button>
+				{/if}
+			</div>
+			<ul class="cards">
+				{#each board.cards as card (card.ask)}
+					<li class="card {Desk.state_class(card)}">
+						<button disabled={Desk.is_off(card)} title={card.why} onclick={|_| asked = { n: asked.n + 1, text: if (card.sort == Unit) "${card.ask} 1" else card.ask }}><b>{card.name}</b> <span>{if (card.why == "") card.price else card.why}</span></button>
+						{#if card.sort == Unit}
+							<button class="small" aria-label="5 of {card.name}" disabled={Desk.is_off(card)} onclick={|_| asked = { n: asked.n + 1, text: "${card.ask} 5" }}>+5</button>
+							<button class="small" aria-label="{card.name} without end" disabled={Desk.is_off(card)} onclick={|_| asked = { n: asked.n + 1, text: "${card.ask} 4294967295" }}>∞</button>
+						{/if}
+					</li>
+				{/each}
+			</ul>
+			{#if !board.market.is_empty()}
+				<table class="market">
+					<tbody>
+						{#each board.market as good, i (good.name)}
+							<tr>
+								<th>{good.name}</th>
+								<td>{good.have} gold</td>
+								<td><button class="small" aria-label="Give {good.name}" aria-pressed={sell == i} onclick={|_| sell = i}>Give</button></td>
+								<td><button class="small" aria-label="Get {good.name}" disabled={sell == i} onclick={|_| asked = { n: asked.n + 1, text: "trade ${sell.to_str()} ${i.to_str()} 100" }}>Get</button></td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			{/if}
+		</div>
+	{/if}
+</section>

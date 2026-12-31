@@ -4,6 +4,7 @@
 PACKAGE = "packages/text"
 
 MUTANTS = [
+    ("a book of letters has a layer of pictures", "Book.roc", "picture_layers: pages.layers()", "picture_layers: pages.layers().max(1)"),
     # Book.roc: names
     ("image 0 is white", "Book.roc", "{ cell: 1 + known(\"image\"", "{ cell: known(\"image\""),
     ("ink 0 is empty", "Book.roc", "{ index: index + 1, font }", "{ index, font }"),

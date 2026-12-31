@@ -30,6 +30,7 @@ import input.Mapper
 import draw.Draw
 import draw.Pen
 import math.Math
+import math.Random
 import phys.Phys
 import rocco.Held
 import rocco.RoccoFrame
@@ -142,12 +143,7 @@ shots = |w, b, f| {
 
 # A number from 0 to 1 for item `i` of wave `wave` and `salt`.
 noise : U64, U64, U32 -> F32
-noise = |wave, i, salt| {
-	a = i.to_u32_wrap().times_wrap(2654435761).bitwise_xor(wave.to_u32_wrap().times_wrap(40503)).bitwise_xor(salt.times_wrap(0x9E3779B9))
-	b = a.bitwise_xor(a.shr_zf_wrap(15)).times_wrap(2246822519)
-	c = b.bitwise_xor(b.shr_zf_wrap(13)).times_wrap(3266489917)
-	c.bitwise_xor(c.shr_zf_wrap(16)).shr_zf_wrap(8).to_f32() / 16777216
-}
+noise = |wave, i, salt| Random.at({ seed: wave.to_u32_wrap(), key: i.to_u32_wrap(), salt }).unit()
 
 rock_of : U64, U64 -> Rock
 rock_of = |wave, i| {

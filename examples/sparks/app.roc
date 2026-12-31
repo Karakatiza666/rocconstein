@@ -16,9 +16,7 @@ import core.App
 import core.Ctx
 import core.Encoder
 import core.Frame
-import core.Gpu
 import core.GpuDevice
-import core.Io
 import core.Lens
 import core.View
 import html.Html exposing [attr, el, text, text_of]
@@ -31,7 +29,6 @@ import fx.Particles
 import math.Math
 import rocco.Kit
 import rocco.RoccoFrame
-import rocco.RoccoGpu
 import rocco.Show
 import stage.Stage
 import text.Book
@@ -83,7 +80,7 @@ config = {
 
 Fx : Particles(GpuDevice.Buffer, Encoder.Pipeline)
 
-# The population and the objects that draw it, once the load task has made them.
+# The population and the objects that draw it, once `objects` of the spec has made them.
 Sparks : [Loading, On({ fx : Fx, art : Particles.Handles })]
 
 # No key does anything.
@@ -199,9 +196,9 @@ show = |w, s|
 		)
 
 app_spec : Kit.Spec(W, Act, Ev, Cue)
-app_spec = { canvas: "board", picture, keys, game, start, show }
+app_spec = { canvas: "board", picture, keys, game, start, show, objects: Kit.objects({ of: |w| w.sparks, put: |w, sparks| { ..w, sparks }, make!: |gpu| Ok(On(gpu.particles!(config)?)) }) }
 
-Model : { kit : Kit(W, Act, Ev, Cue), note : Str }
+Model : { kit : Kit(W, Act, Ev, Cue) }
 
 kit : Lens(Model, Kit(W, Act, Ev, Cue))
 kit = Lens.new(|m| m.kit, |m, f| { ..m, kit: f(m.kit) })
@@ -212,40 +209,7 @@ loop = Kit.loop(app_spec, "kit", kit)
 main = App.{ init!, view, game: loop }
 
 init! : Str, Ctx(Model) => Model
-init! = |_flags, ctx| {
-	ctx.run!(sparks!)
-	{ kit: Kit.start!(ctx, app_spec, kit), note: "" }
-}
-
-# The population, once `Kit` has made the picture that the sparks are drawn on.
-sparks! : Io(Model) => Try({}, [Canceled])
-sparks! = |io| {
-	parts = io.when!(
-		|m|
-			match m.kit.status {
-				Ready => Ok(m.kit.installed())
-				_ => Err(NotYet)
-			},
-	)?
-	match population!(io, parts) {
-		Ok(made) => io.write!(|m| { ..m, kit: { ..m.kit, game: { ..m.kit.game, user: { ..m.kit.game.user, sparks: made } } } })
-		Err(why) => io.write!(|m| { ..m, note: why })
-	}
-	Ok({})
-}
-
-population! : Io(Model), Stage.Parts => Try(Sparks, Str)
-population! = |io, parts| {
-	screen = RoccoGpu.open!(io, "board") ? GpuDevice.message
-	stage_config = Stage.fit(picture, screen.render.caps!() ? GpuDevice.message)
-	sim = match Particles.new!(screen.device, Gpu.on(screen.device), config, |b| b.id) {
-		Ok(made) => made
-		Err(Failed(e)) => return Err(GpuDevice.message(e))
-		Err(Refused(_)) => return Err("particles refused")
-	}
-	made = RoccoGpu.make!(screen, Particles.kit(stage_config, config, sim.ids())) ? GpuDevice.message
-	Ok(On({ fx: sim, art: Particles.handles(parts, made) }))
-}
+init! = |_flags, ctx| { kit: Kit.start!(ctx, app_spec, kit) }
 
 view : View(Model)
 view =
@@ -255,6 +219,20 @@ view =
 		[
 			el("canvas", [attr("data-gpu", "board"), attr("tabindex", "0"), attr("style", "width: 800px; height: 600px; display: block")], []),
 			el("p", [attr("id", "hud")], [Html.scope("kit.game.user.tick", text_of(|m| "tick ${m.kit.game.user.tick.to_str()}"))]),
-			el("p", [attr("id", "note")], [Html.scope("note", text_of(|m| m.note))]),
+			el(
+				"p",
+				[attr("id", "note")],
+				[
+					Html.scope(
+						"kit",
+						text_of(
+							|m| match m.kit.status {
+								Failed(why) => why
+								_ => m.kit.fault
+							},
+						),
+					),
+				],
+			),
 		],
 	)

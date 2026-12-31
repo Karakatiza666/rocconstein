@@ -1,0 +1,26 @@
+import Rules
+import Shape
+import scene.Table
+
+# The places of a squad: metres between files and ranks, percent of harm and shield.
+shapes : Table(Shape.Row)
+shapes = Table.new({})
+	line = Shape.shape({ file: 0.9, rank: 1.2, harm: 15, shield: 0 })
+		Shape.block(12, 3)
+		Shape.block(24, 3)
+		Shape.block(40, 3)
+		Shape.lead(Rules.names.officer, 0, -2.5)
+		Shape.lead(Rules.names.drummer, 1.5, -2.5)
+	column = Shape.shape({ file: 1.0, rank: 1.2, harm: 0, shield: 10 })
+		Shape.block(4, 9)
+		Shape.block(6, 12)
+		Shape.block(8, 15)
+		Shape.lead(Rules.names.officer, 0, -2.5)
+		Shape.lead(Rules.names.drummer, 0, -4)
+	square = Shape.shape({ file: 0.8, rank: 1.0, harm: 0, shield: 25 })
+		Shape.hollow(12, 2)
+		Shape.hollow(18, 2)
+		Shape.lead(Rules.names.officer, 0, 0)
+
+built : Table.Built(Shape.Row)
+built = Shape.checked(shapes.build(), Rules.built)

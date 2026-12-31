@@ -1,0 +1,4 @@
+description = "Matches that one machine runs: each player gets only what they may see"
+tags = ["game", "multiplayer", "network", "snapshots", "prediction"]
+license = "UPL-1.0"
+docs = "https://github.com/Karakatiza666/rocconstein/tree/main/packages/snapshots"

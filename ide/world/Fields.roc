@@ -20,6 +20,7 @@ Fields := {
 	trouble : Str,
 	jumps : U64,
 	edits : U64,
+	is_painting : Bool,
 }.{
 
 	## An item of a file.
@@ -45,7 +46,7 @@ Fields := {
 	Scrub : { place : Place, x : F64, from : F64, text : Str, step : F64, places : U64 }
 
 	none : Fields
-	none = { of: { path: "", item: 0 }, name: "", groups: [], draft: NoDraft, drag: NoDrag, open: Closed, trouble: "", jumps: 0, edits: 0 }
+	none = { of: { path: "", item: 0 }, name: "", groups: [], draft: NoDraft, drag: NoDrag, open: Closed, trouble: "", jumps: 0, edits: 0, is_painting: False }
 
 	## Changes when the fields do.
 	key : Session -> Str
@@ -64,7 +65,7 @@ Fields := {
 				groups = Fields.read(session, at)
 				if (at == f.of) { ..f, name, groups } else { ..f, of: at, name, groups, trouble: "" }
 			}
-			Err(NoItem) => { ..Fields.none, draft: f.draft, jumps: f.jumps, edits: f.edits }
+			Err(NoItem) => { ..Fields.none, draft: f.draft, jumps: f.jumps, edits: f.edits, is_painting: f.is_painting }
 		}
 
 	## The values of an item in the order of the text. An item with an open bracket or text has none.
@@ -165,8 +166,14 @@ Fields := {
 			_ => session
 		}
 
+	## A press in the picker. Its first color comes before it.
+	painting : Fields -> Fields
+	painting = |f| { ..f, is_painting: True }
+
+	## The press in the picker ended. A release outside of the picker is known only when the pointer
+	## comes back with no button down.
 	painted : Fields -> Fields
-	painted = |f| { ..f, edits: f.edits + 1 }
+	painted = |f| if (f.is_painting) { ..f, edits: f.edits + 1, is_painting: False } else f
 
 	## The caret goes to a field that is code.
 	gone : Fields, Session, Field -> (Fields, Session)
@@ -733,7 +740,7 @@ expect {
 	(f, session) = fields_with("a.paint(0x8030_70A0)")
 	red = f.colored(session, field_(f, 0), "#ff0001ff")
 	both = f.colored(red, field_(f, 0), "#0a0B0c00")
-	next = f.painted().colored(red, field_(f, 0), "#0a0B0c00")
+	next = f.painting().painted().colored(red, field_(f, 0), "#0a0B0c00")
 	text_of(red) == file_of("a.paint(0x8001_00FF)") and text_of(both) == file_of("a.paint(0x800C_0B0A)")
 		and text_of(both.undo().session) == text_of(session) and text_of(next.undo().session) == text_of(red)
 		and text_of(f.colored(session, field_(f, 0), "#a07030ff")) == text_of(session)

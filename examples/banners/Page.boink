@@ -1,0 +1,76 @@
+<script lang="roc">
+import core.Ctx
+import core.Lens
+import rocco.Kit
+import Menu
+import Panel
+import Realm
+
+# The war on a page: the picture, and the panel over it. The panel reads the board that
+# the game holds, a new one at most 5 times in a second.
+Model : { kit : Realm.K, sell : U64, asked : { n : U64, text : Str }, menu : Menu }
+
+init! : Str, Ctx(Model) => Model
+init! = |flags, ctx| {
+	menu = if (flags == "") Menu.first else Menu.closed
+	setup = if (flags == "") Menu.show_of(menu) else setup_of(flags)
+	{ kit: Kit.start!(ctx, Realm.spec(setup), kit_of), sell: 0, asked: { n: 0, text: "" }, menu }
+}
+</script>
+
+<script public lang="roc">
+import War
+
+kit_of : Lens(Model, Realm.K)
+kit_of = Lens.new(|m| m.kit, |m, f| { ..m, kit: f(m.kit) })
+
+## Flags start a war with no menu. They name the level of the computer. "watch" has two computers.
+setup_of : Str -> War.Setup
+setup_of = |flags| {
+	level = if (flags.contains("easy")) Easy else if (flags.contains("hard")) Hard else Normal
+	{ seed: 1, levels: [if (flags.contains("watch")) Normal else Person, level], swap: False }
+}
+</script>
+
+<main>
+	<div class="game">
+		<canvas data-gpu="banners" tabindex="0" aria-label="The land"></canvas>
+		{#if menu.open}
+			<section class="menu" aria-label="Menu">
+				<h1>Banners</h1>
+				<h2>Your nation</h2>
+				<ul class="nations">
+					{#each Menu.nations as nation, i (nation.title)}
+						<li>
+							<button aria-pressed={menu.nation == i} onclick={|_| menu = { ..menu, nation: i }}><b>{nation.title}</b>
+								{#each nation.about as line (line)}
+									<span>{line}</span>
+								{/each}
+							</button>
+						</li>
+					{/each}
+				</ul>
+				<h2>The computer</h2>
+				<ul class="levels">
+					{#each Menu.levels as level, i (level.name)}
+						<li><button aria-pressed={menu.level == i} onclick={|_| menu = { ..menu, level: i }}><b>{level.name}</b> <span>{level.about}</span></button></li>
+					{/each}
+				</ul>
+				<p class="go">
+					<button id="begin" onclick={|_| { kit = Realm.begin(kit, Menu.setup(menu)); menu = Menu.began(menu) }}>Begin the war</button>
+					{#if !menu.shows}
+						<button id="go-on" onclick={|_| { kit = Realm.halt(kit, False); menu = { ..menu, open: False } }}>Go on</button>
+					{/if}
+				</p>
+			</section>
+		{:else}
+			<div>
+				<p id="result" role="status">{Realm.result(kit.world())}</p>
+				<Panel board={Realm.board(kit)} bind:sell={sell} bind:asked={asked} />
+				<button id="menu" onclick={|_| { kit = Realm.halt(kit, True); menu = { ..menu, open: True } }}>Menu</button>
+			</div>
+		{/if}
+	</div>
+	<p>Click or drag: select peasants, buildings or squads. Right click: work, go there or attack. With peasants selected, choose a building in the panel and click on the land. Wheel: zoom. WASD or the edge: move. Q, E: turn. Z, C, V: line, column, square. Escape: let go.</p>
+	<p id="status">{Realm.status(kit)}</p>
+</main>

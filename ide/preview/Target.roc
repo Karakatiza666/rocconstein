@@ -68,13 +68,21 @@ of_item = |path, doc, index, names| {
 						Err(_) =>
 							match call_in(doc, own, prefabs) {
 								Ok({ call, level }) => Prefab({ path, call, level })
-								Err(NoCall) => Nothing
+								Err(NoCall) => figure_of(item.piece.name, names)
 							}
 					}
 			}
 		}
 	}
 }
+
+# The model of a pack with the name of the item, as `Foot.pikeman` for a row `pikeman` of a table.
+figure_of : Str, List(Names.Name) -> Target
+figure_of = |item, names|
+	match names.find_first(|n| item != "" and n.name.ends_with(".${item}") and n.kind == Model) {
+		Ok(name) => Named(name)
+		Err(_) => Nothing
+	}
 
 tokens_of : Doc, Doc.Item -> List(Lex.Token)
 tokens_of = |doc, item| Words.tokens(Doc.bytes(doc), item.at + item.piece.expr, item.at + item.piece.end)
@@ -153,6 +161,11 @@ expect target("home =") == text_of(Prefab({ path: "Yard.rocl", call: "hut(4 + si
 expect target("hut = ") == target("home =")
 expect target("shed = ") == text_of(Unused("shed"))
 expect [target("box ="), target("pot ="), target("plain =")] == ["Props.crate", "Props.pot", text_of(Nothing)]
+# A row of a table with the name of a model has that model.
+expect {
+	of_row = |text| Target.of("", Session.new({}).open("Rules.rocl", text, Writable).select("Rules.rocl", { anchor: 0, caret: 0 }), names_of_props)
+	of_row("crate = Rule.unit({ hp: 4 })\n") == Named({ name: "Props.crate", from: "art/props/kit.glb", kind: Model, id: 1 }) and of_row("lancer = Rule.unit({ hp: 4 })\n") == Nothing
+}
 expect Target.of("art/A.PNG", Session.new({}), []) == File({ path: "art/A.PNG", kind: Picture })
 expect {
 	session = Session.new({}).open("a.wgsl", "x", Writable)

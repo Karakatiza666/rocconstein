@@ -10,6 +10,7 @@ import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { copyProbe, copyChecks } from '../copies/web.mjs';
+import { pace } from '../pace.mjs';
 
 const [boink, wasm] = process.argv.slice(2, 4).map((f) => path.resolve(f));
 const FRAMES = Number(process.argv[4] ?? 2000);
@@ -46,19 +47,6 @@ const until = async (probe, ms = 30000) => {
   return false;
 };
 
-// SwiftShader runs the fluid slower than a headless page asks for frames; without this the GPU
-// queue can grow and a read of the canvas waits for all of it. The next frame waits for the work
-// of the last one.
-function pace() {
-  let done = Promise.resolve();
-  const submit = GPUQueue.prototype.submit;
-  GPUQueue.prototype.submit = function (...a) {
-    submit.apply(this, a);
-    done = this.onSubmittedWorkDone();
-  };
-  const raf = window.requestAnimationFrame.bind(window);
-  window.requestAnimationFrame = (f) => raf((t) => done.then(() => f(t)));
-}
 // An init script: for each turn of the loop, its allocations, dispatches (op 0x0205) and draws
 // (op 0x0107) of its command list.
 function probe() {

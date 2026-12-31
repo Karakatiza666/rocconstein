@@ -1,3 +1,4 @@
+import assets.Vertex
 import Bones
 import Coat
 import Glb exposing [View]
@@ -24,6 +25,10 @@ Mesh :: [].{
 		colours : Try(View, [None]),
 		joints : Try(View, [None]),
 		weights : Try(View, [None]),
+		# The share of the colour of the team, the wind and the light of the sky, from 0 to 1.
+		team : Try(View, [None]),
+		wind : Try(View, [None]),
+		occlusion : Try(View, [None]),
 		order : List(U32),
 		corners : List(U32),
 	}
@@ -65,6 +70,7 @@ Mesh :: [].{
 		}
 		joints = optional("JOINTS_0", "VEC4")?
 		weights = optional("WEIGHTS_0", "VEC4")?
+		(team, wind, occlusion) = (optional("_TEAM", "SCALAR")?, optional("_WIND", "SCALAR")?, optional("_OCCLUSION", "SCALAR")?)
 		numbers = match tree.get("indices").whole() {
 			Err(_) => Err(None)
 			Ok(i) => Ok(Glb.accessor(doc, i, "SCALAR")?)
@@ -87,7 +93,7 @@ Mesh :: [].{
 		}
 		(order, corners) = if (normals.is_ok()) shared(points.count, 3 * triangles, number)? else split(points.count, 3 * triangles, number)?
 		Ok((
-			{ slot, to_model, hold, points, normals, uvs, colours, joints, weights, order, corners },
+			{ slot, to_model, hold, points, normals, uvs, colours, joints, weights, team, wind, occlusion, order, corners },
 			{ vertices: room.vertices - points.count, corners: room.corners - 3 * triangles },
 		))
 	}
@@ -105,18 +111,25 @@ Mesh :: [].{
 		parts.fold_try(start, |b, p| part_bounds(b, p, materials, bones))
 	}
 
-	## The vertices of the parts, 28 bytes each with joints and 20 without. Positions are parts of
-	## `extent`.
-	vertices : List(Mesh.Part), List(Coat.Material), List(Mesh.Rect), { extent : F64, skinned : Bool } -> Try(List(U8), [Refused(Str)])
-	vertices = |parts, materials, rects, { extent, skinned }| {
+	## Whether the colours of a part have an alpha below 1.
+	has_alpha : Mesh.Part -> Bool
+	has_alpha = |p| match p.colours {
+		Ok(c) => c.width == 4 and p.order.any(|i| Glb.at(c, i.to_u64(), 3) < 1)
+		Err(None) => Bool.False
+	}
+
+	## The vertices of the parts, as `Vertex` lays them out. Positions are parts of
+	## `extent`. `two`: a vertex keeps the two joints with the largest weights, which come first.
+	vertices : List(Mesh.Part), List(Coat.Material), List(Mesh.Rect), { extent : F64, skinned : Bool, two : Bool } -> Try(List(U8), [Refused(Str)])
+	vertices = |parts, materials, rects, { extent, skinned, two }| {
 		count = parts.fold(0.U64, |n, p| n + p.order.len())
-		start = List.with_capacity(count * (if (skinned) 28 else 20))
+		start = List.with_capacity(count * (if (skinned) Vertex.skinned_bytes else Vertex.bytes))
 		parts.fold_try(
 			start,
 			|out, p| {
 				material = materials.get(p.slot.to_u64()) ?? Coat.plain
 				rect = rects.get(p.slot.to_u64()) ?? { u0: 0, v0: 0, u1: 1, v1: 1 }
-				put_part(out, p, material, rect, extent, skinned)
+				put_part(out, p, material, rect, { extent, skinned, two })
 			},
 		)
 	}
@@ -327,8 +340,32 @@ bind_of = |p, numbers, i| match (p.joints, p.weights) {
 	_ => Err(Refused("a mesh with a skin has no joints or weights"))
 }
 
-put_part : List(U8), Mesh.Part, Coat.Material, Mesh.Rect, F64, Bool -> Try(List(U8), [Refused(Str)])
-put_part = |before, p, material, rect, extent, skinned| {
+# The two joints with the largest weights, the largest one first. They share 255 as before.
+two_of : (U32, U32) -> (U32, U32)
+two_of = |(four, weights)| {
+	byte = |w, i| w.shr_zf_wrap(8 * i).bitwise_and(255)
+	largest = |but| [0.U8, 1, 2, 3].fold(if (but == 0) 1 else 0, |best, i| if (i != but and byte(weights, i) > byte(weights, best)) i else best)
+	a = largest(4)
+	b = largest(a)
+	(wa, wb) = (byte(weights, a), byte(weights, b))
+	kept = (255 * wa + (wa + wb) // 2) // (wa + wb)
+	if (kept == 255) (byte(four, a), 255) else (byte(four, a) + 256 * byte(four, b), kept + 256 * (255 - kept))
+}
+
+# The alpha of a vertex: the type of the light through its material, with the opacity.
+light_of : Coat.Material, F64 -> U32
+light_of = |{ scatter, .. }, opacity| match scatter {
+	NoScatter => Vertex.alpha(Opaque)
+	Scatter({ kind, .. }) => match kind {
+		Leaf => Vertex.alpha(Leaf(opacity))
+		Solid => Vertex.alpha(Solid(opacity))
+		Skin => Vertex.alpha(Skin(opacity))
+		Hero => Vertex.alpha(Hero(opacity))
+	}
+}
+
+put_part : List(U8), Mesh.Part, Coat.Material, Mesh.Rect, { extent : F64, skinned : Bool, two : Bool } -> Try(List(U8), [Refused(Str)])
+put_part = |before, p, material, rect, { extent, skinned, two }| {
 	k = if (extent > 0) 1 / extent else 0
 	for_normals = Space.for_normals(p.to_model)
 	(wide, high) = (rect.u1 - rect.u0, rect.v1 - rect.v0)
@@ -342,32 +379,74 @@ put_part = |before, p, material, rect, extent, skinned| {
 			Ok(v) => Space.point(for_normals, vec(v, i))
 			Err(None) => flat_normal(p, $n)
 		}
-		(ex, ey) = fold_normal(normal)
+		(nx, ny) = packed_normal(normal)
 		(u, v) = uv_at(p, material, i)
 		colour = match p.colours {
-			Err(None) => 0xFFFF_FFFF
+			Err(None) => 0x00FF_FFFF + 16777216 * light_of(material, 1)
 			Ok(c) => {
 				one = |n| Glb.at(c, i.to_u64(), n)
-				Tone.colour_of(one(0), one(1), one(2), if (c.width == 4) one(3) else 1)
+				Tone.colour_of(one(0), one(1), one(2), 0) + 16777216 * light_of(material, if (c.width == 4) one(3).max(0).min(1) else 1)
 			}
 		}
 		$out = $out
-			|> word(snorm(at.x * k) + 65536 * snorm(at.y * k))
-			|> word(snorm(at.z * k) + 65536 * p.slot)
-			|> word(snorm(ex) + 65536 * snorm(ey))
-			|> word(unorm((u - rect.u0) * ku) + 65536 * unorm((v - rect.v0) * kv))
-			|> word(colour)
+			|> Vertex.put({
+				x: snorm(at.x * k),
+				y: snorm(at.y * k),
+				z: snorm(at.z * k),
+				nx,
+				ny,
+				u: unorm((u - rect.u0) * ku),
+				v: unorm((v - rect.v0) * kv),
+				colour,
+				material: p.slot,
+				team: byte_at(p.team, i),
+				other: byte_at(if (p.wind.is_ok()) p.wind else p.occlusion, i),
+			})
 		if skinned {
-			(four, weights) = match p.hold {
+			all = match p.hold {
 				Still => (0, 255)
 				One(j) => (j, 255)
 				Skin(numbers) => bind_of(p, numbers, i)?
 			}
+			(four, weights) = if (two) two_of(all) else all
 			$out = $out |> word(four) |> word(weights)
 		}
 		$n = $n + 1
 	}
 	Ok($out)
+}
+
+# A number from 0 to 1 of a vertex as a byte, 255 without the attribute.
+byte_at : Try(View, [None]), U32 -> U32
+byte_at = |view, i| match view {
+	Err(None) => 255
+	Ok(v) => Tone.part255(Glb.at(v, i.to_u64(), 0))
+}
+
+# The numbers of `Vertex.Parts` for a normal of any length: of the four around it, those whose
+# direction is nearest.
+packed_normal : Vec -> (U32, U32)
+packed_normal = |n| {
+	one = Vertex.normal_one.to_f64()
+	(ex, ey) = fold_normal(n)
+	(x, y) = ((ex + 1) * one, (ey + 1) * one)
+	(low_x, low_y) = (x.to_u32_wrap(), y.to_u32_wrap())
+	most = 2 * Vertex.normal_one
+	fit = |a, b| {
+		(fx, fy) = (a.to_f64() / one - 1, b.to_f64() / one - 1)
+		z = 1 - fx.abs() - fy.abs()
+		t = (0 - z).max(0)
+		open = |e| if (e >= 0) e - t else e + t
+		v = { x: open(fx), y: open(fy), z }
+		(v.x * n.x + v.y * n.y + v.z * n.z) / Space.length(v)
+	}
+	[(low_x + 1, low_y), (low_x, low_y + 1), (low_x + 1, low_y + 1)].fold(
+		{ best: (low_x, low_y), most_fit: fit(low_x, low_y) },
+		|now, (a, b)| {
+			here = fit(a, b)
+			if (a <= most and b <= most and here > now.most_fit) { best: (a, b), most_fit: here } else now
+		},
+	).best
 }
 
 # The normal of the triangle of vertex `n` of `order`, which has three vertices of its own.
@@ -403,12 +482,42 @@ unorm = |x| (x.max(0).min(1) * 65535 + 0.5).to_u32_wrap()
 
 # Tests.
 
+# The joints 4, 1, 2 and 3 with the weights 80, 15, 60 and 100: 3 and 4 stay, with 142 and 113. A
+# single joint in the last place, and four equal ones.
+expect two_of((0x0302_0104, 0x643C_0F50)) == (0x0403, 142 + 256 * 113)
+	and two_of((0x0900_0000, 0xFF00_0000)) == (9, 255)
+	and two_of((0x0403_0201, 0x4040_4040)) == (0x0201, 128 + 256 * 127)
+
 expect [-2.F64, -1, -0.5, 0, 0.5, 1, 2].map(snorm) == [32769, 32769, 49152, 0, 16384, 32767, 32767]
 
 expect [-1.F64, 0, 0.5, 1, 2].map(unorm) == [0, 0, 32768, 65535, 65535]
 
 # The steps are powers of two, also for a model without a size.
 expect [32767.F64, 32768, 2, 0.9].map(Mesh.extent_for) == [32767, 65534, 3.9998779296875, 0.999969482421875] and Mesh.extent_for(0) > 0
+
+# The four neighbours of a direction: no number of 10 bits is nearer than the one that is taken.
+# The first normal rounds to numbers whose direction is not the nearest.
+expect {
+	at = |x, y| {
+		(fx, fy) = (x.to_f64() / 511 - 1, y.to_f64() / 511 - 1)
+		z = 1 - fx.abs() - fy.abs()
+		t = (0 - z).max(0)
+		out = |e| if (e >= 0) e - t else e + t
+		(out(fx), out(fy), z)
+	}
+	fit = |n, (x, y, z)| (x * n.x + y * n.y + z * n.z) / (x * x + y * y + z * z).sqrt()
+	steps = [0.U32, 1, 2, 3, 4]
+	normals = [{ x: 0.3, y: 0.52, z: -0.8 }, { x: 0.61, y: -0.2, z: 0.77 }, { x: -0.7, y: -0.7, z: 0.1 }, { x: 0.123, y: 0.456, z: 0.789 }]
+	normals.all(
+		|n| {
+			(x, y) = packed_normal(n)
+			most = fit(n, at(x, y))
+			steps.all(|a| steps.all(|b| fit(n, at(x + a - 2, y + b - 2)) <= most + 0.0000000001))
+		},
+	)
+}
+
+expect [{ x: 0, y: 0, z: 2 }, { x: 3, y: 0, z: 0 }, { x: 0, y: -1, z: 0 }, { x: 0, y: 0, z: 0 }].map(packed_normal) == [(511, 511), (1022, 511), (511, 0), (511, 511)]
 
 # The axes, a diagonal below, and a normal without a length.
 expect [{ x: 0, y: 0, z: 2 }, { x: 3, y: 0, z: 0 }, { x: 0, y: 0, z: -1 }, { x: 1, y: -1, z: -2 }, { x: 0, y: 0, z: 0 }].map(fold_normal) == [(0, 0), (1, 0), (1, 1), (0.75, -0.75), (0, 0)]

@@ -23,4 +23,7 @@ MUTANTS = [
     ("the lines of a profile are the full ones", "Debug.roc", "} else if state.run != Off {", "} else if state.run != Off and state.open == False {"),
     ("the entity is the next one", "Debug.roc", "found: if (at == index)", "found: if (at == index + 1)"),
     ("a closed panel draws its groups", "Debug.roc", "if (state.open) state.groups else 0", "state.groups"),
+    ("the survey names the first layer", "Survey.roc", "if (has_only) l.only else", "if (has_only) !l.only else"),
+    ("the survey shows far faces", "Survey.roc", ".keep_if(|f| f.points.any(near))", ""),
+    ("a third click moves the end of the way", "Survey.roc", "_ => { ..s, ends: From(p) }", "Both(a, _) => { ..s, ends: Both(a, p) }\n			NoEnds => { ..s, ends: From(p) }"),
 ]

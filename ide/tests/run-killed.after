@@ -1,0 +1,2 @@
+# The first run had a server with a good build.
+[ "$(wc -l < .opened)" = 1 ]

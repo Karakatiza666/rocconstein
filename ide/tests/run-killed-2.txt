@@ -1,0 +1,2 @@
+until 10000 expect count .file 5
+expect text #run "Run"

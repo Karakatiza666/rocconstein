@@ -1,3 +1,5 @@
+import Bounded
+import Counts
 import Store
 
 ## The entities near a point, for games without physics: shots against rocks, a crowd that keeps
@@ -8,6 +10,9 @@ import Store
 ##     Game.each_out("shots", shots, |w| w.near, |shot, c, near, out| ..)
 ##
 ## The grid keeps the positions of the last `fill`. `Store.get` gives the entity of the present.
+##
+## A world with edges takes `Near.within`: its `Near.Within` answers the same questions faster,
+## and also `nearest`, `first`, `any` and `push`, with a mark for each entity.
 Near :: { cell : F32, starts : List(U32), rows : List(Near.Row) }.{
 	Row : { id : Store.Id, x : F32, y : F32, z : F32 }
 
@@ -68,6 +73,28 @@ Near :: { cell : F32, starts : List(U32), rows : List(Near.Row) }.{
 			Err(_) => fold_all(near, at, init, f)
 		}
 	}
+
+	## The grid of a world with edges: `width` by `height` cells of side `cell` from the corner
+	## (`x`, `z`), over x and y of `fill`, over x and z of `fill3`. An entity outside goes to the
+	## nearest cell of the edge, and its distances stay exact. `room` is as for `new`.
+	within : { cell : F32, x : F32, z : F32, width : U32, height : U32, room : U64 } -> Near.Within
+	within = |{ cell, x, z, width, height, room }| {
+		if !(cell > 0) {
+			crash "Near.within: `cell` must be above 0"
+		}
+		n = width.to_u64() * height.to_u64()
+		if n == 0 or n > 0x40_0000 {
+			crash "Near.within: the grid must have 1 to 4,194,304 cells"
+		}
+		Bounded.new({ cell, x, z, width: width.to_u64(), height: height.to_u64(), room })
+	}
+
+	## Every mark, for `marks` of `nearest`, `first`, `any` and `push`.
+	all_marks : U32
+	all_marks = 0xFFFF_FFFF
+
+	## The grid of `within`, with the marks of its entities.
+	Within : Bounded
 }
 
 Cell : { x : I64, y : I64, z : I64 }
@@ -123,11 +150,11 @@ buckets_for = |room| {
 fill_with : Near, Store(e), (Store.Id, e -> Near.Row) -> Near
 fill_with = |{ cell, starts, rows }, s, row_of| {
 	n = s.len()
-	zeros = if (n + 2 > starts.len()) List.repeat(0, buckets_for(n) + 2) else zeroed(starts)
+	zeros = if (n + 2 > starts.len()) List.repeat(0, buckets_for(n) + 2) else Counts.zeroed(starts)
 	buckets = zeros.len() - 2
 	counts = s.fold(zeros, |l, id, e| l.update(bucket_of(cell_of(cell, row_of(id, e)), buckets) + 2, |k| k + 1) ?? [])
 	filled = s.fold(
-		{ next: sums(counts), rows: resized(rows, n) },
+		{ next: Counts.sums(counts), rows: resized(rows, n) },
 		|{ next, rows: placed }, id, e| {
 			row = row_of(id, e)
 			b = bucket_of(cell_of(cell, row), buckets) + 1
@@ -136,33 +163,6 @@ fill_with = |{ cell, starts, rows }, s, row_of| {
 		},
 	)
 	{ cell, starts: filled.next, rows: filled.rows }
-}
-
-zeroed : List(U32) -> List(U32)
-zeroed = |l| {
-	n = l.len()
-	var $l = l
-	var $i = 0.U64
-	while $i < n {
-		$l = $l.set($i, 0) ?? []
-		$i = $i + 1
-	}
-	$l
-}
-
-# Each number plus all numbers before it.
-sums : List(U32) -> List(U32)
-sums = |l| {
-	n = l.len()
-	var $l = l
-	var $sum = 0.U32
-	var $i = 0.U64
-	while $i < n {
-		$sum = $sum + ($l.get($i) ?? 0)
-		$l = $l.set($i, $sum) ?? []
-		$i = $i + 1
-	}
-	$l
 }
 
 # `n` rows of any content in the memory of `rows`.
@@ -319,4 +319,133 @@ expect {
 	nan = 0.F32 / 0
 	keys2(near, { x: 1e12, y: 0, r: 1 }) == [1] and keys2(near, { x: 0, y: 0, r: 0.001 }) == [0x1_0000_0001]
 		and keys2(near, { x: 0, y: 0, r: -1 }) == [] and keys2(near, { x: 0, y: 0, r: nan }) == [] and keys2(near, { x: nan, y: 0, r: 1 }) == []
+}
+
+# A `Within` over a part of the points agrees with a test of every entity, also for points that
+# are outside of its cells, and with `Near` in the plane of `fill` and of `fill3`.
+expect {
+	dots = scatter(300)
+	s = flat(dots)
+	d = deep(dots)
+	two = Near.within({ cell: 2, x: -6, z: -4, width: 5, height: 4, room: 4 }).fill(s)
+	three = Near.within({ cell: 1.5, x: -6, z: -4, width: 9, height: 3, room: 300 }).fill3(d)
+	[0, 0.5, 2, 5, 19, 1000].all(|r| scatter(20).concat([{ x: 40, y: -40, z: 40 }]).all(|p| {
+		at = { x: p.x, y: p.y, r }
+		at3 = { x: p.x, y: p.y, z: p.z, r }
+		sorted(two.fold(at, [], |l, id, _| l.append(id.key()))) == slow2(s, at)
+			and sorted(three.fold3(at3, [], |l, id, _| l.append(id.key()))) == slow3(d, at3)
+	}))
+}
+
+# The mark of a dot in the tests: 0 to 2.
+mark_of : Dot -> U32
+mark_of = |d| ((d.x + d.y + 20) * 7).floor_to_i32_try().map_ok(|v| v.to_u32_wrap() % 3) ?? 0
+
+# The nearest by a test of every entity: the distance, and the keys at that distance.
+slow_nearest : Store(Dot), Dot, F32, U32, (Store.Id -> Bool) -> Try(F32, [None])
+slow_nearest = |s, p, r, marks, keep| {
+	best = s.fold(-1.F32, |b, id, dot| {
+		d = ((dot.x - p.x) * (dot.x - p.x) + (dot.y - p.y) * (dot.y - p.y) + (dot.z - p.z) * (dot.z - p.z)).sqrt()
+		if d <= r and (1.U32).shl_wrap(mark_of(dot).to_u8_wrap()).bitwise_and(marks) != 0 and keep(id) and (b < 0 or d < b) d else b
+	})
+	if (best < 0) Err(None) else Ok(best)
+}
+
+# `nearest3` and `any3` agree with a test of every entity: marks, a filter, a small and a large
+# radius, and points outside of the grid.
+expect {
+	s = deep(scatter(300))
+	near = Near.within({ cell: 1, x: -7, z: -5, width: 12, height: 11, room: 300 }).fill_marked3(s, mark_of)
+	keep = |id| id.parts().slot % 2 == 0
+	[0, 0.7, 2, 6, 1000].all(|r| scatter(40).concat([{ x: -30, y: 0, z: 25 }]).all(|p| {
+		[1, 6, 7, 0].all(|marks| {
+			want = slow_nearest(s, p, r, marks, keep)
+			got = near.nearest3({ x: p.x, y: p.y, z: p.z, r, marks }, keep)
+			same = match got {
+				Ok(n) => want == Ok(n.distance) and keep(n.id) and s.get(n.id).map_ok(|dot| (1.U32).shl_wrap(mark_of(dot).to_u8_wrap()).bitwise_and(marks) != 0) == Ok(Bool.True)
+				Err(None) => want == Err(None)
+			}
+			same and near.any3({ x: p.x, y: p.y, z: p.z, r, marks }) == slow_nearest(s, p, r, marks, |_| Bool.True).is_ok()
+		})
+	}))
+}
+
+# At the same distance the cell with the lower number wins, then the first of the store.
+expect {
+	s = flat([{ x: 3, y: 1, z: 0 }, { x: 1, y: 3, z: 0 }, { x: 1, y: -1, z: 0 }, { x: -1, y: 1, z: 0 }, { x: -1, y: 1, z: 0 }])
+	near = Near.within({ cell: 2, x: -4, z: -4, width: 5, height: 5, room: 8 }).fill(s)
+	won = near.nearest({ x: 1, y: 1, r: 5, marks: Near.all_marks }, |_| Bool.True)
+	second = near.nearest({ x: 1, y: 1, r: 5, marks: Near.all_marks }, |id| id.parts().slot != 2)
+	won.map_ok(|n| n.id.parts().slot) == Ok(2) and second.map_ok(|n| n.id.parts().slot) == Ok(3)
+}
+
+# A nearer entity two cells away wins over one in the cell beside.
+expect {
+	s = flat([{ x: 2.9, y: 1, z: 0 }, { x: 8.05, y: 1, z: 0 }])
+	near = Near.within({ cell: 2, x: 0, z: 0, width: 8, height: 1, room: 2 }).fill(s)
+	near.nearest({ x: 5.9, y: 1, r: 9, marks: Near.all_marks }, |_| Bool.True).map_ok(|n| n.id.parts().slot) == Ok(1)
+}
+
+# The first on a straight way by a test of every entity: how far along, and its place.
+slow_first : Store(Dot), Dot, { x : F32, z : F32 }, F32, F32, U32 -> Try({ distance : F32, x : F32, z : F32 }, [None])
+slow_first = |s, p, dir, far, r, marks| s.fold(
+	Err(None),
+	|best, _, dot| {
+		ahead = (dot.x - p.x) * dir.x + (dot.z - p.z) * dir.z
+		off = ((dot.x - p.x) * dir.z - (dot.z - p.z) * dir.x).abs()
+		nearer = match best {
+			Ok(b) => ahead < b.distance
+			Err(None) => Bool.True
+		}
+		if (1.U32).shl_wrap(mark_of(dot).to_u8_wrap()).bitwise_and(marks) != 0 and ahead >= 0 and ahead <= far and off <= r and nearer {
+			Ok({ distance: ahead, x: dot.x, z: dot.z })
+		} else {
+			best
+		}
+	},
+)
+
+# `first3` agrees with a test of every entity in 8 directions: marks, a thin and a wide way, a
+# short and a long one, and ways that start outside of the grid.
+expect {
+	s = deep(scatter(300))
+	near = Near.within({ cell: 1.5, x: -7, z: -5, width: 9, height: 8, room: 300 }).fill_marked3(s, mark_of)
+	dirs = [{ x: 1, z: 0 }, { x: 0, z: 1 }, { x: -1, z: 0 }, { x: 0, z: -1 }, { x: 0.6, z: 0.8 }, { x: -0.8, z: 0.6 }, { x: 0.8, z: -0.6 }, { x: -0.6, z: -0.8 }]
+	scatter(30).concat([{ x: -30, y: 0, z: 25 }]).all(|p| dirs.all(|dir| [(3, 0.2), (40, 0.4), (40, 2.5)].all(|(far, r)| [1, 6, 0].all(|marks| {
+		want = slow_first(s, p, dir, far, r, marks)
+		near.first3({ x: p.x, z: p.z, dx: dir.x, dz: dir.z, far, r, marks }).map_ok(|n| { distance: n.distance, x: n.x, z: n.z }) == want
+	}))))
+}
+
+# The plane has the same way with y, and an entity behind the start or past the end is no hit.
+expect {
+	s = flat([{ x: 1, y: 5, z: 0 }, { x: 1.3, y: 9, z: 0 }, { x: 1, y: 1, z: 0 }])
+	near = Near.within({ cell: 2, x: 0, z: 0, width: 8, height: 8, room: 8 }).fill(s)
+	from = |y, far| near.first({ x: 1.2, y, dx: 0, dy: 1, far, r: 0.4, marks: Near.all_marks }).map_ok(|n| (n.id.parts().slot, n.y))
+	# The last piece of the way is half of a cell long, and only it reads the last cell.
+	end = Near.within({ cell: 2, x: 0, z: 0, width: 8, height: 8, room: 8 }).fill(flat([{ x: 1, y: 10.3, z: 0 }]))
+	end.first({ x: 1, y: 0.5, dx: 0, dy: 1, far: 9.9, r: 0.3, marks: Near.all_marks }).is_ok()
+		and from(2, 20) == Ok((0, 5)) and from(5.5, 20) == Ok((1, 9)) and from(2, 2.5) == Err(None) and from(9.5, 20) == Err(None) and from(2, -1) == Err(None)
+}
+
+# The push away: from each side, more when nearer, not from itself, not from other marks, and
+# two at one point part.
+expect {
+	s = flat([{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, { x: 0, y: -0.5, z: 0 }, { x: 9, y: 9, z: 0 }, { x: 9, y: 9, z: 0 }])
+	near = Near.within({ cell: 2, x: 0, z: 0, width: 8, height: 8, room: 8 }).fill(s)
+	ids = s.fold([], |l, id, _| l.append(id))
+	id = |i| ids.get(i) ?? Store.Id.none
+	at = |x, y, i| near.push({ x, y, r: 2, marks: Near.all_marks, self: id(i) })
+	at(0, 0, 0) == { x: -0.5, y: 0.75 } and at(9, 9, 3) == { x: -1, y: 0 } and at(9, 9, 4) == { x: 1, y: 0 }
+		and near.push({ x: 0, y: 0, r: 2, marks: 2, self: id(0) }) == { x: 0, y: 0 } and near.push({ x: 0, y: 0, r: 0, marks: 1, self: id(0) }) == { x: 0, y: 0 }
+}
+
+# A new fill replaces the old one, and positions that are no number land in a cell.
+expect {
+	near = Near.within({ cell: 1, x: 0, z: 0, width: 4, height: 4, room: 0 }).fill(flat(scatter(50)))
+	none = near.fill(flat([]))
+	nan = 0.F32 / 0
+	all = { x: 0, y: 0, r: 100, marks: Near.all_marks }
+	near.any(all) and !none.any(all) and !near.any({ ..all, x: nan }) and !near.any({ ..all, r: nan })
+		and near.nearest({ ..all, r: -1 }, |_| Bool.True) == Err(None) and near.fold({ x: 0, y: 0, r: nan }, 0, |n, _, _| n + 1) == 0
 }

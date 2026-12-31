@@ -1,0 +1,71 @@
+<script lang="roc">
+import core.Ctx
+import rocco.Kit
+import Meadow
+import Words
+
+# The page of android.roc: the meadow, and above it the way into a room, the players and the pause.
+Model : { kit : Meadow.MeadowKit, name : Str, room : Str, relay : Str }
+
+init! : Str, Ctx(Model) => Model
+init! = |args, ctx| { kit: Kit.start!(ctx, Meadow.spec, kit_of), name: "Phone", room: "meadow", relay: if (args.is_empty()) "ws://127.0.0.1:8787/relay" else args }
+
+Stage : [Door, Lobby, Match, Waits]
+
+stage : Meadow.MeadowKit -> Stage
+stage = |k|
+	match k.world().line.room().stage() {
+		_ if k.status != Ready => Waits
+		Off => Door
+		Over(_) => Door
+		Lobby => Lobby
+		Playing => Match
+		_ => Waits
+	}
+
+enter : Meadow.MeadowKit, Str, Str, [Make(U8), Join] -> Meadow.MeadowKit
+enter = |k, room, name, how| Meadow.room(k, |r| r.enter({ room, how }, { name, ready: False, pick: 0 }))
+
+is_first : Meadow.MeadowKit -> Bool
+is_first = |k| k.world().line.room().first() == Ok(k.world().line.room().me())
+
+leave : Meadow.MeadowKit -> Meadow.MeadowKit
+leave = |k| Meadow.room(k, |r| r.leave())
+</script>
+
+<script public lang="roc">
+import core.Lens
+import Meadow
+
+kit_of : Lens(Model, Meadow.MeadowKit)
+kit_of = Lens.new(|m| m.kit, |m, f| { ..m, kit: f(m.kit) })
+</script>
+
+<column width={Fill} height={Fill}>
+	{#if stage(kit) == Door}
+		<row spacing={8} padding={All(8)} align={Center}>
+			<text-field id="relay" bind:value={relay} placeholder="Relay" />
+			<text-field id="room" bind:value={room} placeholder="Room" />
+			<button id="make" onclick={|_| kit = enter(kit, room, name, Make(4))}>New room</button>
+			<button id="join" onclick={|_| kit = enter(kit, room, name, Join)}>Join</button>
+			<button id="alone" onclick={|_| kit = Meadow.alone(kit, name)}>Play alone</button>
+		</row>
+	{:else if stage(kit) == Lobby}
+		<row spacing={8} padding={All(8)} align={Center}>
+			<button id="ready" onclick={|_| kit = Meadow.room(kit, |r| r.card({ name, ready: True, pick: 0 }))}>Ready</button>
+			{#if is_first(kit)}
+				<button id="start" onclick={|_| kit = Meadow.start(kit)}>Start</button>
+			{/if}
+			<button id="leave" onclick={|_| kit = leave(kit)}>Leave</button>
+		</row>
+	{:else if stage(kit) == Match}
+		<row spacing={8} padding={All(8)} align={Center}>
+			<button id="pause" onclick={|_| kit = Meadow.line(kit, |l| l.pause(l.look().pause == Runs))}>{if (kit.world().line.look().pause == Runs) "Pause" else "Go on"}</button>
+			<button id="quit" onclick={|_| kit = leave(kit)}>Leave</button>
+			<text id="report">{Words.report(kit)}</text>
+		</row>
+	{/if}
+	<text id="status">{Words.status(kit)}</text>
+	<text id="seats">{Words.seats(kit)}</text>
+	<gpu-surface name="herd" height={Fill} />
+</column>

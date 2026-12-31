@@ -1,0 +1,106 @@
+<script lang="roc" component>
+import dvui.Dvui
+import session.Session
+import Cells
+import world.Fields
+import world.Grid
+
+# The items of the active file that call one name, as rows. README.md, "The table view", has the
+# rules. A cell is read and written as a field of the inspector.
+Binds : { session : Session, grid : Grid.State }
+
+# The fields for the cells of a row.
+of : Fields, Fields.At -> Fields
+of = |fields, at| { ..fields, of: at }
+
+# The width of the rows in points, from the widths in ide.css. The scroll takes its extent from it.
+grid_width : U64 -> U32
+grid_width = |columns| (136 + 94 * columns).to_u32_wrap()
+
+is_selected : Session, Fields.At -> Bool
+is_selected = |session, at| session.selected() == Ok(at)
+</script>
+
+<column class="panel table">
+	<boink:effect key={Grid.key(session, grid.wanted)} at={grid} run={|_, g| {
+		g.write!(|old| Grid.follow(old, session))
+		Ok({})
+	}} />
+	{#if grid.fields.jumps > 0}
+		<boink:effect key={grid.fields.jumps.to_str()} do={|ctx| ctx.focus!("#editor")} />
+	{/if}
+	{#if grid.view.tags.is_empty()}
+		<label id="no-table" class="sentence">Open a .rocl file. The items that call one name are the rows here.</label>
+	{:else}
+		<row id="table-tags" class="picks">
+			{#each grid.view.tags as tag (tag)}
+				<button class:active={tag == grid.view.tag} onclick={|_| grid.wanted = tag}>{tag}</button>
+			{/each}
+		</row>
+	{/if}
+	{#if grid.fields.trouble != ""}
+		<label id="cell-trouble" class="broken">{grid.fields.trouble}</label>
+	{/if}
+	<scroll class="sheet" axis="xy">
+		<column id="grid" class="list" width={Px(grid_width(grid.view.columns.len()))}>
+			<row class="head">
+				<label class="cell item">item</label>
+				{#each grid.view.columns as column (column)}
+					<label class="cell">{column}</label>
+				{/each}
+			</row>
+			{#each grid.view.rows as r (r.at.item.to_str()) lazy={{ initial: 40 }}}
+				<row class="gridrow" id="row-{r.at.item}" class:active={is_selected(session, r.at)}>
+					<button class="cell item" tooltip="Line {r.line}" onclick={|_| session = session.select_item(r.at.path, r.at.item)}>{r.name}</button>
+					{#each r.cells as c (c.column)}
+						<row class="cell" id="cell-{r.name}-{c.column.replace_each(".", "-")}" a11y="{r.name} {c.column}">
+							{#match c.field}
+								{:case Cell(field)}
+									{#if Cells.is_number(field)}
+										<text_input class="number" a11y="{c.column} of {r.name}" value={of(grid.fields, r.at).shown(field)}
+											oninput={|text| grid.fields = of(grid.fields, r.at).drafted(field, text)}
+											onsubmit={|_| {
+												(next, changed) = grid.fields.entered(session)
+												grid.fields = next
+												session = changed
+											}}
+											onblur={|_| {
+												(next, changed) = grid.fields.entered(session)
+												grid.fields = next
+												session = changed
+											}} />
+									{:else if Cells.is_color(field)}
+										<row class="value">
+											<button class="color" onclick={|_| grid.fields = of(grid.fields, r.at).toggled(field)}><row class="swatch" bg={Cells.rgba(field)} />{field.text}</button>
+											{#if of(grid.fields, r.at).is_open(field)}
+												<color_picker value={Cells.rgba(field).to_wire()} onpointerdown={|_| grid.fields = grid.fields.painting()}
+													onpointerup={|_| grid.fields = grid.fields.painted()}
+													onpointermove={|e| if grid.fields.is_painting and !e.buttons.primary {
+														grid.fields = grid.fields.painted()
+													}}
+													onchange={|color| session = of(grid.fields, r.at).colored(session, field, color)} />
+											{/if}
+										</row>
+									{:else if Cells.is_code(field)}
+										<button class="code" tooltip="This value is code. Change it in line {field.line}." onclick={|_| {
+											(next, moved) = of(grid.fields, r.at).gone(session, field)
+											grid.fields = next
+											session = moved
+										}}>{field.text} (line {field.line})</button>
+									{:else}
+										<select a11y="{c.column} of {r.name}" selected={field.text} onchange={|tag| session = of(grid.fields, r.at).picked(session, field, tag)}>
+											{#each Cells.tags(field) as tag (tag)}
+												<option key={tag}>{tag}</option>
+											{/each}
+										</select>
+									{/if}
+								{:case Empty}
+									<label></label>
+							{/match}
+						</row>
+					{/each}
+				</row>
+			{/each}
+		</column>
+	</scroll>
+</column>

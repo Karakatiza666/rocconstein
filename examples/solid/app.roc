@@ -16,8 +16,6 @@ import assets.Look
 import core.App
 import core.Ctx
 import core.Frame
-import core.GpuDevice
-import core.Io
 import core.Lens
 import core.View
 import draw.Gizmo
@@ -34,7 +32,7 @@ import rb.Game
 import rb.Store
 import rocco.Kit
 import rocco.RoccoFrame
-import rocco.RoccoGpu
+import rocco.RoccoObjects
 import rocco.Show
 import stage.Stage
 import text.Book
@@ -43,8 +41,8 @@ import text.Book
 # of 240 small cubes that goes round, and in the middle a green cube in front of a larger magenta
 # cube (the depth probe of tests/solid). The camera stands still. Also the other draws of `draw`: a
 # stream of yellow spheres from a GPU buffer, a cyan flag from position and normal buffers (seen
-# from its back), a red line, and a 2D sprite on top. `Kit` runs the game. A second task makes the
-# GPU buffers of the stream and the flag and puts them into the world.
+# from its back), a red line, and a 2D sprite on top. `Kit` runs the game. `objects` of its
+# spec makes the GPU buffers of the stream and the flag.
 
 # An entity in 3D: its place, the axis and the angle of its turn, the turn a second, its look.
 Prop := { x : F32, y : F32, z : F32, axis : { x : F32, y : F32, z : F32 }, angle : F32, spin : F32, orbit : F32, look : Look }.{
@@ -86,7 +84,7 @@ Extra : {
 	indices : U64,
 }
 
-W : { props : Store(Prop), ring : Store(Prop), probe : Store(Prop), extra : [Loading, On(Extra)] }
+W : { props : Store(Prop), ring : Store(Prop), probe : Store(Prop), extra : Extra }
 
 props : Game.Lens(W, Store(Prop), b, c)
 props = |w, b, f| {
@@ -143,7 +141,7 @@ world = |{}| {
 		.spawn3(prop(4.5, 0.2, 0, -0.9, Look.capsule(0.4, 0.6, 0xFF30_C0FF))).0
 		.spawn3(prop(-4.5, 0.2, -4, 1.1, { ..cube(0.6, 0.9, 0.6, 0xFFFF_A040), model: 4 })).0
 		.spawn3(prop(4.5, 0.2, -4, 0.5, cube(0.7, 0.4, 0.9, 0xFF40_40E0))).0
-	{ props: props0, ring: spawn_ring(Store.with_capacity3(ring_size), 0), probe: probe0, extra: Loading }
+	{ props: props0, ring: spawn_ring(Store.with_capacity3(ring_size), 0), probe: probe0, extra: { streams: Streams.no_handles, lines: Gizmo.no_handles, line: Gizmo.new(0), stream: 0, flag: { positions: 0, normals: 0 }, indices: 0 } }
 }
 
 game : Game.Spec(W, Actions(Act), {}, [Nothing], RoccoFrame.Lent)
@@ -166,7 +164,7 @@ picture : Stage.Config
 picture = { ..Stage.light_solid, tone: Clamp, shadows: NoShadows, clear: { r: 0.55, g: 0.7, b: 0.9, a: 1 } }
 
 spec : Kit.Spec(W, Act, {}, [Nothing])
-spec = { canvas: "board", picture, keys: Bindings.new([], []), game, start: world, show, models: Kit.draw_models }
+spec = { canvas: "board", picture, keys: Bindings.new([], []), game, start: world, show, models: Kit.draw_models, objects: Kit.objects({ of: |w| w.extra, put: |w, extra| { ..w, extra }, make!: extra! }) }
 
 # The stream: 4 spheres, records of 32 bytes (position, 4 bytes not read, quaternion).
 stream_count : U32
@@ -214,31 +212,28 @@ show = |w, s|
 		.paint(Screen, {}, |pen, _| pen.disc({ image: Book.white, w: 48, h: 48, tint: 0xFF00_00FF }, { x: 40, y: 560, angle: 0 }))
 		|> draw_extra(w)
 
-# The stream, the flag and the line, when their task is done.
+# The stream, the flag and the line.
 draw_extra : Show, W -> Show
-draw_extra = |s, w|
-	match w.extra {
-		Loading => s
-		On(x) => {
-			parts = s.parts()
-			streamed = Streams.stream(
-				parts.stage,
-				x.streams,
-				parts.art.models(),
-				parts.library,
-				{ group: x.stream, offset: 0, count: stream_count, layout: stream_layout, look: Look.ball(0.35, 0xFF00_FFFF), casts: False },
-			)
-			flagged = Streams.mesh(
-				streamed,
-				x.streams,
-				parts.art.models(),
-				{ groups: x.flag, positions: flag_layout, normals: flag_layout, indices: { buffer: x.indices, format: Index16, count: 6 }, colour: 0xFFFF_FF00, casts: False },
-			)
-			Show.make({ ..parts, stage: Gizmo.draw(flagged, x.lines, x.line) })
-		}
-	}
+draw_extra = |s, w| {
+	x = w.extra
+	parts = s.parts()
+	streamed = Streams.stream(
+		parts.stage,
+		x.streams,
+		parts.art.models(),
+		parts.library,
+		{ group: x.stream, offset: 0, count: stream_count, layout: stream_layout, look: Look.ball(0.35, 0xFF00_FFFF), casts: False },
+	)
+	flagged = Streams.mesh(
+		streamed,
+		x.streams,
+		parts.art.models(),
+		{ groups: x.flag, positions: flag_layout, normals: flag_layout, indices: { buffer: x.indices, format: Index16, count: 6 }, colour: 0xFFFF_FF00, casts: False },
+	)
+	Show.make({ ..parts, stage: Gizmo.draw(flagged, x.lines, x.line) })
+}
 
-Model : { kit : Kit(W, Act, {}, [Nothing]), note : Str }
+Model : { kit : Kit(W, Act, {}, [Nothing]) }
 
 kit : Lens(Model, Kit(W, Act, {}, [Nothing]))
 kit = Lens.new(|m| m.kit, |m, f| { ..m, kit: f(m.kit) })
@@ -249,44 +244,28 @@ loop = Kit.loop(spec, "kit", kit)
 main = App.{ init!, view, game: loop }
 
 init! : Str, Ctx(Model) => Model
-init! = |_flags, ctx| {
-	ctx.run!(|io| RoccoGpu.run!(io, extra!, |m, note| { ..m, note }))
-	{ kit: Kit.start!(ctx, spec, kit), note: "" }
-}
+init! = |_flags, ctx| { kit: Kit.start!(ctx, spec, kit) }
 
-# The buffers of the stream and the flag. It waits for `Kit`, whose frame buffer the line uses.
-extra! : Io(Model) => Try({}, GpuDevice.Error)
-extra! = |io| {
-	parts = io.when!(|m| if (m.kit.status == Ready) Ok(m.kit.installed()) else Err(Waits))?
-	screen = RoccoGpu.open!(io, "board")?
-	{ device, render: _, surface: _ } = screen
-	config = Stage.fit(picture, screen.render.caps!()?)
-	streams = Streams.handles(RoccoGpu.make!(screen, Streams.kit(config))?)
-	lines = Gizmo.handles(parts, RoccoGpu.make!(screen, Gizmo.kit(config))?)
-	stored! = |data| device.upload!({ usage: [Storage], owner: App }, bytes_of(data))
-	records = stored!(stream_records)?
-	positions = stored!(flag_positions)?
-	normals = stored!(flag_normals)?
-	indices = device.upload!({ usage: [Index], owner: App }, flag_indices)?
-	stream_group = RoccoGpu.make!(screen, Streams.stream_group(config, records.id))?
-	flag = RoccoGpu.make!(screen, Streams.mesh_groups(config, { positions: positions.id, normals: normals.id }))?
-	line = Gizmo.new(1).width(2).line({ x: -1.5, y: 3.8, z: 2 }, { x: 1.5, y: 3.8, z: 2 }, 0xFF00_00FF)
-	extra = On(
-		{
-			streams,
-			lines,
-			line,
-			stream: stream_group.groups.get(0) ?? 0,
-			flag: { positions: flag.groups.get(0) ?? 0, normals: flag.groups.get(1) ?? 0 },
-			indices: indices.id,
-		},
-	)
-	io.write!(|m| { ..m, kit: with_extra(m.kit, extra) })
-	Ok({})
+# The buffers of the stream and the flag, and what draws them.
+extra! : RoccoObjects(s) => Try(Extra, Str)
+extra! = |gpu| {
+	streams = gpu.streams!()?
+	lines = gpu.gizmo!()?
+	records = gpu.upload!([Storage], bytes_of(stream_records))?
+	positions = gpu.upload!([Storage], bytes_of(flag_positions))?
+	normals = gpu.upload!([Storage], bytes_of(flag_normals))?
+	indices = gpu.upload!([Index], flag_indices)?
+	stream_group = gpu.make!(|config| Streams.stream_group(config, records.id))?
+	flag = gpu.make!(|config| Streams.mesh_groups(config, { positions: positions.id, normals: normals.id }))?
+	Ok({
+		streams,
+		lines,
+		line: Gizmo.new(1).width(2).line({ x: -1.5, y: 3.8, z: 2 }, { x: 1.5, y: 3.8, z: 2 }, 0xFF00_00FF),
+		stream: stream_group.groups.get(0) ?? 0,
+		flag: { positions: flag.groups.get(0) ?? 0, normals: flag.groups.get(1) ?? 0 },
+		indices: indices.id,
+	})
 }
-
-with_extra : Kit(W, Act, {}, [Nothing]), [Loading, On(Extra)] -> Kit(W, Act, {}, [Nothing])
-with_extra = |k, extra| { ..k, game: { ..k.game, user: { ..k.game.user, extra } } }
 
 view : View(Model)
 view =
@@ -296,6 +275,20 @@ view =
 		[
 			el("canvas", [attr("data-gpu", "board"), attr("style", "width: 100%; max-width: 800px; height: 600px; display: block")], []),
 			el("p", [attr("id", "hud")], [Html.scope("kit.game.user.ring", text_of(|m| "ring ${m.kit.game.user.ring.len().to_str()} props ${m.kit.game.user.props.len().to_str()}"))]),
-			el("p", [attr("id", "note")], [Html.scope("note", text_of(|m| "${m.note}${m.kit.fault}"))]),
+			el(
+				"p",
+				[attr("id", "note")],
+				[
+					Html.scope(
+						"kit",
+						text_of(
+							|m| match m.kit.status {
+								Failed(why) => why
+								_ => m.kit.fault
+							},
+						),
+					),
+				],
+			),
 		],
 	)

@@ -1,0 +1,9 @@
+# A desktop app: it has its own window and no page. The IDE ends while it runs, and so does the app.
+until 10000 expect count .file 1
+key f5
+until 200000 expect text #run "Stop (runs)"
+wait 2000
+key f9
+until 5000 expect text #summary "No problems - boink check did not run: the app is there"
+expect text #run "Stop (runs)"
+expect count .problem 0

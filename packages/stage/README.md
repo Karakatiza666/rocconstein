@@ -2,6 +2,8 @@
 
 The frame of a game: render passes, camera, lights, one buffer for the data of a frame, and a WGSL prelude for the shaders of other packages. The package imports no platform. Drawing packages import `stage` and not each other.
 
+The design of the renderer, its textures and shaders is in [docs/renderer.md](../../docs/renderer.md). A change of this package that touches them updates it.
+
 ## Use
 
 ```roc
@@ -62,11 +64,83 @@ Always take the format from `Stage.fit_of`. The target holds encoded colour, so 
 
 - Set the lights after `begin`, in each frame.
 - At distance 1, a lamp gives the light of a sun of the same `colour`. The light falls with the square of the distance and is 0 at `range`.
-- A small `range` makes the picture faster, because each pixel visits only the lamps of its tile.
-- A picture has 32 lamps. The stage leaves out lamps that light nothing in the picture and does not count them. After the 32nd it drops lamps and counts them in `stats().dropped`, so add the important ones first.
+- A small `range` makes the picture faster, because each pixel visits only the lamps of its cluster: a column, a row and a slice in depth of the view.
+- A picture has 256 lamps. The stage leaves out lamps that light nothing in the picture and does not count them. After the 256th it drops lamps and counts them in `stats().dropped`, so add the important ones first. It also drops a lamp for which the frame buffer has no room.
+- Lamps cost bytes only in a frame that has them: 464 for the first 32 lamps together, 328 more for each 32 after them, and 48 for each lamp.
 - Lamps cast no shadow and light the back of a wall too.
 
-The cascades of the sun move in whole texels, so the edges of shadows do not flicker when the camera moves or turns. The last tenth of each cascade blends into the next one, and that of the last cascade fades out. A caster has a shadow if its distance toward the sun is less than the reach `far`.
+## Shadows
+
+| `shadows` | For | The cascades |
+| --- | --- | --- |
+| `Cascades({ count, size, far })` | a camera near the ground | from the eye to `far`, the first ones small |
+| `Ground({ count, size, far, low, high })` | a camera above the land: strategy, city building | around the land in the picture, between the heights `low` and `high` |
+
+From above, the first of `Cascades` have nothing in them, and each caster is drawn once for each cascade. `Ground` follows the height and the zoom of the camera, so one cascade is enough, and its casters are only those around the picture. Give `low` and `high` of the land with what stands on it: what is outside of them can lose its shadow at the edge of the picture. When the camera sees the horizon, the cascade reaches to `far` and its shadows are coarse: use `Cascades` there.
+
+`Stage.above` is the config for such a camera:
+
+```roc
+picture = { ..Stage.above, shadows: Ground({ count: 1, size: 2048, far: 400, low: -4, high: 30 }) }
+```
+
+It draws with 1 sample into a picture of 1.4 times the width and height of the target, and blends 4 places for each pixel. Thousands of small figures have edges in almost every pixel, where 4 samples cost more than twice the pixels do. A scene with few and large models is faster with 4 samples at scale 1, as in `solid`. The README of [troops](../troops/README.md) has the times.
+
+On a phone, use `Stage.light_above`. It has no bloom, 4 samples at scale 1 and a shadow map of 1536. The GPU of a phone keeps the samples in its own memory, so they cost less there than a larger picture.
+
+The cascades of the sun move in whole texels, so the edges of shadows do not flicker when the camera moves or turns. The last tenth of each cascade blends into the next one, and that of the last cascade fades out. A caster of `Cascades` has a shadow if its distance toward the sun is less than the reach `far`. The size of a cascade of `Ground` changes in steps of 19%, so a small move of the camera keeps the texels.
+
+## Veil
+
+The veil darkens the ground, and all that stands on it, in cells: what a player of a strategy game does not see, or the shadows of clouds.
+
+```roc
+config = Stage.fit({ ..Stage.solid, veil: Stage.veil_over({ x: 0, z: 0, cell: 2, width: 256, height: 256 }) }, caps)
+
+# In a turn, when the cells change: a byte for each, rows of x one after the other in z.
+stage2 = stage.turn().veil(shown)
+```
+
+`light_surface` multiplies the light of a surface with the veil over its x and z: 0 is dark, 255 full light. The GPU blends the cells that are beside each other. So the land of `terrain`, the models of `draw` and the figures of `troops` are dark in the same places. `navgrid.Sight` gives such bytes.
+
+The veil does not darken what has no `light_surface`: sprites, text, particles, water, marks, the glow of a material and the sky. A game leaves out or dims these itself. A config with no veil has the same shaders and kit as a stage without this part.
+
+## Haze
+
+`haze: Stage.haze_over({ near, far, colour })` lets all that has `light_surface` take a colour with the distance from the eye, from `near` metres on, and `colour` alone from `far` on. Give it the colour of `clear` (sRGB, r in the low byte), and a `far` below the end of the land: then the player sees no edge of the world, and the land and the figures on it fade alike.
+
+```roc
+picture = { ..Stage.solid, clear: { r: 0.62, g: 0.76, b: 0.88, a: 1 }, haze: Stage.haze_over({ near: 150, far: 1450, colour: 0xFFE0_C29E }) }
+```
+
+The haze does not cover what the veil does not darken either. A config with no haze has the same shaders as a stage without this part.
+
+## Reflections of the sky
+
+`shine: Stage.sky_shine` gives smooth and metal surfaces a reflection: the `up` or the `down` of `Ambient` by the direction of the reflection, with a sharp horizon on a mirror and a soft one on a rough surface. At a flat angle, surfaces reflect more.
+
+```roc
+picture = { ..Stage.solid, shine: Stage.sky_shine }
+```
+
+It needs no texture and no pass. `shine: Stage.sky_map` takes the light of a real sky in its place, for matte surfaces and for reflections. Put a panorama (`.hdr`) into the folder of a pack and give its bytes to `sky` in each turn, which writes them only when they change:
+
+```roc
+picture = { ..Stage.solid, shine: Stage.sky_map }
+white = { x: 1, y: 1, z: 1 }
+lit = |stage, library| match library.data(Art.evening) {
+	Ok(map) => stage.sky(map).light(Ambient({ up: white, down: white }))
+	Err(NotReady) => stage
+}
+```
+
+The colours of `Ambient` scale the map, so a game can make it darker toward the night. A white map gives the picture of `sky_shine`. Without `shine` a reflection has the light of a matte surface, so metal looks flat. A config with no `shine` has none of its code.
+
+## Light through surfaces
+
+`through: Stage.light_through` lets light through the leaves, the wax and the skin of a pack, from the sun and from lamps. The materials say how, with `scatter` in the options of the package [gltf](../gltf/README.md). A leaf with the sun behind it glows, and skin has no hard line between light and shadow.
+
+A shader of your own sets `through` before it calls `light_surface` (`through.wgsl`). A config without it has the same shaders as a stage without this part, and the same materials are solid.
 
 ## Phases
 
@@ -74,6 +148,7 @@ The cascades of the sun move in whole texels, so the edges of shadows do not fli
 | --- | --- | --- | --- |
 | `Casters` | world, once for each cascade | `LessEqual`, writes | calls |
 | `Opaque` | world | `GreaterEqual`, writes | calls |
+| `Ground` | world | `Greater`, writes | calls |
 | `Sky` | world | `GreaterEqual` | calls |
 | `Blend(distance)` | world | `GreaterEqual` | far first, then calls |
 | `Debug` | world | `GreaterEqual` | calls |
@@ -81,6 +156,8 @@ The cascades of the sun move in whole texels, so the edges of shadows do not fli
 | `Screen` | CSS pixels from the top left | none | calls |
 
 The depth of the world is 1 at the near plane and 0 at infinity. There is no far plane. A sky at infinity has the clip depth 0. The depth of a cascade is 0 at the side of the sun and 1 at the far side.
+
+`Ground` is for the land under all solid things. The GPU then lights only the land that they do not cover. `terrain` uses it. In `Flat`, draw a ground in `Opaque` before the things on it.
 
 `Flat` tests no depth. It draws the phases in the order of the table, without `Casters`.
 
@@ -109,6 +186,8 @@ if room.bytes == 0 {
 }
 ```
 
+`write_texture` writes a rectangle of a texture of the app before all passes, also on a turn that draws nothing.
+
 The alignment of a room is the size of its record, so `instance_index * (size / 16)` is the place of a record in `records`. A pipeline with no group 1 has an empty list there, `[]`.
 
 `Stage.no_parts` with `install` gives a stage that writes its whole list, for tests with no GPU.
@@ -119,9 +198,15 @@ The alignment of a room is the size of its record, so `instance_index * (size / 
 | --- | --- | --- | --- |
 | 0, view: `Flat`, `Casters`, and `Over` and `Screen` of `Hdr` | 0 | `view`, uniform of 256 bytes, dynamic offset | both |
 | 0, lit: the main pass of `Direct` and `Hdr` | 0 | `view`, as above | both |
-| | 1 | `lit`, uniform of 2,464 bytes, dynamic offset | fragment |
+| | 1 | `lit`, uniform of 352 bytes, dynamic offset | fragment |
 | | 2 | the shadow atlas, a depth texture | fragment |
 | | 3 | comparison sampler, `LessEqual` | fragment |
+| | 4 | `lamp_words`, the frame buffer as read-only storage with a stride of 16 bytes | fragment |
+| | 5 | with a veil: its texture, `R8` | fragment |
+| | 6 | with a veil: a linear sampler | fragment |
+| | 8 | with `sky_map`: the map, `Rgba16Float`, 128 x 128 with 4 levels | fragment |
+| | 9 | with `sky_map`: a linear sampler | fragment |
+| | 10 | with `sky_map`: the 9 colours of the matte light, uniform of 144 bytes | fragment |
 | 1 | any | the material of the package | any |
 | 2 | 0 | `records`, read-only storage with a stride of 16 bytes | vertex |
 | 3 | any | other data of the package, such as the joint matrices of `Models` | any |
@@ -139,7 +224,8 @@ One record of the command list writes it. Its usages are `Uniform`, `Storage`, `
 | 0 | view of the world | 256 |
 | 256 | view of `Screen` | 256 |
 | 512 | rooms, in the order of the calls, each at its alignment | the data of the game |
-| the next multiple of 256 | lit block, not in `Flat` | 2,464 |
+| the next multiple of 256 | lit block, not in `Flat` | 352 |
+| after it | masks and lamps, in a frame with lamps | see below |
 | the next multiple of 256 | a view for each cascade | 256 each |
 
 ### The view, 256 bytes
@@ -158,7 +244,7 @@ In a flat view and in `Screen`, `right` is x, `up` is -y and `forward` is z. In 
 
 `size` is the target also when `Hdr` has a `scale` other than 1. Do not compare it with the pixel position of a fragment in the main pass.
 
-### The lit block, 2,464 bytes
+### The lit block, 352 bytes
 
 | Offset | Field in WGSL | Content |
 | --- | --- | --- |
@@ -167,10 +253,18 @@ In a flat view and in `Screen`, `right` is x, `up` is -y and `forward` is z. In 
 | 32 | `sky_up` | linear light from above, 0 |
 | 48 | `sky_down` | linear light from below, 0 |
 | 64 | `splits` | where each cascade ends, as distances along the view |
-| 80 | `lamp_count`, `tan_x`, `tan_y`, `free` | lamps (`u32`), half the picture at distance 1, 0 |
+| 80 | `lamp_count`, `tan_x`, `tan_y`, `lamps_at` | lamps (`u32`), half the picture at distance 1, the place of the masks in the frame buffer / 16 (`u32`) |
 | 96 | `cascades` | 4 matrices like `to_clip` |
-| 352 | `tiles` | 144 masks of lamps, 16 x 9 tiles from the top left |
-| 928 | `lamps` | 32 lamps of 48 bytes: position relative to the eye and range, colour and cosine of the outer angle (-2 for a point lamp), direction and cosine of the inner angle |
+
+`lamp_words` is the frame buffer. From `lamps_at` on it has these parts, in a frame with lamps:
+
+| Content | Size |
+| --- | --- |
+| masks with a bit for each lamp: 32 columns from the left, 18 rows from the top, 32 slices in depth. A lamp counts for a pixel when it has its bit in all three | a word for each 32 lamps in each mask |
+| the first word with a bit for each slice, and in the high half the last one | 32 words, filled up to 16 bytes |
+| lamps in the order of their depth: position relative to the eye and range, colour and cosine of the outer angle (-2 for a point lamp), direction and cosine of the inner angle | 48 bytes each |
+
+Each doubling of the distance along the view has four slices. The first one ends at 1.25, and the last one starts at 224.
 
 Cascade `i` has the texels from `i * size` to `(i + 1) * size` in x of the atlas.
 
@@ -189,12 +283,13 @@ Cascade `i` has the texels from `i * size` to `(i + 1) * size` in x of the atlas
 | `turned(q, v)` | a vector turned by a quaternion |
 | `tone(rgb)` | the curve of `Config.tone`: `KeepHue` (default), which rolls off bright light and takes the reflection of 0.04 from dark colours with no change of hue, or `Clamp`, which does nothing. `show_light` and `show_paint` call it where needed |
 | `struct Surface { at, normal, base, metal, rough, occlusion }` | the input of the light. `at` in the world, `normal` of length 1, `base` linear |
-| `light_surface(s) -> vec3<f32>` | the light of the sky, the lamps and the sun on a surface, with the shadow of the sun |
+| `light_surface(s) -> vec3<f32>` | the light of the sky, the lamps and the sun on a surface, with the shadow of the sun, the veil and the haze |
 | `light_lamps(s, to_eye) -> vec3<f32>` | the light of the lamps on a surface |
+| `sky_light(s, to_eye) -> vec3<f32>` | the light of the sky on a surface, with reflections if the config has `shine` |
 | `light_from(s, to_eye, to_light, colour) -> vec3<f32>` | the light of one source |
 | `sun_shadow(at, normal) -> f32` | the part of the sunlight that arrives. `normal` has length 1 |
 | `cascade_shadow(i, from_eye, normal) -> f32` | the same from cascade `i`, for `sun_shadow` |
-| `struct Lit`, `lit`, `struct Lamp`, `shadow_atlas`, `shadow_sampler` | the bindings of the lit group |
+| `struct Lit`, `lit`, `lamp_words`, `shadow_atlas`, `shadow_sampler` | the bindings of the lit group |
 | `show_light(rgb, alpha) -> vec4<f32>` | the output of a fragment from linear light, straight alpha |
 | `show_paint(paint) -> vec4<f32>` | the output of a fragment from encoded colour, premultiplied alpha |
 
@@ -219,11 +314,12 @@ Cascade `i` has the texels from `i * size` to `(i + 1) * size` in x of the atlas
 | --- | --- |
 | Frame buffer | `frame_bytes`: 8 KiB to 128 MiB, 4 MiB in the presets. It does not grow |
 | Data that does not fit | `room` drops the whole room. `stats().dropped` counts it |
-| Rooms of `Direct` and `Hdr` | `frame_bytes` less 4,352 bytes: 512 for the views and 3,840 for the lit block and the cascades. `Flat` has 512 bytes less |
+| Rooms of `Direct` and `Hdr` | `frame_bytes` less 1,888 bytes for the views, the lit block and the cascades, and less the bytes of the lamps. `Flat` has 512 bytes less |
 | Items of a frame | 65,536 calls of `draw`. More are dropped and counted |
-| Lamps | 32 in a picture, in 16 x 9 tiles. More are dropped and counted |
+| Lamps | 256 in a picture. More are dropped and counted |
 | Cascades | 4. `fit` lowers their size so that the atlas is not wider than `texture_2d` of the device |
 | Samples | 1 or 4 |
+| Veil | one, of at most `texture_2d` cells a side. `veil` writes all of its cells. None in `Flat` |
 | Views of a frame | one camera and `Screen` |
 | Storage buffers | the vertex stage must read them. The compatibility mode of WebGPU is not supported |
 | Bind groups | 4, of which a package has 1 to 3 |

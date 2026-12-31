@@ -9,3 +9,5 @@ flat 0 0 0
 dropped 0 0 0
 arrival 0 0 0
 encoder 0 0 0
+veil 0 0 0
+lamps 0 0 0

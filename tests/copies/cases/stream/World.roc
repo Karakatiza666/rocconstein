@@ -213,7 +213,10 @@ one_frame = |{ game, cells, lane, pen, mail, kept, frame, pieces, taken }, case|
 		{ cells: done.cells, lane: done.lane, pen: World.Pen.{ posts, bytes: done.job }, mail: clear_mail(mail) }
 	} else {
 		# Case 6 starts another world every 10 frames, with jobs in flight.
-		(asked, sent) = read.ask(clear_pen(pen), if (case == 6) frame // 10 else 7)
+		# Case 7 changes the look of its world as often, and keeps the cells.
+		seed = if (case >= 6) frame // 10 else 7
+		held = if (case == 7) read.renew(seed) else read
+		(asked, sent) = held.ask(clear_pen(pen), seed)
 		served = serve(lane, sent, clear_mail(mail), 0, case == 4)
 		{ cells: asked, lane: served.lane, pen: served.pen, mail: served.mail }
 	}

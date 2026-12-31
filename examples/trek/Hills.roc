@@ -53,7 +53,6 @@ Hills :: [].{
 			{ colour: 0xFF6A_7076, rough: 0.8 },
 			{ colour: 0xFFF6_F0EC, rough: 0.6 },
 		],
-		haze: { near: 150, far: 1450, colour: Hills.sky },
 	}
 
 	## The height of the ground at a point, on the triangles that the player stands on.

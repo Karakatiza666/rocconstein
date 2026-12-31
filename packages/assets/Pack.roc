@@ -8,11 +8,15 @@ Pack :: [].{
 	magic = 0x4B41_5052
 
 	version : U32
-	version = 2
+	version = 4
 
 	## The path of the index under the assets of the app.
 	index_path : Str
 	index_path = "packs.index"
+
+	## The names of the models of all packs, which only `boink dev` reads: `196617 Houses.v_hall` in each line.
+	names_path : Str
+	names_path = "packs.names"
 
 	max_index_bytes : U64
 	max_index_bytes = 16_777_216
@@ -58,7 +62,8 @@ Pack :: [].{
 	Sheet : { width : U32, height : U32, layers : U32, variants : List(Pack.SheetVariant) }
 
 	## `error` is the size of the largest detail that this level of detail removes.
-	Lod : { first_index : U32, index_count : U32, error : F32 }
+	## `hero_count`: how many of these indices are triangles of hero skin. They come last.
+	Lod : { first_index : U32, index_count : U32, error : F32, hero_count : U32 }
 
 	## Offsets are relative to the blocks of the pack. `first_vertex` counts in `Skinned` when
 	## `skinned` is true, else in `Vertices`. `kind` is the material kind of `draw`.
@@ -133,7 +138,7 @@ Pack :: [].{
 		Vertices => 20
 		Skinned => 28
 		Indices => 4
-		Materials => 48
+		Materials => 64
 		Joints => 64
 		Keys => 16
 	}
@@ -180,7 +185,7 @@ Pack :: [].{
 			return Err(BadIndex("the file is not a pack index"))
 		}
 		if version_word != Pack.version {
-			return Err(BadIndex("unknown index version ${version_word.to_str()}"))
+			return Err(BadIndex("the packs have format ${version_word.to_str()}, but this game reads format ${Pack.version.to_str()}: build the game again"))
 		}
 		(length, c3) = u32(c2)?
 		if length.to_u64() != bytes.len() {
@@ -294,7 +299,7 @@ put_model = |b, m| {
 }
 
 put_lod : List(U8), Pack.Lod -> List(U8)
-put_lod = |b, l| putf(put(put(b, l.first_index), l.index_count), l.error)
+put_lod = |b, l| put(putf(put(put(b, l.first_index), l.index_count), l.error), l.hero_count)
 
 put_image : List(U8), Pack.Image -> List(U8)
 put_image = |b, i| put(put(put(put(put(put(b, i.sheet), i.layer), i.x), i.y), i.width), i.height)
@@ -549,7 +554,7 @@ model = |c| {
 	(first_material, c11) = u32(c10)?
 	(first_joint, c12) = u32(c11)?
 	(joints, c13) = u32(c12)?
-	(lods, c14) = counted(c13, 12, lod)?
+	(lods, c14) = counted(c13, 16, lod)?
 	(sockets, c15) = counted(c14, 32, socket)?
 	Ok(({ cx, cy, cz, radius, extent, kind, sheet: sheet_at, first_vertex, skinned, casts, first_material, first_joint, joints, lods, sockets }, c15))
 }
@@ -559,7 +564,8 @@ lod = |c| {
 	(first_index, c1) = u32(c)?
 	(index_count, c2) = u32(c1)?
 	(error, c3) = f32(c2)?
-	Ok(({ first_index, index_count, error }, c3))
+	(hero_count, c4) = u32(c3)?
+	Ok(({ first_index, index_count, error, hero_count }, c4))
 }
 
 image : Cursor -> Try((Pack.Image, Cursor), [BadIndex(Str)])
@@ -677,6 +683,7 @@ check_entry = |e, number, pack_count| {
 		}
 		for l in m.lods {
 			require(inside(l.first_index, l.index_count, count_of(Indices)), "a level of detail reads indices outside the pack")?
+			require(l.hero_count <= l.index_count and l.hero_count % 3 == 0, "a level of detail has more hero skin than triangles")?
 		}
 	}
 	for s in e.sheets {
@@ -821,7 +828,7 @@ test_pack = {
 	files: [{ variant: Any, path: "hero.0a.pack", size: 4096 }, { variant: Bc, path: "hero.0b.bc", size: 4096 }, { variant: Plain, path: "hero.0c.plain", size: 4096 }],
 	blocks: [{ pool: Skinned, count: 3, section: { file: 0, at: 0, len: 84, size: 84, codec: Raw } }, { pool: Indices, count: 3, section: { file: 0, at: 84, len: 9, size: 12, codec: Deflate } }, { pool: Joints, count: 1, section: { file: 0, at: 96, len: 64, size: 64, codec: Raw } }, { pool: Keys, count: 2, section: { file: 0, at: 160, len: 32, size: 32, codec: Raw } }],
 	sheets: [{ width: 8, height: 8, layers: 1, variants: [{ variant: Bc, format: Bc7Srgb, levels: 2, layers: [{ file: 1, at: 0, len: 80, size: 80, codec: Raw }] }, { variant: Plain, format: Rgba8Srgb, levels: 4, layers: [{ file: 2, at: 0, len: 99, size: 256, codec: Picture }] }] }],
-	models: [{ cx: 0.5, cy: -1, cz: 0, radius: 2, extent: 1.5, kind: 1, sheet: 0, first_vertex: 0, skinned: True, casts: False, first_material: 0, first_joint: 0, joints: 1, lods: [{ first_index: 0, index_count: 3, error: 0.25 }], sockets: [{ joint: 0, x: 1, y: 2, z: 3, qx: 0.1, qy: 0.2, qz: 0.3, qw: 0.4 }] }],
+	models: [{ cx: 0.5, cy: -1, cz: 0, radius: 2, extent: 1.5, kind: 1, sheet: 0, first_vertex: 0, skinned: True, casts: False, first_material: 0, first_joint: 0, joints: 1, lods: [{ first_index: 0, index_count: 3, error: 0.25, hero_count: 3 }], sockets: [{ joint: 0, x: 1, y: 2, z: 3, qx: 0.1, qy: 0.2, qz: 0.3, qw: 0.4 }] }],
 	images: [{ sheet: 0, layer: 0, x: 0, y: 0, width: 8, height: 8 }],
 	sounds: [{ section: { file: 0, at: 200, len: 10, size: 10, codec: Raw }, ns: 5_000_000_000, mode: Stream }],
 	fonts: [{ file: 0, at: 0, len: 4, size: 4, codec: Raw }],
@@ -871,7 +878,7 @@ expect {
 
 expect Pack.read_index(test_index.take_first(test_index.len() - 4)) == Err(BadIndex("the index is cut or has extra bytes"))
 
-expect Pack.read_index(patch(test_index, 4, 1)) == Err(BadIndex("unknown index version 1"))
+expect Pack.read_index(patch(test_index, 4, 3)) == Err(BadIndex("the packs have format 3, but this game reads format 4: build the game again"))
 
 # Paths must stay in the assets folder.
 expect ["/a", "a/../b", "a\\b", "http://a", "a\tb", "", "a//b", "."].fold(True, |all, path| all and refused({ ..test_pack, files: test_pack.files.set(0, { variant: Any, path, size: 4096 }) ?? [] }))
@@ -891,7 +898,8 @@ expect {
 # A model, an image, a clip and a need must stay inside what the pack has.
 expect {
 	with_model = |change| { ..test_pack, models: test_pack.models.map(change) }
-	refused(with_model(|m| { ..m, lods: [{ first_index: 1, index_count: 3, error: 0 }] }))
+	refused(with_model(|m| { ..m, lods: [{ first_index: 1, index_count: 3, error: 0, hero_count: 0 }] }))
+		and refused(with_model(|m| { ..m, lods: [{ first_index: 0, index_count: 3, error: 0, hero_count: 6 }] }))
 		and refused(with_model(|m| { ..m, lods: [] }))
 		and refused(with_model(|m| { ..m, sheet: 1 }))
 		and refused(with_model(|m| { ..m, first_vertex: 4 }))

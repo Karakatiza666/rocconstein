@@ -74,7 +74,7 @@ Encode :: [].{
 	## 0 without a map.
 	span : Coat.Material, Mesh.Rect, List({ number : U64, bytes : List(U8) }) -> { wide : F64, high : F64 }
 	span = |coat, rect, images| {
-		maps = [coat.base_map, coat.normal_map, coat.rough_map, coat.shade_map, coat.glow_map].keep_oks(|m| m)
+		maps = [coat.base_map, coat.normal_map, coat.rough_map, coat.shade_map, coat.glow_map, Coat.weight_map(coat)].keep_oks(|m| m)
 		sizes = images.keep_if(|i| maps.contains(i.number)).keep_oks(|i| Png.size(i.bytes))
 		most = |side| sizes.fold(0.U64, |m, s| m.max(side(s))).to_f64()
 		{ wide: most(|s| s.width) * (rect.u1 - rect.u0), high: most(|s| s.height) * (rect.v1 - rect.v0) }
@@ -97,9 +97,9 @@ mesh_numbers : Encode.Shape -> List(U32)
 mesh_numbers = |{ row, vertices, indices, spans }| {
 	most = |side| spans.fold(0.F64, |m, s| m.max(side(s)))
 	(wide, high) = (most(|s| s.wide), most(|s| s.high))
-	# The order of the triangles decides how glass blends, and the levels of detail are ranges of
-	# the indices.
-	ordered = row.kind == 2 or row.lods.len() > 1
+	# The order of the triangles decides how glass blends. The levels of detail and hero skin are
+	# ranges of the indices.
+	ordered = row.kind == 2 or row.lods.len() > 1 or row.lods.any(|l| l.hero_count > 0)
 	aspect = if (wide > 0 and high > 0) (256 * wide / high).max(1).min(65535).to_u32_wrap() else 256
 	[vertices, indices, (if (row.skinned) 1 else 0) + (if (ordered) 2 else 0), grid_of(row.extent), normal_bits, bits_for(wide), bits_for(high), aspect]
 }

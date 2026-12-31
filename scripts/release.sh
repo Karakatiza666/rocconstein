@@ -76,9 +76,12 @@ bundle() {
 for name in $order; do
   dir=$stage/src/$name
   mkdir -p "$dir"
-  # The sources (modules and the WGSL they import), the license files, package.toml and README.md.
+  # The modules, the files that they import (WGSL, tables), the license files, package.toml and README.md.
   # bundle() puts every file at the root of the archive, where Talon reads package.toml.
-  find "packages/$name" -maxdepth 1 -type f \( -name '*.roc' -o -name '*.wgsl' -o -name LICENSE \) -exec cp {} "$dir/" \;
+  find "packages/$name" -maxdepth 1 -type f \( -name '*.roc' -o -name LICENSE \) -exec cp {} "$dir/" \;
+  for f in $(sed -n 's/^import "\([^"]*\)".*/\1/p' "packages/$name"/*.roc | sort -u); do
+    cp "packages/$name/$f" "$dir/$f" || die "a module of $name imports $f"
+  done
   [ -f "$dir/LICENSE" ] || cp LICENSE "$dir/"
   cp NOTICE "packages/$name/package.toml" "packages/$name/README.md" "$dir/"
   python3 -I scripts/release-order.py rewrite "$dir/main.roc" "$new/urls.txt" || die "the header of $name"

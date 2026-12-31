@@ -1,0 +1,4 @@
+description = "Boink plugin that bakes models, images and sounds of a folder into asset packs"
+tags = ["boink", "plugin", "game", "assets", "gltf"]
+license = "UPL-1.0"
+docs = "https://github.com/Karakatiza666/rocconstein/tree/main/plugins/assets"

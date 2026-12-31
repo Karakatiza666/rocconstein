@@ -1,5 +1,5 @@
 ## All that a key can do in the IDE, in one list, so that a command palette can show it.
-Command := [OpenFolder, Save, SaveAll, CloseTab, Undo, Redo, NextTab, PreviousTab, NextProblem, PreviousProblem, Check, ShowWorld, ShowPreview].{
+Command := [OpenFolder, Save, SaveAll, CloseTab, Undo, Redo, NextTab, PreviousTab, NextProblem, PreviousProblem, Check, Run, Stop, ShowWorld, ShowPreview, ShowTable].{
 
 	is_eq : _
 
@@ -20,8 +20,11 @@ Command := [OpenFolder, Save, SaveAll, CloseTab, Undo, Redo, NextTab, PreviousTa
 		{ command: NextProblem, name: "Next problem", keys: ["f8"] },
 		{ command: PreviousProblem, name: "Previous problem", keys: ["shift+f8"] },
 		{ command: Check, name: "Check the game", keys: ["f9"] },
+		{ command: Run, name: "Run the game", keys: ["f5"] },
+		{ command: Stop, name: "Stop the game", keys: ["shift+f5"] },
 		{ command: ShowWorld, name: "World", keys: ["ctrl+1"] },
 		{ command: ShowPreview, name: "Preview", keys: ["ctrl+2"] },
+		{ command: ShowTable, name: "Table", keys: ["ctrl+3"] },
 	]
 
 	## The command of a key, as "ctrl+s".
@@ -51,4 +54,4 @@ expect {
 }
 
 # Each command is in the list.
-expect [OpenFolder, Save, SaveAll, CloseTab, Undo, Redo, NextTab, PreviousTab, NextProblem, PreviousProblem, Check, ShowWorld, ShowPreview].all(|c| Command.name(c) != "")
+expect [OpenFolder, Save, SaveAll, CloseTab, Undo, Redo, NextTab, PreviousTab, NextProblem, PreviousProblem, Check, Run, Stop, ShowWorld, ShowPreview, ShowTable].all(|c| Command.name(c) != "")

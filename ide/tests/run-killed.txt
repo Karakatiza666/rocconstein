@@ -1,0 +1,6 @@
+# The IDE is killed while a game runs. The server ends too (test.sh looks for it).
+until 10000 expect count .file 5
+key f5
+until 200000 expect text #run "Stop (runs)"
+key f9
+wait 5000

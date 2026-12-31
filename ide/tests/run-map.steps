@@ -1,0 +1,3 @@
+timeout 120 bash -c 'until grep -q "^ready .* middle=60/60/60 " .page; do sleep 0.1; done' && echo "the wood is in the middle" >&2; exit 1
+timeout 60 bash -c 'until tail -n 1 .page | grep -q "^ready .* middle=100/100/100 "; do sleep 0.1; done' && echo "the wood is gone" >&2; exit 1
+timeout 60 bash -c 'until tail -n 1 .page | grep -q "^ready .* middle=60/60/60 "; do sleep 0.1; done' && echo "the wood is back" >&2; exit 1

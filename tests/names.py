@@ -22,10 +22,13 @@ EXTENSIONS = "roc|md|py|sh|json|toml|txt|zst|wgsl|scm|mjs|js|css|html|zig|tsv|bo
 # a field of an example, and the file names of the art that a plugin reads.
 EXAMPLES = {"Art", "Hero", "Castle", "Props", "Vale", "door_to", "Armature", "ui_main_font"}
 # The magic bytes of two file formats, the parts of the compiler, and names that a doc gives as not built.
+EXAMPLES |= {"Yard", "Yard.built", "Kind.Start"}
 EXAMPLES |= {"RPAK", "RSAV", "List.with_capacity", "Lint.system", "Lint.gpu"}
 # Files that a build or a user writes, or that lie in another project, so neither repository has them.
-MADE = {"dist/VERSION", "roc-boink/rocco", "DIR2", "Knight.glb", "Font.ttf", "ui/Main", "0_0.png", "X_Z.png"}
+MADE = {".boink/app", ".boink/world", "dist/VERSION", "roc-boink/rocco", "DIR2", "Knight.glb", "Font.ttf", "ui/Main", "0_0.png", "X_Z.png"}
 MADE |= {"addons/kaykit_character_pack_adventures/Characters/gltf/Knight.glb"}
+# The game that the README makes, and files of a roc-boink release.
+MADE |= {"Coins.roc", "header-build.roc", "header-game.roc"}
 MADE |= {"art/castle/walls/brick.glb", "art/coin.png", "art/music.flac", "art/hero/hero.glb", "art/vale/ground.png"}
 
 
@@ -60,8 +63,8 @@ class Code:
                 text = code_of(text.decode("utf-8", "replace"))
                 self.words.update(re.findall(r"[A-Za-z_]\w*", text))
                 self.text.append(text)
-                if rel.endswith(".roc"):
-                    self.modules.setdefault(parts[-1][:-4], []).append(text)
+                if rel.endswith((".roc", ".rocl")):
+                    self.modules.setdefault(parts[-1].rsplit(".", 1)[0], []).append(text)
                     for name in re.findall(r"^\s*([A-Z]\w*)(?:\([^)]*\))?\s*:{1,3}=?", text, re.M):
                         self.modules.setdefault(name, []).append(text)
         self.all = "\n".join(self.text)

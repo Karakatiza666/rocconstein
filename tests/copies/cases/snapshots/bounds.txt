@@ -1,0 +1,4 @@
+# Bounds as in cases/core/bounds.txt: <name> <allocs> <bytes> <largest>. A turn of the check is 30
+# steps with 10 states. What it allocates is the tables and the bytes of the states, the same for each
+# number of units.
+owner 760 104900 1488

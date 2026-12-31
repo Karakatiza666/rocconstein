@@ -10,9 +10,12 @@
 ## | `Eye` | the camera |
 ## | `Grips` | the handles of the selected item |
 ## | `Fields` | the values of the selected item for the inspector, and the edit of one |
+## | `Plan` | the map of `areas` in a file, seen from above: its points and a drag of them |
+## | `Grid` | the items of one call as rows of the table view |
 package
-	[Eye, Fields, Follow, Grips, Panel, Shown, Spot]
+	[Eye, Fields, Follow, Grid, Grips, Panel, Plan, Shown, Spot]
 	{
+		areas: "../../packages/areas/main.roc",
 		assets: "../../packages/assets/main.roc",
 		core: "../../.tmp/roc-boink/packages/core/main.roc",
 		dvui: "../../.tmp/roc-boink/packages/dvui/main.roc",

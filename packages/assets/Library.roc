@@ -12,6 +12,9 @@
 ## `Detail`: `begin_detail`, the uploads, `finish_detail`. A sampler must not read a level below
 ## `NewSheet.first` before that.
 ##
+## A loaded pack whose record changes stays loaded until the new one is complete. Both need room for
+## that time. The new one loads with all its levels.
+##
 ## The rows of the models of all packs lie behind each other in the order of the pack numbers,
 ## so the row of a model does not depend on the order of the loads.
 import Handle
@@ -194,7 +197,7 @@ Library :: {
 	## The state of one pack. `taken` is what it holds of the room.
 	State : {
 		entry : Pack.Entry,
-		status : [Absent, Loading, Dropping, Ready, NoRoom(Str), Broken(Str)],
+		status : Library.Phase,
 		priority : I64,
 		released : U64,
 		ticket : U64,
@@ -203,6 +206,14 @@ Library :: {
 		data : List(List(U8)),
 		textures : List(U64),
 	}
+
+	## A pack is loaded in `Ready`, and in two phases of `boink dev`: in `Waits` a newer record has to
+	## load, and in `Loads` a job loads it. The boxes keep a `State` as small as the texts do, because
+	## a change of the list of packs can copy it.
+	Phase : [Absent, Loading, Dropping, Ready, Waits(Box(Pack.Entry)), Loads(Box(Library.Taking)), NoRoom(Str), Broken(Str)]
+
+	## The job `ticket` loads `entry` into `taken`. When a newer record came, it is `then`.
+	Taking : { entry : Pack.Entry, ticket : U64, taken : Library.Taken, then : [Same, Newer(Pack.Entry)] }
 
 	## First element and count in each space of the room, and the texture bytes.
 	Taken : { firsts : List(U32), counts : List(U32), bytes : U64 }
@@ -351,7 +362,7 @@ Library :: {
 				Absent => Absent
 				Loading => Loading
 				Dropping => Loading
-				Ready => Ready
+				Ready | Waits(_) | Loads(_) => Ready
 				NoRoom(why) => Failed(why)
 				Broken(why) => Failed(why)
 			}
@@ -378,6 +389,17 @@ Library :: {
 			if (at < span.models) span.model0 + at else 0
 		}
 		Err(_) => 0
+	}
+
+	## The pack of the model `id`, when the library knows the pack and nothing asks for it: a mistake
+	## of the game, which draws the model. A pack that a wanted one needs comes with it.
+	unwanted : Library, U32 -> Try(Str, [Wanted])
+	unwanted = |l, id| {
+		number = id.shr_zf_wrap(16).to_u64()
+		match rest_of(l).packs.get(number) {
+			Ok({ entry, status: Absent, priority, .. }) if number > 0 and priority < 0 => Ok(entry.name)
+			_ => Err(Wanted)
+		}
 	}
 
 	## All rows, built-in ones first. The number of rows changes only when `indexed` runs.
@@ -476,7 +498,7 @@ Library :: {
 		var $i = 1.U64
 		while $i < rest_of(l).packs.len() {
 			match rest_of(l).packs.get($i) {
-				Ok(s) => if s.status == Absent and s.priority > $priority {
+				Ok(s) => if s.priority > $priority and wants_load(s) {
 					$best = $i
 					$priority = s.priority
 				}
@@ -505,13 +527,20 @@ Library :: {
 		{ config, room: _, packs, spans, wants, models, sounds, images, clips, trash: _, blurred, rev, releases, index_hash, has_index } = $lib
 		number = job.pack.to_u64()
 		packs2 = match packs.get(number) {
-			Ok(s) => if (job.pack == 0) packs else {
-				status = match job.plan.verdict {
-					Load => Loading
-					NoRoom(why) => NoRoom(why)
-					Broken(why) => Broken(why)
+			Ok(s) => if job.pack == 0 {
+				packs
+			} else if is_loaded(s) {
+				status = match (job.plan.verdict, s.status) {
+					(Load, Waits(entry)) => Loads(Box.box({ entry: Box.unbox(entry), ticket: job.ticket, taken: job.plan.taken, then: Same }))
+					_ => Ready
 				}
-				taken = if (status == Loading) job.plan.taken else nothing_taken
+				packs.set(number, { ..s, status }) ?? packs
+			} else {
+				(status, taken) = match job.plan.verdict {
+					Load => (Loading, job.plan.taken)
+					NoRoom(why) => (NoRoom(why), nothing_taken)
+					Broken(why) => (Broken(why), nothing_taken)
+				}
 				packs.set(number, { ..s, status, taken, ticket: job.ticket }) ?? packs
 			}
 			Err(_) => packs
@@ -524,7 +553,7 @@ Library :: {
 	finish = |lib, job, result| {
 		number = job.pack.to_u64()
 		current = match rest_of(lib).packs.get(number) {
-			Ok(s) => if (job.pack > 0 and s.ticket == job.ticket and (s.status == Loading or s.status == Dropping)) Ok(s) else Err(Gone)
+			Ok(s) => if (job.pack > 0 and is_loaded_by(s, job.ticket)) Ok(s) else Err(Gone)
 			Err(_) => Err(Gone)
 		}
 		s = match current {
@@ -545,7 +574,7 @@ Library :: {
 			}
 			Err(why) => Err({ why, clips: [], textures: [] })
 		}
-		if s.status == Dropping {
+		if is_dropping(s) {
 			(clips, textures) = match outcome {
 				Ok(loaded) => (loaded.clips, loaded.textures)
 				Err(failed) => (failed.clips, failed.textures)
@@ -554,6 +583,10 @@ Library :: {
 			return close(settle(retry_no_room(discard(unload(full, job.pack), clips, textures))), cell)
 		}
 		(full, cell) = open(lib)
+		match s.status {
+			Loads(taking) => return close(settle(retry_no_room(exchange(full, job.pack, s, Box.unbox(taking), outcome))), cell)
+			_ => {}
+		}
 		match outcome {
 			Ok(loaded) => {
 				{ config, room, packs, spans, wants, models, sounds, images, clips, trash, blurred, rev, releases, index_hash, has_index } = full
@@ -602,13 +635,13 @@ Library :: {
 
 	## Note that a loader has taken `job`.
 	begin_detail : Library, Library.Detail -> Library
-	begin_detail = |lib, job| change_blurred(lib, job, |b| Ok({ ..b, state: Loading }))
+	begin_detail = |lib, job| change_blurred(lib, job, Begun)
 
 	## Whether pack `number` is loaded by the job with this ticket. A loader asks it in the write that
 	## shows textures of the job, because another job can have destroyed them.
 	holds : Library, U32, U64 -> Bool
 	holds = |l, number, ticket| match rest_of(l).packs.get(number.to_u64()) {
-		Ok(s) => s.status == Ready and s.ticket == ticket
+		Ok(s) => is_loaded(s) and s.ticket == ticket
 		Err(_) => False
 	}
 
@@ -617,18 +650,82 @@ Library :: {
 	finish_detail : Library, Library.Detail, [Loaded, Failed] -> Library
 	finish_detail = |lib, job, end|
 		match end {
-			Loaded => change_blurred(lib, job, |_| Err(Whole))
-			Failed => change_blurred(lib, job, |b| Ok({ ..b, tries: b.tries + 1, state: Failed }))
+			Loaded => change_blurred(lib, job, Loaded)
+			Failed => change_blurred(lib, job, Failed)
 		}
 
 	retry_detail : Library, Library.Detail -> Library
-	retry_detail = |lib, job| change_blurred(lib, job, |b| Ok({ ..b, state: Idle }))
+	retry_detail = |lib, job| change_blurred(lib, job, Again)
 
 	## Whether each loaded pack that an owner wants has all levels of its textures.
 	sharp : Library -> Bool
 	sharp = |l| {
 		rest = rest_of(l)
 		!rest.blurred.any(|b| rest.packs.get(b.pack.to_u64()).map_ok(|s| s.priority >= 0) ?? False)
+	}
+}
+
+# A pack that a job must load: it has nothing, or its record is an old one.
+wants_load : Library.State -> Bool
+wants_load = |s|
+	match s.status {
+		Absent | Waits(_) => True
+		_ => False
+	}
+
+# A pack whose models the game can draw.
+is_loaded : Library.State -> Bool
+is_loaded = |s|
+	match s.status {
+		Ready | Waits(_) | Loads(_) => True
+		_ => False
+	}
+
+is_dropping : Library.State -> Bool
+is_dropping = |s|
+	match s.status {
+		Dropping => True
+		_ => False
+	}
+
+# A pack that a job loads for the first time, or whose load ends in the trash.
+is_loading : Library.State -> Bool
+is_loading = |s|
+	match s.status {
+		Loading | Dropping => True
+		_ => False
+	}
+
+is_loaded_by : Library.State, U64 -> Bool
+is_loaded_by = |s, ticket|
+	match s.status {
+		Loading | Dropping => s.ticket == ticket
+		Loads(job) => Box.unbox(job).ticket == ticket
+		_ => False
+	}
+
+# The end of the job that loads a new record of the loaded pack `number`, which `s` is. After an error
+# the old one stays.
+exchange : Library.Full, U32, Library.State, Library.Taking, Try(Library.Loaded, { why : Str, clips : List(U32), textures : List(U64) }) -> Library.Full
+exchange = |full, number, s, { entry, ticket, taken, then }, outcome| {
+	{ config, room, packs, spans, wants, models, sounds, images, clips, trash, blurred, rev, releases, index_hash, has_index } = full
+	(status, is_newest) = match then {
+		Newer(newest) => (Waits(Box.box(newest)), False)
+		Same => (Ready, True)
+	}
+	with = |state, room2, clips2, textures| {
+		packs2 = packs.set(number.to_u64(), state) ?? packs
+		trash2 = { clips: joined(trash.clips, clips2), textures: joined(trash.textures, textures) }
+		{ config, room: room2, packs: packs2, spans, wants, models, sounds, images, clips, trash: trash2, blurred, rev: rev + 1, releases, index_hash, has_index }
+	}
+	match outcome {
+		Ok(loaded) if is_newest => {
+			state = { ..s, entry, ticket, taken, clips: loaded.clips, data: loaded.data, textures: loaded.textures, status }
+			after = with(state, room.give(s.taken.firsts, s.taken.counts, s.taken.bytes), s.clips, s.textures)
+			place({ ..after, blurred: after.blurred.drop_if(|b| b.pack == number) }, number)
+		}
+		Ok(loaded) => with({ ..s, status }, room.give(taken.firsts, taken.counts, taken.bytes), loaded.clips, loaded.textures)
+		Err(failed) => with({ ..s, status }, room.give(taken.firsts, taken.counts, taken.bytes), failed.clips, failed.textures)
 	}
 }
 
@@ -680,24 +777,19 @@ detail_of = |l, b| {
 	Ok({ ticket: s.ticket, pack: b.pack, index: b.index, tries: b.tries, sheets: $sheets, files: $files, uploads: $uploads })
 }
 
-# Change the set of `job`, or drop it after `Err`. A pack that has gone has no sets.
-change_blurred : Library, Library.Detail, (Library.Blurred -> Try(Library.Blurred, [Whole])) -> Library
-change_blurred = |lib, job, change| {
+# Change the set of `job`, or drop it after `Loaded`. A pack that has gone has no sets. The change is
+# data, because the compiler makes a copy of this function for each closure.
+change_blurred : Library, Library.Detail, [Begun, Loaded, Failed, Again] -> Library
+change_blurred = |lib, job, news| {
 	is_of_job = |b| b.ticket == job.ticket and b.index == job.index
 	(full, cell) = open(lib)
 	{ config, room, packs, spans, wants, models, sounds, images, clips, trash, blurred, rev, releases, index_hash, has_index } = full
-	changed = blurred.fold(
-		[],
-		|kept, b|
-			if !is_of_job(b) {
-				kept.append(b)
-			} else {
-				match change(b) {
-					Ok(b2) => kept.append(b2)
-					Err(Whole) => kept
-				}
-			},
-	)
+	changed = match news {
+		Loaded => blurred.drop_if(is_of_job)
+		Begun => blurred.map(|b| if (is_of_job(b)) { ..b, state: Loading } else b)
+		Failed => blurred.map(|b| if (is_of_job(b)) { ..b, tries: b.tries + 1, state: Failed } else b)
+		Again => blurred.map(|b| if (is_of_job(b)) { ..b, state: Idle } else b)
+	}
 	close({ config, room, packs, spans, wants, models, sounds, images, clips, trash, blurred: changed, rev, releases, index_hash, has_index }, cell)
 }
 
@@ -799,7 +891,7 @@ fnv64 = |bytes| bytes.fold(0xCBF2_9CE4_8422_2325, |h, b| h.bitwise_xor(b.to_u64(
 
 ready_pack : Library, U32 -> Try(Library.State, [Absent])
 ready_pack = |l, id| match rest_of(l).packs.get(id.shr_zf_wrap(16).to_u64()) {
-	Ok(s) => if (s.status == Ready) Ok(s) else Err(Absent)
+	Ok(s) => if (is_loaded(s)) Ok(s) else Err(Absent)
 	Err(_) => Err(Absent)
 }
 
@@ -821,7 +913,11 @@ unload = |lib, number| {
 	}
 	room2 = room.give(s.taken.firsts, s.taken.counts, s.taken.bytes)
 	trash2 = { clips: joined(trash.clips, s.clips), textures: joined(trash.textures, s.textures) }
-	emptied = { ..s, status: Absent, taken: nothing_taken, clips: [], data: [], textures: [] }
+	entry = match s.status {
+		Waits(newer) => Box.unbox(newer)
+		_ => s.entry
+	}
+	emptied = { ..s, entry, status: Absent, taken: nothing_taken, clips: [], data: [], textures: [] }
 	packs2 = packs.set(number.to_u64(), emptied) ?? packs
 	place({ config, room: room2, packs: packs2, spans, wants, models, sounds, images, clips, trash: trash2, blurred: blurred.drop_if(|b| b.pack == number), rev: rev + 1, releases, index_hash, has_index }, number)
 }
@@ -839,7 +935,7 @@ place = |{ config, room, packs, spans, wants, models, sounds, images, clips, tra
 	match packs.get(number.to_u64()) {
 		Ok(s) => match spans.get(number.to_u64()) {
 			Ok(span) => {
-				is_ready = s.status == Ready
+				is_ready = is_loaded(s)
 				shown = |list_len| if (is_ready) list_len.to_u32_wrap() else 0
 				$spans = $spans.set(number.to_u64(), { ..span, models: shown(s.entry.models.len()), sounds: shown(s.entry.sounds.len()), images: shown(s.entry.images.len()), clips: shown(s.entry.clips.len()) }) ?? $spans
 				$models = place_models($models, span.model0.to_u64(), s, 0)
@@ -862,7 +958,7 @@ place = |{ config, room, packs, spans, wants, models, sounds, images, clips, tra
 place_models : List(Library.Model), U64, Library.State, U64 -> List(Library.Model)
 place_models = |rows, first, s, i|
 	match s.entry.models.get(i) {
-		Ok(m) => place_models(rows.set(first + i, if (s.status == Ready) model_row(m, s.taken.firsts) else dead_model) ?? [], first, s, i + 1)
+		Ok(m) => place_models(rows.set(first + i, if (is_loaded(s)) model_row(m, s.taken.firsts) else dead_model) ?? [], first, s, i + 1)
 		Err(_) => rows
 	}
 
@@ -870,7 +966,7 @@ place_sounds : List(Library.Sound), U64, Library.State, U64 -> List(Library.Soun
 place_sounds = |rows, first, s, i|
 	match s.entry.sounds.get(i) {
 		Ok(found) => {
-			clip = if (s.status == Ready) s.clips.get(i) ?? 0 else 0
+			clip = if (is_loaded(s)) s.clips.get(i) ?? 0 else 0
 			place_sounds(rows.set(first + i, { clip, ns: found.ns }) ?? [], first, s, i + 1)
 		}
 		Err(_) => rows
@@ -938,21 +1034,36 @@ model_row = |m, firsts| {
 	}
 }
 
-# Take over a new index. A pack whose record did not change keeps its state. A changed pack
-# gives back its room. A changed pack that is loading keeps the room until its `finish`,
-# because the loader still writes there.
+# Take over a new index. A pack whose record did not change keeps its state. A changed pack stays
+# loaded until the new one is there, when both have the same rows. Else it gives back its room. A
+# changed pack that is loading keeps the room until its `finish`, because the loader still writes
+# there.
 adopt : Library.Full, Pack.Index, U64 -> Library.Full
 adopt = |lib, index, new_hash| {
 	var $lib = lib
 	var $number = 1.U32
 	for entry in index.packs {
 		match $lib.packs.get($number.to_u64()) {
-			Ok(old) => if Pack.entry_bytes(old.entry) != Pack.entry_bytes(entry) {
-				if old.status == Loading or old.status == Dropping {
-					$lib = set_state($lib, $number, { ..old, entry, status: Dropping })
-				} else {
+			Ok(old) => {
+				is_changed = Pack.entry_bytes(old.entry) != Pack.entry_bytes(entry)
+				if is_loading(old) {
+					if is_changed {
+						$lib = set_state($lib, $number, { ..old, entry, status: Dropping })
+					}
+				} else if is_loaded(old) and has_same_rows(old.entry, entry) {
+					$lib = set_state($lib, $number, { ..old, status: next_of(old.status, entry, is_changed) })
+				} else if is_changed {
 					$lib = unload($lib, $number)
-					$lib = set_state($lib, $number, { ..fresh(entry), priority: old.priority, released: old.released })
+					emptied = { ..fresh(entry), priority: old.priority, released: old.released }
+					# The job of an older record still writes into its room.
+					state = match old.status {
+						Loads(taking) => {
+							{ ticket, taken, .. } = Box.unbox(taking)
+							{ ..emptied, status: Dropping, ticket, taken }
+						}
+						_ => emptied
+					}
+					$lib = set_state($lib, $number, state)
 				}
 			}
 			Err(_) => {}
@@ -991,6 +1102,24 @@ adopt = |lib, index, new_hash| {
 		$n = $n + 1
 	}
 	$done
+}
+
+# The phase of a loaded pack, when `entry` is its record in the newest index.
+next_of : Library.Phase, Pack.Entry, Bool -> Library.Phase
+next_of = |phase, entry, is_changed|
+	match phase {
+		Loads(taking) => {
+			job = Box.unbox(taking)
+			Loads(Box.box({ ..job, then: if (Pack.entry_bytes(job.entry) == Pack.entry_bytes(entry)) Same else Newer(entry) }))
+		}
+		_ => if (is_changed) Waits(Box.box(entry)) else Ready
+	}
+
+# Whether each row of one pack has its place in the other one.
+has_same_rows : Pack.Entry, Pack.Entry -> Bool
+has_same_rows = |a, b| {
+	counts = |e| (e.ids, [e.models.len(), e.sounds.len(), e.images.len(), e.clips.len()])
+	counts(a) == counts(b)
 }
 
 set_state : Library.Full, U32, Library.State -> Library.Full
@@ -1093,7 +1222,7 @@ tally_of = |l, owner| {
 		match rest_of(l).packs.get($i) {
 			Ok(s) => if ($wanted.get($i) ?? -1) >= 0 {
 				size = bytes_of(s.entry, rest_of(l).config.variant)
-				is_ready = s.status == Ready
+				is_ready = is_loaded(s)
 				failed = match s.status {
 					NoRoom(_) => 1
 					Broken(_) => 1
@@ -1227,9 +1356,10 @@ free_only = |l|
 empty_job : Library, U32, Library.Freed, Library.Plan -> Library.Job
 empty_job = |l, pack, free, plan| { ticket: rest_of(l).rev, pack, free, sheets: [], files: [], uploads: [], sounds: [], fonts: [], keep: [], plan }
 
-# The wanted pack without an owner that lost its last owner first.
-victim : List(Library.State), List(U32) -> Try(U32, [NoVictim])
-victim = |packs, evicted| {
+# The loaded pack without an owner that lost its last owner first. With none, it is the old one of pack
+# `own`, which a job replaces.
+victim : List(Library.State), List(U32), U32 -> Try(U32, [NoVictim])
+victim = |packs, evicted, own| {
 	var $best = Err(NoVictim)
 	var $released = 0.U64
 	var $i = 1.U64
@@ -1237,7 +1367,7 @@ victim = |packs, evicted| {
 		match packs.get($i) {
 			Ok(s) => {
 				number = $i.to_u32_wrap()
-				free = s.status == Ready and s.priority < 0 and !evicted.contains(number)
+				free = is_loaded(s) and s.priority < 0 and !evicted.contains(number) and !is_replacing(s)
 				if free and ($best.is_err() or s.released < $released) {
 					$best = Ok(number)
 					$released = s.released
@@ -1247,8 +1377,18 @@ victim = |packs, evicted| {
 		}
 		$i = $i + 1
 	}
-	$best
+	match ($best, packs.get(own.to_u64())) {
+		(Err(NoVictim), Ok(s)) if is_loaded(s) and !evicted.contains(own) => Ok(own)
+		_ => $best
+	}
 }
+
+is_replacing : Library.State -> Bool
+is_replacing = |s|
+	match s.status {
+		Loads(_) => True
+		_ => False
+	}
 
 # The job of pack `number`: choose what to evict, and describe the load.
 job_for : Library, U32 -> Try(Library.Job, [Nothing])
@@ -1257,13 +1397,25 @@ job_for = |l, number| {
 		Ok(found) => found
 		Err(_) => return Err(Nothing)
 	}
-	refuse = |verdict| Ok(empty_job(l, number, rest_of(l).trash, { room: rest_of(l).room, taken: nothing_taken, evict: [], verdict }))
-	sheets = match choose_variants(s.entry.sheets, rest_of(l).config.variant) {
+	(entry, part) = match s.status {
+		Waits(newer) => (Box.unbox(newer), Whole)
+		_ => (s.entry, First)
+	}
+	refuse = |verdict| {
+		# A job without a load takes out the old pack, so that its state tells why.
+		(evict, room, free) = if is_loaded(s) {
+			([number], rest_of(l).room.give(s.taken.firsts, s.taken.counts, s.taken.bytes), { clips: joined(rest_of(l).trash.clips, s.clips), textures: joined(rest_of(l).trash.textures, s.textures) })
+		} else {
+			([], rest_of(l).room, rest_of(l).trash)
+		}
+		Ok(empty_job(l, number, free, { room, taken: nothing_taken, evict, verdict }))
+	}
+	sheets = match choose_variants(entry.sheets, rest_of(l).config.variant) {
 		Ok(chosen) => chosen
 		Err(Missing) => return refuse(Broken("no texture variant for this device"))
 	}
 	var $counts = [0.U32, 0, 0, 0, 0, 0, sheets.len().to_u32_wrap()]
-	for b in s.entry.blocks {
+	for b in entry.blocks {
 		$counts = $counts.set(Pack.pool_number(b.pool).to_u64(), b.count) ?? $counts
 	}
 	bytes = sheets.fold(0.U64, |sum, c| sum + sheet_size(c.sheet, c.v, c.format))
@@ -1279,7 +1431,7 @@ job_for = |l, number| {
 				$firsts = firsts
 				$fits = True
 			}
-			Err(Full(space)) => match victim(rest_of(l).packs, $evicted) {
+			Err(Full(space)) => match victim(rest_of(l).packs, $evicted, number) {
 				Ok(other) => match rest_of(l).packs.get(other.to_u64()) {
 					Ok(o) => {
 						$room = $room.give(o.taken.firsts, o.taken.counts, o.taken.bytes)
@@ -1289,7 +1441,7 @@ job_for = |l, number| {
 				}
 				Err(NoVictim) =>
 				# A load that no owner wants any more frees its room when it ends.
-					if rest_of(l).packs.any(|o| o.priority < 0 and (o.status == Loading or o.status == Dropping)) {
+					if rest_of(l).packs.any(|o| o.priority < 0 and (is_loading(o) or is_replacing(o))) {
 						return free_only(l)
 					} else {
 						return refuse(NoRoom(no_room(space, $counts, bytes, rest_of(l).config)))
@@ -1307,7 +1459,7 @@ job_for = |l, number| {
 	)
 	taken = { firsts: $firsts, counts: $counts, bytes }
 	plan = { room: $room, taken, evict: $evicted, verdict: Load }
-	Ok(describe(empty_job(l, number, free, plan), s.entry, sheets, $firsts))
+	Ok(describe(empty_job(l, number, free, plan), entry, sheets, $firsts, part))
 }
 
 no_room : U64, List(U32), U64, Library.Config -> Str
@@ -1321,8 +1473,8 @@ no_room = |space, counts, bytes, config| {
 }
 
 # Fill the loads of a job. Only the files that a slice reads are in `files`.
-describe : Library.Job, Pack.Entry, List(Chosen), List(U32) -> Library.Job
-describe = |job, entry, sheets, firsts| {
+describe : Library.Job, Pack.Entry, List(Chosen), List(U32), [First, Whole] -> Library.Job
+describe = |job, entry, sheets, firsts, part| {
 	var $files = []
 	var $uploads = []
 	var $new = []
@@ -1338,8 +1490,8 @@ describe = |job, entry, sheets, firsts| {
 	var $slot = nth(firsts, sheet_space)
 	for { sheet, v, format } in sheets {
 		chosen = { sheet, v, format }
-		$new = $new.append(new_sheet(chosen, $slot))
-		(files, uploads) = layer_uploads($files, $uploads, entry.files, chosen, $slot, First)
+		$new = $new.append(if (part == First) new_sheet(chosen, $slot) else { ..new_sheet(chosen, $slot), first: 0 })
+		(files, uploads) = layer_uploads($files, $uploads, entry.files, chosen, $slot, part)
 		$files = files
 		$uploads = uploads
 		$slot = $slot + 1
@@ -1416,7 +1568,7 @@ test_entry = |name, ids, needs| {
 		files: [{ variant: Any, path: "${name}.pack", size: 3000 }, { variant: Plain, path: "${name}.plain", size: 500 }],
 		blocks: [{ pool: Vertices, count: 100, section: raw(0, 0, 2000) }, { pool: Indices, count: 60, section: raw(0, 2000, 240) }, { pool: Keys, count: 2, section: raw(0, 2344, 32) }],
 		sheets: [{ width: 64, height: 64, layers: 1, variants: [{ variant: Plain, format: Rgba8Srgb, levels: 1, layers: [{ file: 1, at: 0, len: 500, size: 16384, codec: Picture }] }] }],
-		models: [{ cx: 0, cy: 1, cz: 0, radius: 2, extent: 1, kind: 0, sheet: 0, first_vertex: 10, skinned: False, casts: True, first_material: 0, first_joint: 0, joints: 0, lods: [{ first_index: 0, index_count: 45, error: 0 }, { first_index: 45, index_count: 15, error: 0.5 }], sockets: [] }],
+		models: [{ cx: 0, cy: 1, cz: 0, radius: 2, extent: 1, kind: 0, sheet: 0, first_vertex: 10, skinned: False, casts: True, first_material: 0, first_joint: 0, joints: 0, lods: [{ first_index: 0, index_count: 45, error: 0, hero_count: 0 }, { first_index: 45, index_count: 15, error: 0.5, hero_count: 0 }], sockets: [] }],
 		images: [{ sheet: 0, layer: 0, x: 8, y: 0, width: 8, height: 16 }],
 		sounds: [{ section: raw(0, 2240, 100), ns: 7000, mode: Memory }],
 		fonts: [],
@@ -1585,6 +1737,16 @@ expect {
 	one.progress(1) == { done: 3500, total: 7000, failed: 0 } and !one.ready(1) and two.ready(1) and two.state(pack_b) == Ready and two.next().is_err()
 }
 
+# `unwanted` names a pack that nothing asks for: not a wanted one, not one that a wanted one needs,
+# not a pack that the index does not have.
+expect {
+	bytes = test_bytes([test_entry("a", 11, [2]), test_entry("b", 22, []), test_entry("c", 33, [])])
+	start = Library.new(Library.defaults).indexed(bytes) ?? Library.new(Library.defaults)
+	wanted = start |> want_of(1, pack_a, 1)
+	said = |l| [0, 65536, 131073, 196610, 262144].map(|id| l.unwanted(id) ?? "")
+	(said(start), said(wanted), said(load_one(wanted, 7))) == (["", "a", "b", "c", ""], ["", "", "", "c", ""], ["", "", "", "c", ""])
+}
+
 # A failed load gives back its room, and a new want tries again.
 expect {
 	wanted = test_library(1) |> want_of(1, pack_a, 1)
@@ -1668,7 +1830,7 @@ expect {
 	sheet = { width: 128, height: 128, layers: 1, variants: [{ variant: Any, format: Colour, levels: 2, layers: [part(100, 64 * 64 * 4), part(200, (128 * 128 + 64 * 64) * 4)] }] }
 	seen = |variant| match choose_variants([sheet], variant) {
 		Ok(chosen) => {
-			job = describe(empty_job(test_library(1), 1, { clips: [], textures: [] }, { room: rest_of(test_library(1)).room, taken: nothing_taken, evict: [], verdict: Load }), { ..test_entry("a", 1, []), blocks: [], sheets: [sheet] }, chosen, List.repeat(0, 7))
+			job = describe(empty_job(test_library(1), 1, { clips: [], textures: [] }, { room: rest_of(test_library(1)).room, taken: nothing_taken, evict: [], verdict: Load }), { ..test_entry("a", 1, []), blocks: [], sheets: [sheet] }, chosen, List.repeat(0, 7), First)
 			(
 				job.sheets.map(|s| s.format),
 				job.uploads.map(
@@ -1788,4 +1950,129 @@ expect {
 		}
 		Err(Nothing) => False
 	}
+}
+
+# Tests of a changed pack. Its model has another radius, so its record differs and its rows do not.
+grown_index : F32 -> List(U8)
+grown_index = |radius| {
+	entry = test_entry("a", 11, [])
+	test_bytes([{ ..entry, models: entry.models.map(|m| { ..m, radius }) }, test_entry("b", 22, [])])
+}
+
+radius_a : Library -> F32
+radius_a = |l| match l.models_of().get(l.row_of(model_a).to_u64()) {
+	Ok(row) if row.live => row.radius
+	_ => 0
+}
+
+reindex : Library, F32 -> Library
+reindex = |l, radius| l.indexed(grown_index(radius)) ?? l
+
+freed_by : Library -> (List(U32), List(U64))
+freed_by = |l| l.next().map_ok(|j| (j.free.clips, j.free.textures)).ok_or(([], []))
+
+loaded_a : U32 -> Library
+loaded_a = |n| load_one(test_library(n) |> want_of(1, pack_a, 1), 7)
+
+# The old pack stays until the new one is there, and then the new one has another place. Its place
+# is free after it.
+expect {
+	changed = reindex(loaded_a(2), 5)
+	match changed.next() {
+		Ok(job) => {
+			loading = changed.begin(job)
+			done = loading.finish(job, Ok({ clips: [8], data: [[9]], textures: [800] }))
+			seen = |l| (l.state(pack_a), radius_a(l), l.sound({ id: model_a }).map_ok(|s| s.clip), l.data({ id: model_a }))
+			old = (Ready, 2, Ok(7), Ok([1, 2, 3, 4]))
+			seen(changed) == old and seen(loading) == old and loading.next().is_err() and job.free.textures == []
+				and seen(done) == (Ready, 5, Ok(8), Ok([9])) and job.sheets.map(|s| s.slot) == [1] and freed_by(done) == ([7], [700])
+				and !done.holds(1, 0) and done.holds(1, job.ticket) and load_one(done |> want_of(2, pack_b, 1), 9).ready(2)
+		}
+		Err(Nothing) => False
+	}
+}
+
+# With room for one pack, the old one goes first.
+expect {
+	changed = reindex(loaded_a(1), 5)
+	match changed.next() {
+		Ok(job) => {
+			loading = changed.begin(job)
+			radius_a(changed) == 2 and job.free.textures == [700] and loading.state(pack_a) == Loading and radius_a(loading) == 0
+				and radius_a(loading.finish(job, Ok({ clips: [8], data: [[]], textures: [800] }))) == 5
+		}
+		Err(Nothing) => False
+	}
+}
+
+# A failed load keeps the old pack and frees its own room, and the next change is taken.
+expect {
+	changed = reindex(loaded_a(2), 5)
+	match changed.next() {
+		Ok(job) => {
+			failed = changed.begin(job).finish(job, Err("network"))
+			failed.state(pack_a) == Ready and radius_a(failed) == 2 and failed.next().is_err() and radius_a(load_one(reindex(failed, 6), 8)) == 6
+				and load_one(failed |> want_of(2, pack_b, 1), 9).ready(2)
+		}
+		Err(Nothing) => False
+	}
+}
+
+# A change during the load: what that load made goes, and the newest record loads. The old pack stays
+# until then.
+expect {
+	changed = reindex(loaded_a(2), 5)
+	match changed.next() {
+		Ok(job) => {
+			ended = reindex(changed.begin(job), 6).finish(job, Ok({ clips: [8], data: [[]], textures: [800] }))
+			radius_a(ended) == 2 and freed_by(ended) == ([8], [800]) and radius_a(load_one(ended, 9)) == 6
+		}
+		Err(Nothing) => False
+	}
+}
+
+# A change of the rows during the load takes out the old pack, and the room of the load stays until its end.
+expect {
+	changed = reindex(loaded_a(2), 5)
+	entry = test_entry("a", 11, [])
+	more = test_bytes([{ ..entry, models: entry.models.concat(entry.models) }, test_entry("b", 22, [])])
+	match changed.next() {
+		Ok(job) => {
+			dropping = changed.begin(job).indexed(more) ?? changed
+			ended = dropping.finish(job, Ok({ clips: [8], data: [[]], textures: [800] }))
+			done = load_one(ended, 9)
+			dropping.state(pack_a) == Loading and dropping.row_of(model_a) == 0 and done.row_of(model_a + 1) == 6
+				and load_one(done |> want_of(2, pack_b, 1), 9).ready(2)
+		}
+		Err(Nothing) => False
+	}
+}
+
+# A change back before the load starts loads nothing, and a pack without an owner waits with its old record.
+expect {
+	back = reindex(reindex(loaded_a(2), 5), 2)
+	released = reindex(loaded_a(2).release(1), 5)
+	back.next().is_err() and released.next().is_err() and radius_a(released) == 2 and radius_a(load_one(released |> want_of(1, pack_a, 1), 8)) == 5
+}
+
+# A new record that fits nowhere takes out the old pack, and its state tells why.
+expect {
+	entry = test_entry("a", 11, [])
+	huge = test_bytes([{ ..entry, blocks: entry.blocks.map(|b| if (b.pool == Vertices) { ..b, count: 999, section: { file: 0, at: 0, len: 9, size: 999 * 20, codec: Deflate } } else b) }, test_entry("b", 22, [])])
+	changed = loaded_a(2).indexed(huge) ?? test_library(1)
+	refused = load_one(changed, 8)
+	fits = load_one(reindex(refused, 5), 9)
+	radius_a(changed) == 2 and refused.state(pack_a) == Failed("no room: the pack needs 999 vertices, and the capacity is 200") and radius_a(refused) == 0
+		and radius_a(fits) == 5 and load_one(fits |> want_of(2, pack_b, 1), 9).ready(2)
+}
+
+# The new record loads with all levels of its sheets, also when the pack has small ones.
+expect {
+	more = { ..detail_entry, models: detail_entry.models.map(|m| { ..m, radius: 5 }) }
+	changed = detail_start.indexed(test_bytes([more, test_entry("b", 22, [])])) ?? detail_start
+	(loading, old) = take_detail(changed)
+	done = load_one(loading, 8)
+	late = old.fold(done, |l, j| l.finish_detail(j, Loaded))
+	changed.next().map_ok(|j| (layers_of(j.uploads), j.sheets.map(|s| s.first))) == Ok(([(5, 0, 3, 110), (6, 0, 3, 130), (7, 0, 3, 150), (8, 0, 3, 170), (9, 0, 3, 190)], [0, 0, 0, 0, 0]))
+		and old.len() == 1 and !changed.sharp() and done.sharp() and late.sharp() and radius_a(done) == 5
 }

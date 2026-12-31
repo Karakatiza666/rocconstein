@@ -1,0 +1,4 @@
+description = "Matches in lockstep: only orders go over the network. With pause, hashes and replays"
+tags = ["game", "multiplayer", "lockstep", "network", "replay"]
+license = "UPL-1.0"
+docs = "https://github.com/Karakatiza666/rocconstein/tree/main/packages/lockstep"

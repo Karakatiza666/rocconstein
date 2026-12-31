@@ -1,0 +1,17 @@
+import areas.Areas
+import Zone
+
+# A depot seen from above. The unit is 1 m, and a wall is a line with a width. A walker on the
+# alarm opens the door `gate` in the wall of the hall.
+depot : Areas(Zone)
+depot = Areas.new({ side: 48, below: Zone.Floor })
+	Areas.outline(Zone.Mud, [(6, 30), (15, 27), (19, 36), (9, 41)]).round(2).soft(1.5)
+	Areas.outline(Zone.Alarm({ opens: &gate }), [(20, 8), (28, 8), (28, 14), (20, 14)])
+	Areas.line(Zone.Wall, 0.5, [(4, 4), (44, 4), (44, 44), (4, 44), (4, 4)])
+	hall = Areas.line(Zone.Wall, 0.5, [(4, 20), (22, 20), (30, 26), (44, 26)])
+		gate = Areas.line(Zone.Door, 0.5, [(10, 20), (13, 20)])
+	for i in 0.U64..<5
+		Areas.circle(Zone.Wall, 24 + 4 * i.to_f32(), 36, 0.6)
+
+built : Areas.Built(Zone)
+built = depot.build()

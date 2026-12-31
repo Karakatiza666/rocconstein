@@ -1,19 +1,10 @@
 # Mutants of the copy check for the cases of `core` (tests/copies/mutants.py).
 MUTANTS = [
     (
-        "Cues.fold is a `for` loop, so the list is in use when `sent` changes it",
+        "Cues.sent makes a new list of cues",
         "packages/core/Cues.roc",
-        """		n = q.items.len()
-		var $acc = init
-		var $i = 0.U64
-		while $i < n {
-			match q.items.get($i) {
-""",
-        """		var $acc = init
-		var $i = 0.U64
-		for item in q.items {
-			match Ok(item) {
-""",
+        "\t\t\t{ items: truncate($items, $kept), tick, next, window, room, doubts: $doubts, seek: 0, lost }",
+        "\t\t\t{ items: truncate($items, $kept).fold(List.with_capacity(room), |l, c| l.append(c)), tick, next, window, room, doubts: $doubts, seek: 0, lost }",
     ),
     (
         "Store.fold is a `for` loop, so a store as the start value is copied",

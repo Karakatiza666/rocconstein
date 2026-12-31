@@ -58,6 +58,8 @@ The game does this:
 - The zone is part of what `Rewind` keeps: the copy function of the game calls `zone.copy_from`.
 - A save keeps `zone.saved()`, and a load calls `zone.restore` with it on the zone of the game. `packages/save` shows both.
 - A new game or a loaded save calls `cells.restart(seed)` and keeps the cache and its lanes. `ask` with another seed does the same. With no worker services, nothing else tells the cache the seed, so call `restart`.
+- `cells.renew(seed)` before `ask` keeps the world and changes its look: snow, a season, a new road. Each cell stays in the picture until its new answer is here, and `here` stays true for it. The bytes of a cell change in the turn of its answer, which is another one on each peer. So the seed may change only what no step reads.
+- `cells.renew_in(boxes, margin)` asks only the cells again that meet a box in metres, under the same rule. `margin` is the share of its edge that a cell reads outside of itself.
 
 ## What stands in a cell
 

@@ -20,8 +20,9 @@ import World
 # | 4 | failing | the walk, with each third answer lost |
 # | 5 | holes | `inline`, where each fifth load says that the cell is missing |
 # | 6 | restart | the walk, with another seed every 10 frames |
+# | 7 | renew | the walk, with `renew` to another seed every 10 frames |
 
 Model : World.Model
 
 main : App(Model)
-main = App.{ cases: 7, init: World.start, turn: |model, case| World.frames(model, case, 25) }
+main = App.{ cases: 8, init: World.start, turn: |model, case| World.frames(model, case, 25) }

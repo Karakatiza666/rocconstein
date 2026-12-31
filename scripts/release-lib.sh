@@ -39,7 +39,7 @@ new_home() {
   rm -rf "$1"
   mkdir -p "$to"
   [ "${RELEASE_NO_SEED:-}" != 1 ] || return 0
-  for hash in 76GhcDHxkgvpuyZfUwZzjWCoGgL22CQnPznu7HTVx1k8; do
+  for hash in E6yMhatM66Dj56HTe7vbwK8dFng3hW2DaT8PmB3Z11Mk; do
     if [ -d "$from/$hash" ] && [ -f "$from/$hash.deps" ]; then
       cp -RL "$from/$hash" "$from/$hash.deps" "$to/"
     fi

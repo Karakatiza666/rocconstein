@@ -1,0 +1,20 @@
+import Nation
+import Rules
+import scene.Table
+
+# What a nation changes in the rules. The rest is as in Rules.rocl.
+nations : Table(Nation.Row)
+nations = Table.new({})
+	veldany = Nation.nation("Veldany", 0xFF2A_4FA0)
+		Nation.cheaper(Rules.names.musketeer, 15)
+		Nation.faster(Rules.names.new_era, 20)
+		Nation.tougher(Rules.names.cannon, 25)
+		Nation.without(Rules.names.mercenary)
+	karsk = Nation.nation("Karsk", 0xFFA0_302A)
+		Nation.without(Rules.names.dragoon)
+		Nation.cheaper(Rules.names.pikeman, 15)
+		Nation.cheaper(Rules.names.mercenary, 20)
+		Nation.tougher(Rules.names.rider, 15)
+
+built : Table.Built(Nation.Row)
+built = Nation.checked(nations.build(), Rules.built)

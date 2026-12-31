@@ -7,6 +7,7 @@ import phys.Phys
 import phys.Sim
 import math.Math
 import math.Quat
+import math.Random
 import math.Vec3
 import SphKernels
 
@@ -496,12 +497,7 @@ write_colliders = |pen, xs, i|
 
 # A number from -1 to 1 for particle `key` of `seed` and `salt`.
 noise : U32, U64, U32 -> F32
-noise = |seed, key, salt| {
-	a = key.to_u32_wrap().times_wrap(2654435761).bitwise_xor(seed.times_wrap(40503)).bitwise_xor(salt.times_wrap(0x9E3779B9))
-	b = a.bitwise_xor(a.shr_zf_wrap(15)).times_wrap(2246822519)
-	c = b.bitwise_xor(b.shr_zf_wrap(13)).times_wrap(3266489917)
-	c.bitwise_xor(c.shr_zf_wrap(16)).shr_zf_wrap(8).to_f32() / 8388608 - 1
-}
+noise = |seed, key, salt| Random.at({ seed, key: key.to_u32_wrap(), salt }).unit() * 2 - 1
 
 # Particles `done` to `done + n - 1` of a block that started at ring slot `start`.
 write_block : e, Sph.Config, Sph.Block, U64, U64, U64 -> e where [e.u32 : e, U32 -> e]

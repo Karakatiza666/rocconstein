@@ -58,9 +58,10 @@ whole : Lens(Model, Kit(Dots.W, Dots.Act, Dots.Ev, Dots.Cue))
 whole = Lens.new(|m| m.kit, |m, f| { kit: f(m.kit) })
 </script>
 
-<column width={Fill} height={Fill}>
+<overlay width={Fill} height={Fill} padding={All(8)}>
+	<gpu-surface name="dots" />
 	{#if Dots.menu_open(kit)}
-		<row spacing={8} padding={All(8)} align={Center}>
+		<row anchor={Top} spacing={8} padding={All(8)} align={Center} fill={Rgba(255, 255, 255, 184)} radius={12}>
 			<text text-style={TitleLarge}>{title(kit)}</text>
 			<text id="status">{status(kit)}</text>
 			{#if kit.status == Ready}
@@ -71,5 +72,4 @@ whole = Lens.new(|m| m.kit, |m, f| { kit: f(m.kit) })
 			{/if}
 		</row>
 	{/if}
-	<gpu-surface name="dots" height={Fill} />
-</column>
+</overlay>

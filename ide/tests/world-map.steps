@@ -1,0 +1,5 @@
+sed "s/\[(236, 236), /[(241, 241), /" .Field.rocl | cmp - Field.rocl && cp Field.rocl .point && echo "only the point" >&2; exit 1
+[ "$(diff .point Field.rocl | grep -c '^>')" = 1 ] && grep -qE '\[\(241, 241\), \([0-9.]+, [0-9.]+\), \(276, 236\), ' Field.rocl && cp Field.rocl .five && echo "one more point" >&2; exit 1
+cmp .point Field.rocl && echo "only the point again" >&2; exit 1
+cmp .five Field.rocl && echo "one more point again" >&2; exit 1
+cmp .Field.rocl Field.rocl && echo "the first bytes" >&2; exit 1

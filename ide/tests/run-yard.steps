@@ -1,0 +1,2 @@
+timeout 120 bash -c 'until grep -q "^ready .* crates=-30,19 30,4$" .page; do sleep 0.1; done' && echo "the crate is at 3" >&2; exit 1
+timeout 60 bash -c 'until tail -n 1 .page | grep -q "^ready .* crates=-30,19 50,4$"; do sleep 0.1; done' && echo "the crate is at 5" >&2; exit 1

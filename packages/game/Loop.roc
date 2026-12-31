@@ -293,6 +293,14 @@ expect {
 	Game.tick(s) == 2 and !Game.held(s) and s.user.fx.now() == 2
 }
 
+# `effects_from` takes the answers from the place that `from` reads, and gives the events to `react`.
+expect {
+	spec : Game.Spec(W, F32, {}, [Nothing], Y)
+	spec = { ..plain_spec, phases: [Loop.effects_from("effects", fx_of, |y| y.mail, touch("fx"))] }
+	s = turns(spec, Game.start(spec, fresh(fixed)), [(10, Vsync, Open), (30, Vsync, Open)])
+	s.user.log == ["fx begin", "fx hit"]
+}
+
 # The pen goes through all phases and comes back.
 expect Game.one(plain_spec, Game.start(plain_spec, fresh(fixed)), 0, Loop.lend([7], Open, Vsync, {}, [])).1.post == [7]
 

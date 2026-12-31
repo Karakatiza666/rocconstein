@@ -1,6 +1,7 @@
 import anim.PoseGpu
 import assets.Library
 import assets.Pack
+import assets.Vertex
 import Atlas
 import Coat
 import Encode
@@ -13,6 +14,7 @@ import Mesh
 import Names
 import Png
 import Sheets
+import Sky
 import Sounds
 import Space
 import Texture
@@ -25,8 +27,11 @@ Bake :: [].{
 
 	## `files`: how to read single files, by their path. `sounds`: the quality of single sounds,
 	## `Normal` without it. `page`: the largest side of a sheet for
-	## sprites, 1,024 without it. Give the `Book` of `text` the same page.
-	Options : { files ?: List({ file : Str, how : Gltf.Options }), sounds ?: List({ file : Str, quality : Bake.Quality }), page ?: U32 }
+	## sprites and textures, 1,024 without it. Give the `Book` of `text` the same page. `sets`: the sets of textures
+	## that files name with `set`.
+	NamedSet : Sheets.Named
+
+	Options : { sets ?: List(Bake.NamedSet), files ?: List({ file : Str, how : Gltf.Options }), sounds ?: List({ file : Str, quality : Bake.Quality }), page ?: U32 }
 
 	## How close a sound in the pack is to its file. `High` is for music that is the point of the
 	## game, and `Low` for sounds in the background. `Exact` changes no sample.
@@ -55,7 +60,7 @@ Bake :: [].{
 
 	## The extensions of the files that a pack can hold.
 	extensions : List(Str)
-	extensions = [".glb", ".png", ".wav", ".flac", ".mp3", ".ogg", ".ttf", ".otf", ".woff2", ".json", ".bin"]
+	extensions = [".glb", ".png", ".wav", ".flac", ".mp3", ".ogg", ".ttf", ".otf", ".woff2", ".json", ".bin", ".hdr"]
 
 	Input : { name : Str, folder : Str, files : List(Bake.File), options : Bake.Options }
 
@@ -65,7 +70,8 @@ Bake :: [].{
 		qualities = options.?sounds ?? []
 		settings = options.?files ?? []
 		page = page_of(options) ?? 0
-		read = sources_of(folder, files).keep_if(|s| s.kind == Glb or s.kind == Picture or s.kind == Sound).map_try(|s| read_source(s, page, settings).map_ok(|asset| { path: s.path, asset })) ?? []
+		sets = options.?sets ?? []
+		read = sources_of(folder, unnamed(files, settings)).keep_if(|s| s.kind == Glb or s.kind == Picture or s.kind == Sound).map_try(|s| read_source(s, page, settings, files).map_ok(|asset| { path: s.path, asset })) ?? []
 		(pools, shapes, clips) = read.fold(
 			(no_pools, [], []),
 			|acc, { path, asset }| match asset {
@@ -73,7 +79,7 @@ Bake :: [].{
 					(filled, more) = made.models.fold(
 						(acc.0, acc.1),
 						|(p, list), m| {
-							(next, row) = add_model(p, m, [], [])
+							(next, row) = add_model(p, m, m.materials.map(|_| nowhere), [])
 							(next, list.append({ path, shape: shape_of(m, row, made.images) }))
 						},
 					)
@@ -91,7 +97,7 @@ Bake :: [].{
 				Motions => Encode.motion({ keys: pools.keys, joints: pools.joints, skinned: pools.skinned }, models, motions ?? [])
 			},
 		)
-			.concat(textures_of(read, page).map(Texture.run))
+			.concat(textures_of(read, sets, page).map(Texture.run))
 			.concat(sounds_of(read).map(|s| Encode.sound(s.bytes, qualities.find_first(|q| q.file == s.path).map_ok(|q| q.quality) ?? Normal)))
 	}
 
@@ -102,7 +108,7 @@ Bake :: [].{
 	pack = |{ name, folder, files, options }, encoded| {
 		settings = options.?files ?? []
 		page = page_of(options) ? |BadPage| [{ file: "", text: "The option `page` is not from 1 to 8192." }]
-		read = sources_of(folder, files).map(|s| (s.path, read_source(s, page, settings)))
+		read = sources_of(folder, unnamed(files, settings)).map(|s| (s.path, read_source(s, page, settings, files)))
 		problems = read.keep_oks(
 			|(path, r)| match r {
 				Err(Refused(why)) => Ok({ file: path, text: sentence(why) })
@@ -112,7 +118,7 @@ Bake :: [].{
 		if !problems.is_empty() {
 			return Err(problems)
 		}
-		assembled(name, read.keep_oks(|(path, r)| r.map_ok(|asset| { path, asset })), page, encoded)
+		assembled(name, read.keep_oks(|(path, r)| r.map_ok(|asset| { path, asset })), options.?sets ?? [], page, encoded)
 	}
 
 	## The records of all packs as an index, with the packs in the order of their names, and the
@@ -133,7 +139,7 @@ Asset : [
 	Data({ name : Str, bytes : List(U8) }),
 ]
 
-Kind : [Glb, Picture, Sound, Font, Data]
+Kind : [Glb, Picture, Sound, Font, Data, Panorama]
 
 Source : { path : Str, bytes : List(U8), kind : Kind, name : Str }
 
@@ -159,11 +165,19 @@ kind_of = |path| match ending(path).with_ascii_lowercased() {
 	".png" => Picture
 	".wav" | ".flac" | ".mp3" | ".ogg" => Sound
 	".ttf" | ".otf" | ".woff2" => Font
+	".hdr" => Panorama
 	_ => Data
 }
 
-read_source : Source, U32, List({ file : Str, how : Gltf.Options }) -> Try(Asset, [Refused(Str)])
-read_source = |{ path, bytes, kind, name }, page, settings| {
+# The files without the pictures that the options of other files name. These are no sprites.
+unnamed : List(Bake.File), List({ file : Str, how : Gltf.Options }) -> List(Bake.File)
+unnamed = |files, settings| {
+	named = settings.keep_if(|s| files.any(|f| f.path == s.file)).join_map(|s| Gltf.pictures(s.how))
+	files.drop_if(|f| named.contains(f.path))
+}
+
+read_source : Source, U32, List({ file : Str, how : Gltf.Options }), List(Bake.File) -> Try(Asset, [Refused(Str)])
+read_source = |{ path, bytes, kind, name }, page, settings, files| {
 	if name == "" {
 		return Err(Refused("the name of the file has no letter or digit of ASCII"))
 	}
@@ -173,7 +187,7 @@ read_source = |{ path, bytes, kind, name }, page, settings| {
 				Ok(s) => s.how
 				Err(_) => {}
 			}
-			Ok(Scene(Gltf.read(bytes, name, options)?))
+			Ok(Scene(Gltf.read(bytes, name, options, files.keep_if(|f| Gltf.pictures(options).contains(f.path)))?))
 		}
 		Picture => {
 			{ width, height, .. } = Png.size(bytes)?
@@ -189,6 +203,7 @@ read_source = |{ path, bytes, kind, name }, page, settings| {
 		}
 		Font => Ok(Font({ name, bytes }))
 		Data => Ok(Data({ name, bytes }))
+		Panorama => Ok(Data({ name, bytes: Sky.bake(bytes)? }))
 	}
 }
 
@@ -231,10 +246,9 @@ no_pools = { vertices: [], skinned: [], indices: [], materials: [], joints: [], 
 
 Read : { path : Str, asset : Asset }
 
-assembled : Str, List(Read), U32, List(List(U8)) -> Try(Bake.Packed, List(Bake.Problem))
-assembled = |name, read, page, encoded| {
+assembled : Str, List(Read), List(Sheets.Named), U32, List(List(U8)) -> Try(Bake.Packed, List(Bake.Problem))
+assembled = |name, read, sets, page, encoded| {
 	var $pools = no_pools
-	var $sheets = Sheets.new
 	var $models = []
 	var $clips = []
 	var $warnings = []
@@ -247,17 +261,20 @@ assembled = |name, read, page, encoded| {
 	if mask_names.len() > 32 {
 		return Err([{ file: "", text: "The pack ${name} has more than 32 masks." }])
 	}
+	sheets = sheets_of(read, sets, page) ? |problem| [problem]
 	for { path, asset } in read {
 		match asset {
 			Scene(made) => {
 				$warnings = $warnings.concat(made.notes.map(|n| { file: path, text: sentence(n) }))
-				images = images_of(made)
 				for m in made.models {
-					added = $sheets.add(m.materials.map(|c| c.coat), images) ? |Refused(why)| [{ file: path, text: sentence("the model `${m.name}`: ${why}") }]
-					$sheets = added.sheets
-					(pools, row) = add_model($pools, m, added.maps, mask_names)
+					number = $models.len()
+					(pools, row) = add_model($pools, m, Sheets.spots(sheets, number), mask_names)
 					$pools = pools
-					$models = $models.append({ path, name: Names.value(m.name), row, group: added.group, sockets: m.sockets })
+					wasted = Sheets.wasted(sheets, number)
+					if wasted > 0 {
+						$warnings = $warnings.append({ file: path, text: sentence("the model `${m.name}` has only colours, and its set `${made.set}` has all maps. They waste ${((wasted + 1023) // 1024).to_str()} KB of the memory of the GPU") })
+					}
+					$models = $models.append({ path, name: Names.value(m.name), row, group: Sheets.set_of_model(sheets, number), sockets: m.sockets })
 				}
 				(pools, rows) = add_clips($pools, made.clips)
 				$pools = pools
@@ -266,7 +283,7 @@ assembled = |name, read, page, encoded| {
 			_ => {}
 		}
 	}
-	(pools, models, clips, sheets) = ($pools, $models, $clips, $sheets)
+	(pools, models, clips) = ($pools, $models, $clips)
 	pictures = read.keep_oks(
 		|{ path, asset }| match asset {
 			Picture(p) => Ok({ path, name: p.name, image: p.image })
@@ -396,33 +413,82 @@ stored = |files, parts| parts.fold(
 	},
 )
 
+# What the model `i` has besides colours: the first such material and its map.
+richer_text : List(Read), U64 -> Str
+richer_text = |read, i| {
+	models = read.join_map(
+		|{ asset, .. }| match asset {
+			Scene(made) => made.models
+			_ => []
+		},
+	)
+	map_of = |c| if (c.normal_map.is_ok()) Ok("a normal map") else if (c.rough_map.is_ok()) Ok("a map of roughness") else if (c.shade_map.is_ok()) Ok("a map of occlusion") else if (Coat.weight_map(c).is_ok()) Ok("a map of the light through it") else Err(None)
+	coats = (models.get(i).map_ok(|m| m.materials) ?? []).map(|m| m.coat)
+	coats.keep_oks(
+		|c| match map_of(c) {
+			Ok(map) => Ok("the material `${c.name}` has ${map}")
+			Err(None) => Err({})
+		},
+	).first() ?? ""
+}
+
 images_of : Gltf.Made -> List(Sheets.Image)
 images_of = |made| made.images.map(|i| { number: i.number, bytes: i.bytes, id: Files.id_of(i.bytes) })
 
 # The textures of the models, then the pages of the sprites. None for models that `pack` refuses.
-textures_of : List(Read), U32 -> List(Texture.Spec)
-textures_of = |read, page| {
-	sheets = read.fold(
-		Ok(Sheets.new),
-		|sum, { asset, .. }| match asset {
-			Scene(made) => {
-				images = images_of(made)
-				made.models.fold(sum, |before, m| before?.add(m.materials.map(|c| c.coat), images).map_ok(|added| added.sheets))
-			}
-			_ => sum
-		},
-	)
+textures_of : List(Read), List(Sheets.Named), U32 -> List(Texture.Spec)
+textures_of = |read, sets, page| {
 	images = read.keep_oks(
 		|{ asset, .. }| match asset {
 			Picture(p) => Ok(p.image)
 			_ => Err({})
 		},
 	)
-	match sheets {
+	match sheets_of(read, sets, page) {
 		Ok(s) => Sheets.textures(s).concat(Atlas.pages(images, page.to_u64(), 0).textures)
-		Err(Refused(_)) => []
+		Err(_) => []
 	}
 }
+
+# The sets of all models, in the order of the files and of the models in them.
+sheets_of : List(Read), List(Sheets.Named), U32 -> Try(Sheets, Bake.Problem)
+sheets_of = |read, sets, page| {
+	needs = read.join_map(
+		|{ path, asset }| match asset {
+			Scene(made) => {
+				images = images_of(made)
+				made.models.map(|m| (path, m.name, Sheets.need(m.materials.map(|c| { coat: c.coat, rect: c.rect }), made.set, images)))
+			}
+			_ => []
+		},
+	)
+	problem = |path, name, why| { file: path, text: sentence("the model `${name}`: ${why}") }
+	good = needs.map_try(|(path, name, need)| need.map_err(|Refused(why)| problem(path, name, why)))?
+	at = |i, why| {
+		(path, name, _) = needs.get(i) ?? ("", "", Err(Refused("")))
+		problem(path, name, why)
+	}
+	unknown = read.keep_oks(
+		|{ path, asset }| match asset {
+			Scene({ set, .. }) if set != "" and !sets.any(|s| s.name == set) => Ok({ file: path, text: "The option `set` names `${set}`, which is not in the option `sets`." })
+			_ => Err({})
+		},
+	)
+	match unknown.first() {
+		Ok(p) => return Err(p)
+		Err(_) => {}
+	}
+	Sheets.of(good, sets, page).map_err(
+		|e| match e {
+			TooMany(i) => at(i, "it has more textures than the 256 pages of a set")
+			Richer(i) => at(i, "${richer_text(read, i)}, and its set is of the kind Colour. Give it a set of the kind Pbr, or remove the map")
+		},
+	)
+}
+
+# The place of a material before its set is known.
+nowhere : Sheets.Spot
+nowhere = { maps: 0, x: 0, y: 0, width: 1, height: 1 }
 
 # The file that has the picture `id`.
 file_with : List(Read), Str -> Str
@@ -434,8 +500,8 @@ file_with = |read, id| read.find_first(
 	},
 ).map_ok(|r| r.path) ?? ""
 
-add_model : Pools, Gltf.Model, List(U32), List(Str) -> (Pools, Pack.Model)
-add_model = |{ vertices, skinned, indices, materials, joints, keys }, m, maps, mask_names| {
+add_model : Pools, Gltf.Model, List(Sheets.Spot), List(Str) -> (Pools, Pack.Model)
+add_model = |{ vertices, skinned, indices, materials, joints, keys }, m, spots, mask_names| {
 	masks = m.masks.map(|k| { bit: (1.U32).shl_wrap((mask_names.find_first_index(|n| n == Names.value(k.name)) ?? 0).to_u8_wrap()), joints: k.joints })
 	joint_rows = m.joints.map_with_index(
 		|j, i| {
@@ -445,17 +511,17 @@ add_model = |{ vertices, skinned, indices, materials, joints, keys }, m, maps, m
 	)
 	row = {
 		..m.row,
-		first_vertex: (if (m.row.skinned) skinned.len() // 28 else vertices.len() // 20).to_u32_wrap(),
-		first_material: (materials.len() // 48).to_u32_wrap(),
+		first_vertex: (if (m.row.skinned) skinned.len() // Vertex.skinned_bytes else vertices.len() // Vertex.bytes).to_u32_wrap(),
+		first_material: (materials.len() // Pack.stride(Materials).to_u64()).to_u32_wrap(),
 		first_joint: (joints.len() // 64).to_u32_wrap(),
-		lods: m.row.lods.map(|l| { ..l, first_index: (indices.len() // 4).to_u32_wrap() }),
+		lods: m.row.lods.map(|l| { ..l, first_index: (indices.len() // 4).to_u32_wrap() + l.first_index }),
 	}
 	(
 		{
 			vertices: if (m.row.skinned) vertices else vertices.concat(m.vertices),
 			skinned: if (m.row.skinned) skinned.concat(m.vertices) else skinned,
 			indices: indices.concat(m.indices),
-			materials: m.materials.map2(maps, |c, map| (c, map)).fold(materials, |out, (c, map)| put_material(out, c, map)),
+			materials: m.materials.map2(spots, |c, spot| (c, spot)).fold(materials, |out, (c, spot)| put_material(out, c, spot)),
 			joints: joint_rows.fold(
 				joints,
 				|out, j| {
@@ -479,7 +545,7 @@ add_clips = |pools, clips| clips.fold(
 shape_of : Gltf.Model, Pack.Model, List({ number : U64, bytes : List(U8) }) -> Encode.Shape
 shape_of = |m, row, images| {
 	row,
-	vertices: (m.vertices.len() // (if (row.skinned) 28 else 20)).to_u32_wrap(),
+	vertices: (m.vertices.len() // (if (row.skinned) Vertex.skinned_bytes else Vertex.bytes)).to_u32_wrap(),
 	indices: (m.indices.len() // 4).to_u32_wrap(),
 	spans: m.materials.map(|c| Encode.span(c.coat, c.rect, images)),
 }
@@ -507,16 +573,27 @@ EncodedKind : [Meshes, Motions]
 encoded_kinds : Pools, Try(List(Encode.Motion), [NoSkeleton]) -> List(EncodedKind)
 encoded_kinds = |pools, motions| [(Meshes, !pools.indices.is_empty()), (Motions, !pools.keys.is_empty() and motions.is_ok())].keep_if(|(_, is_used)| is_used).map(|(kind, _)| kind)
 
-put_material : List(U8), Gltf.Material, U32 -> List(U8)
-put_material = |out, { coat, cutoff, rect }, maps| {
+put_material : List(U8), Gltf.Material, Sheets.Spot -> List(U8)
+put_material = |out, { coat, cutoff, rect, other }, { maps, x, y, width, height }| {
+	# The tint with the weight in alpha, then `reach`, `power` and `bend` of the light through the surface.
+	through = match coat.scatter {
+		NoScatter => [0, 0, 0, 0]
+		Scatter(s) => [s.tint + 16777216 * (255 * s.weight + 0.5).to_u32_wrap()].concat([s.reach, s.power, s.bend].map(|n| n.to_f32_wrap().to_bits()))
+	}
 	numbers = |list| list.map(|n| n.to_f32_wrap().to_bits())
+	other_bit = match other {
+		Nothing => 0
+		Wind => 0x80_0000
+		Occlusion => 0x100_0000
+	}
 	# `Sheets` can leave a map of emitted light out. Without it the whole surface would glow.
 	glow = if (coat.glow_map.is_err() or maps.bitwise_and(Sheets.has_glow) != 0) 1 else 0
 	numbers([coat.emitted.r * glow, coat.emitted.g * glow, coat.emitted.b * glow])
 		.concat([coat.base])
 		.concat(numbers([coat.rough, coat.metal, cutoff]))
-		.concat([maps])
-		.concat(numbers([rect.u0, rect.v0, rect.u1 - rect.u0, rect.v1 - rect.v0]))
+		.concat([maps + other_bit])
+		.concat(numbers([x + rect.u0 * width, y + rect.v0 * height, (rect.u1 - rect.u0) * width, (rect.v1 - rect.v0) * height]))
+		.concat(through)
 		.fold(out, |o, w| o.append(w.to_u8_wrap()).append(w.shr_zf_wrap(8).to_u8_wrap()).append(w.shr_zf_wrap(16).to_u8_wrap()).append(w.shr_zf_wrap(24).to_u8_wrap()))
 }
 
@@ -608,8 +685,9 @@ le32 = |w| [w.to_u8_wrap(), w.shr_zf_wrap(8).to_u8_wrap(), w.shr_zf_wrap(16).to_
 floats : List(F32) -> List(U8)
 floats = |list| list.join_map(|x| le32(x.to_bits()))
 
+# With one other byte, because a map of one colour is a number of its material.
 test_png : U8 -> List(U8)
-test_png = |shade| Png.encode({ width: 4, height: 4, rgba: List.repeat(shade, 64) })
+test_png = |shade| Png.encode({ width: 4, height: 4, rgba: List.repeat(shade, 63).append(shade + 1) })
 
 # A WAV file of 8 kHz with `size` bytes of silence in 16 bits.
 test_wav : U32 -> List(U8)
@@ -633,8 +711,11 @@ hero_parts = [
 ]
 
 hero_json : Str
-hero_json = {
-	(views, size) = hero_parts.fold(
+hero_json = json_of(hero_parts)
+
+json_of : List(List(U8)) -> Str
+json_of = |own_parts| {
+	(views, size) = own_parts.fold(
 		([], 0.U64),
 		|(list, at), p| (list.append("{\"buffer\":0,\"byteOffset\":${at.to_str()},\"byteLength\":${p.len().to_str()}}"), at + p.len()),
 	)
@@ -726,7 +807,7 @@ expect {
 		and p.files.map(|f| f.bytes.len()) == p.entry.files.map(|f| f.size)
 		and m.skinned and m.joints == 2 and m.kind == 0 and m.casts and m.extent == 3.9998779296875 and m.sheet == 0
 		and (m.cx, m.cy, m.cz) == (0, 1, 0)
-		and m.lods == [{ first_index: 0, index_count: 6, error: 0 }]
+		and m.lods == [{ first_index: 0, index_count: 6, error: 0, hero_count: 0 }]
 		and m.sockets == [{ joint: 1, x: 0.5, y: 1, z: 0, qx: 0, qy: 0, qz: 0, qw: 1 }]
 		and p.entry.sheets.map(|s| (s.width, s.height, s.layers)) == [(4, 4, 1), (4, 4, 1)]
 		and p.entry.sheets.join_map(|s| s.variants.map(|v| v.format)) == [Colour, Normal]
@@ -861,8 +942,104 @@ expect {
 expect {
 	p = bake_one(hero, {})?
 	row = pool_of(p, Materials)
-	words = upto(12).map(|k| U32.from_le_bytes(row, 4 * k) ?? 0)
-	row.len() == 48 and words.sublist({ start: 3, len: 5 }) == [0xFFFF_FFFF, (0.5.F32).to_bits(), 0, 0, 0x30000] and words.drop_first(8) == [0, 0, (1.F32).to_bits(), (1.F32).to_bits()]
+	words = upto(16).map(|k| U32.from_le_bytes(row, 4 * k) ?? 0)
+	row.len() == 64 and words.sublist({ start: 3, len: 5 }) == [0xFFFF_FFFF, (0.5.F32).to_bits(), 0, 0, 0x30000] and words.drop_first(8) == [0, 0, (1.F32).to_bits(), (1.F32).to_bits(), 0, 0, 0, 0]
+}
+
+# `hero` with a colour and the numbers 1, 0, 0 and 0 at its vertices for each attribute of `names`.
+with_attributes : List(Str), Str -> List(U8)
+with_attributes = |names, material| {
+	expect hero_json.contains("],\"bufferViews\":[")
+	more = ",{\"bufferView\":4,\"componentType\":5126,\"count\":4,\"type\":\"SCALAR\"},{\"bufferView\":3,\"componentType\":5121,\"normalized\":true,\"count\":4,\"type\":\"VEC4\"}],\"bufferViews\":["
+	json = Str.join_with(hero_json.split_on("],\"bufferViews\":["), more)
+	named = Str.join_with(json.split_on("\"NORMAL\":1,"), "\"NORMAL\":1,\"COLOR_0\":11,${Str.join_with(names.map(|n| "\"${n}\":10,"), "")}")
+	glb_of(Str.join_with(named.split_on("\"name\":\"Skin\","), "\"name\":\"Skin\",${material}"), hero_parts.join())
+}
+
+# The share of the team and the last byte of the vertices, with the bit in the material that says
+# what the last byte is. A vertex has no room for wind and occlusion together.
+expect {
+	made = |names| bake_one(with_attributes(names, ""), {})
+	bytes = |p| upto(4).map(|k| Vertex.read(pool_of(p, Skinned), Vertex.skinned_bytes * k)).map(|v| (v.team, v.other))
+	maps = |p| (U32.from_le_bytes(pool_of(p, Materials), 28) ?? 0).bitwise_and(0x180_0000)
+	(team, wind, dark) = (made(["_TEAM"])?, made(["_WIND"])?, made(["_TEAM", "_OCCLUSION"])?)
+	bytes(team) == [(255, 255), (0, 255), (0, 255), (0, 255)] and maps(team) == 0
+		and bytes(wind) == [(255, 255), (255, 0), (255, 0), (255, 0)] and maps(wind) == 0x80_0000
+		and bytes(dark) == [(255, 255), (0, 0), (0, 0), (0, 0)] and maps(dark) == 0x100_0000
+		and problem_of(made(["_WIND", "_OCCLUSION"])).contains("he material `Skin` has the vertex attributes _WIND and _OCCLUSION")
+}
+
+# A vertex keeps no opacity: its alpha says that it is opaque, and a material that shows opacity
+# gives a warning with the name of the file.
+expect {
+	made = |material| bake_one(with_attributes([], material), {}).map_ok(
+		|p| (Vertex.read(pool_of(p, Skinned), 0).colour // 0x100_0000, p.warnings.keep_if(|w| w.text.contains("alpha below 1")).map(|w| w.file)),
+	)
+	made("") == Ok((0, []))
+		and made("\"alphaMode\":\"BLEND\",") == Ok((0, ["art/yard/hero.glb"]))
+		and made("\"alphaMode\":\"MASK\",") == Ok((0, ["art/yard/hero.glb"]))
+		and Vertex.read(pool_of(bake_one(hero, {})?, Skinned), 0).colour == 0x00FF_FFFF
+}
+
+# A material with `scatter` has its type and the opacity of the file, here 0, in each vertex, and its numbers in the row.
+expect {
+	made = |scatter| bake_one(with_attributes([], "\"alphaMode\":\"BLEND\","), { materials: [{ name: "Skin", scatter }] })
+	alphas = |p| upto(4).map(|k| Vertex.read(pool_of(p, Skinned), Vertex.skinned_bytes * k).colour // 0x100_0000)
+	words = |p| [48.U64, 52, 56, 60].map(|at| U32.from_le_bytes(pool_of(p, Materials), at) ?? 0)
+	bits = |list| list.map(|n| F32.to_bits(n))
+	leaf = made(Leaf({ weight: Same(0.5), tint: 0x60_D0A8, power: 3, reach: 0.25 }))?
+	alphas(leaf) == [1, 1, 1, 1] and words(leaf) == [0x8060_D0A8].concat(bits([0.25, 3, 0])) and leaf.warnings.all(|w| !w.text.contains("alpha below 1"))
+		and alphas(made(Solid({}))?) == [64, 64, 64, 64] and words(made(Solid({}))?) == [0xFFFF_FFFF].concat(bits([0.1, 4, 0.3]))
+		and alphas(made(Skin({}))?) == [128, 128, 128, 128] and words(made(Skin({}))?) == [0xFFA4_C8FF].concat(bits([0.0015, 1, 0]))
+		and alphas(made(Skin({ hero: True }))?) == [192, 192, 192, 192]
+		and words(bake_one(hero, {})?) == [0, 0, 0, 0]
+}
+
+# The triangles of hero skin are the last ones of their level, with their count. Plain skin stays in its place.
+expect {
+	attributes = "{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2,\"JOINTS_0\":3,\"WEIGHTS_0\":4},\"indices\":6,\"material\":0}"
+	expect hero_json.contains(attributes) and hero_json.contains("\"materials\":[")
+	two = Str.join_with(hero_json.split_on(attributes), "${attributes},${Str.join_with(attributes.split_on("\"material\":0"), "\"material\":1")}")
+	bytes = glb_of(Str.join_with(two.split_on("\"images\":["), "\"images\":[").replace_each("\"normalTexture\":{\"index\":1}}]", "\"normalTexture\":{\"index\":1}},{\"name\":\"Cloth\"}]"), hero_parts.join())
+	made = |hero_| bake_one(bytes, { materials: [{ name: "Skin", scatter: Skin({ hero: hero_ }) }] })
+	alphas = |p| [0.U64, 4].map(|k| Vertex.read(pool_of(p, Skinned), Vertex.skinned_bytes * k).colour // 0x100_0000)
+	counts = |p| p.entry.models.join_map(|m| m.lods.map(|l| (l.index_count, l.hero_count)))
+	(hero_skin, plain) = (made(Bool.True)?, made(Bool.False)?)
+	counts(hero_skin) == [(12, 6)] and alphas(hero_skin) == [0, 255] and counts(plain) == [(12, 0)] and alphas(plain) == [191, 0]
+}
+
+# The picture of a weight is no sprite, and one that is not there or a wrong name or number stops the build.
+expect {
+	thin = { path: "art/yard/thin.png", bytes: test_png(90) }
+	even = { path: "art/yard/even.png", bytes: Png.encode({ width: 4, height: 4, rgba: List.repeat(51, 64) }) }
+	bake = |files, materials| bake_plain({ name: "yard", folder: "art/yard", files: files.append({ path: "art/yard/hero.glb", bytes: hero }), options: { files: [{ file: "art/yard/hero.glb", how: { materials } }] } })
+	weighted = |files, file| bake(files, [{ name: "Skin", scatter: Leaf({ weight: Map(file) }) }])
+	word = |p, at| U32.from_le_bytes(pool_of(p, Materials), at) ?? 0
+	mapped = weighted([thin, even], "art/yard/thin.png")?
+	folded = weighted([even], "art/yard/even.png")?
+	name_list(mapped).contains("even") and !name_list(mapped).contains("thin")
+		and word(mapped, 28).bitwise_and(0x60_0000) != 0 and word(mapped, 28).bitwise_and(0x4_0000) != 0
+		and word(folded, 28).bitwise_and(0x60_0000) == 0 and word(folded, 48) == 0x33FF_FFFF
+		and problem_of(weighted([], "art/yard/thin.png")).contains("names the picture art/yard/thin.png, which is not in the folder")
+		and problem_of(bake([], [{ name: "Skni", tile: True }])).contains("names `Skni`. The file has the materials `Skin`")
+		and problem_of(bake([], [{ name: "Skin", scatter: Skin({ weight: Same(2) }) }])).contains("`weight` is not from 0 to 1")
+}
+
+# A model with more materials than a vertex can name.
+expect {
+	most = Vertex.most_materials
+	part = |k| "{\"attributes\":{\"POSITION\":0},\"material\":${k.to_str()}}"
+	json = "{\"asset\":{\"version\":\"2.0\"},\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],\"meshes\":[{\"primitives\":[${Str.join_with(upto(most + 1).map(part), ",")}]}],\"materials\":[${Str.join_with(upto(most + 1).map(|_| "{}"), ",")}]}"
+	problem_of(bake_one(glb_of(json, []), {})).contains("4097 materials, and a vertex can name 4096")
+}
+
+# A map with one value everywhere is no map: its value goes into the row, and the pack has no sheet.
+expect {
+	flat = |r, g, b| Png.encode({ width: 4, height: 4, rgba: List.repeat([r, g, b, 255], 16).join() })
+	parts = hero_parts.take_first(10).concat([flat(0, 255, 0), flat(128, 128, 255)])
+	p = bake_one(glb_of(json_of(parts), parts.join()), {})?
+	word = |k| U32.from_le_bytes(pool_of(p, Materials), 4 * k) ?? 0
+	p.entry.sheets == [] and p.entry.models.map(|m| m.sheet) == [Pack.no_sheet] and (word(3), word(7)) == (0xFF00_FF00, 0)
 }
 
 # The options win over the file.
@@ -910,6 +1087,76 @@ expect {
 		and p.entry.models.map(|m| m.lods.map(|l| l.first_index)) == [[0], [6]]
 		and p.entry.clips == []
 		and p.warnings == [{ file: "art/yard/hero.glb", text: "The file is a kit, so its animations are left out." }]
+}
+
+# `hero` with the nodes `Man`, `Man_LOD2` and `Cart` on its skeleton, the second one with one of the two
+# triangles. The hips lean, so a joint moves with its parent.
+crowd : Str -> List(U8)
+crowd = |coarse| {
+	old = "\"nodes\":[{\"name\":\"Body\",\"mesh\":0,\"skin\":0},{\"name\":\"Hips\","
+	expect hero_json.contains(old) and hero_json.contains("\"nodes\":[0,1]") and hero_json.contains("\"material\":0}]}]")
+	node = |name, mesh, more| ",{\"name\":\"${name}\",\"mesh\":${mesh},\"skin\":0${more}}"
+	tail = "\"extras\":{\"mask\":\"upper\"}},{\"name\":\"socket_hand\",\"translation\":[0.5,0,0]}"
+	expect hero_json.contains(tail)
+	fan = ",{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2,\"JOINTS_0\":3,\"WEIGHTS_0\":4},\"mode\":4,\"material\":0}]}]"
+	json = [
+		(old, "\"nodes\":[{\"name\":\"Man_LOD2\",\"mesh\":1,\"skin\":0${coarse}},{\"name\":\"Hips\",\"rotation\":[0,0,0.6,0.8],"),
+		("\"nodes\":[0,1]", "\"nodes\":[0,1,4,5]"),
+		("\"material\":0}]}]", "\"material\":0}]}${fan}"),
+		(tail, "${tail}${node("Man", "0", "")}${node("Cart", "0", "")}"),
+	].fold(hero_json, |text, (from, to)| Str.join_with(text.split_on(from), to))
+	glb_of(json, hero_parts.join())
+}
+
+# The place in key `i` of a pack, whose translations are parts of `extent`.
+place_in : Bake.Packed, U32, U32 -> Space.Place
+place_in = |p, i, extent_bits| {
+	keys = pool_of(p, Keys)
+	half = |k| (U16.from_le_bytes(keys, 16 * i.to_u64() + 2 * k) ?? 0)
+	part = |k| (if (half(k) > 32767) half(k).to_f64() - 65536 else half(k).to_f64()) / 32767
+	extent = F32.from_bits(extent_bits).to_f64()
+	{ qx: part(0), qy: part(1), qz: part(2), qw: part(3), x: part(4) * extent, y: part(5) * extent, z: part(6) * extent, s: half(7).to_f64() / 8192 }
+}
+
+# The models of a crowd have the levels of their nodes, one skeleton and one set of clips.
+expect {
+	p = bake_one(crowd(""), { crowd: Bool.True })?
+	measured = bake_one(crowd(",\"extras\":{\"error\":0.25}"), { crowd: Bool.True })?
+	lods = |made| made.entry.models.map(|m| m.lods)
+	fine = { first_index: 0, index_count: 6, error: 0, hero_count: 0 }
+	name_list(p) == ["man", "cart", "walk", "wave", "jump", "step", "upper"]
+		and lods(measured) == [[fine, { first_index: 6, index_count: 3, error: 0.25, hero_count: 0 }], [{ ..fine, first_index: 9 }]]
+		and lods(p).first()?.get(1)?.error > 0.1 and lods(p).first()?.get(1)?.error < 1
+		and corner_list(p).take_first(9) == [0, 1, 2, 0, 2, 3, 4, 5, 6]
+		and p.entry.models.map(|m| (m.skinned, m.joints)) == [(True, 2), (True, 2)]
+		and upto(4).map(|j| U32.from_le_bytes(pool_of(p, Joints), 64 * j + 4)) == upto(4).map(|_| Ok(0xFFFF_FFFF))
+		and problem_of(bake_one(crowd(""), { crowd: Bool.True, kit: Bool.True })).contains("do not go together")
+		and problem_of(bake_one(changed("\"skin\":0", "\"extras\":{}"), { crowd: Bool.True })) != "no problem"
+}
+
+# In a crowd the joint with the largest weight of a vertex comes first, and in another file the order stays.
+expect {
+	leaning = glb_of(hero_json, (hero_parts.set(4, floats([1, 0, 0, 0, 1, 0, 0, 0, 0.25, 0.75, 0, 0, 1, 0, 0, 0])) ?? []).join())
+	third = |p| pool_of(p, Skinned).sublist({ start: 28 * 2 + 20, len: 8 })
+	third(bake_one(leaning, {})?) == [1, 0, 0, 0, 64, 191, 0, 0] and third(bake_one(leaning, { crowd: Bool.True })?) == [0, 1, 0, 0, 191, 64, 0, 0]
+}
+
+# A key of a crowd takes a point from the rest pose to where the chain of joints has it.
+expect {
+	plain = bake_one(crowd(""), {})?
+	flat = bake_one(crowd(""), { crowd: Bool.True })?
+	(a, b) = (plain.entry.clips.first()?, flat.entry.clips.first()?)
+	rest_of = |j| {
+		at = |k| F32.from_bits(U32.from_le_bytes(pool_of(plain, Joints), 64 * j + 8 + 4 * k) ?? 0).to_f64()
+		{ qw: at(0), qx: at(1), qy: at(2), qz: at(3), s: at(4), x: at(5), y: at(6), z: at(7) }
+	}
+	point = { x: 0.5, y: 1.5, z: 0.25 }
+	near = |k| {
+		chain = Space.compose(place_in(plain, a.first_key + 2 * k, a.extent.to_bits()), place_in(plain, a.first_key + 2 * k + 1, a.extent.to_bits()))
+		wanted = Space.apply(Space.compose(chain, rest_of(1)), point)
+		Space.distance(wanted, Space.apply(place_in(flat, b.first_key + 2 * k + 1, b.extent.to_bits()), point)) < 0.001
+	}
+	a.samples == b.samples and [0, 7, 15, 30].all(near)
 }
 
 corner_list : Bake.Packed -> List(U32)
@@ -1003,7 +1250,7 @@ expect {
 # A material whose map of emitted light was left out does not glow.
 expect {
 	coat = { ..Coat.plain, emitted: { r: 1, g: 1, b: 1 }, glow_map: Ok(0) }
-	light = |maps| put_material([], { coat, cutoff: 0, rect: { u0: 0, v0: 0, u1: 1, v1: 1 } }, maps).take_first(12)
+	light = |maps| put_material([], { coat, cutoff: 0, rect: { u0: 0, v0: 0, u1: 1, v1: 1 }, other: Nothing }, { ..nowhere, maps }).take_first(12)
 	light(0x10000) == List.repeat(0, 12) and light(0x110000) == [0, 0, 128, 63, 0, 0, 128, 63, 0, 0, 128, 63]
 }
 
@@ -1038,7 +1285,7 @@ expect {
 expect {
 	p = bake_one(changed("\"NORMAL\":1,", ""), {})?
 	list = pool_of(p, Skinned)
-	list.len() == 6 * 28 and corner_list(p) == [0, 1, 2, 3, 4, 5] and upto(6).all(|k| U32.from_le_bytes(list, 28 * k + 8) == Ok(0))
+	list.len() == 6 * 28 and corner_list(p) == [0, 1, 2, 3, 4, 5] and upto(6).map(|k| Vertex.read(list, Vertex.skinned_bytes * k)).all(|v| (v.nx, v.ny) == (511, 511))
 }
 
 # The parts of a file share one room.
@@ -1165,6 +1412,15 @@ expect {
 	files = [{ path: "art/yard/Hero.png", bytes: test_png(0) }, { path: "art/yard/hero.glb", bytes: hero }]
 	text = problem_of(bake_plain({ name: "yard", folder: "art/yard", files, options: {} }))
 	text.contains("`art/yard/Hero.png`") and text.contains("`art/yard/hero.glb`") and text.contains("`hero`")
+}
+
+# The map of a sky is data.
+expect {
+	rows = List.repeat([128.U8, 128, 128, 129], 64 * 32).fold([], |out, t| out.concat(t))
+	file = "#?RADIANCE\n\n-Y 32 +X 64\n".to_utf8().concat(rows)
+	p = bake_plain({ name: "sky", folder: "art/sky", files: [{ path: "art/sky/Noon.hdr", bytes: file }], options: {} })?
+	name_list(p) == ["noon"] and p.entry.data.map(|s| Ok(body_of(p, s))) == [Sky.bake(file)]
+		and problem_of(Bake.pack({ name: "sky", folder: "art/sky", files: [{ path: "art/sky/Noon.hdr", bytes: file.drop_last(1) }], options: {} }, [])).contains("ends before its last row")
 }
 
 # A folder with other files only: the names have the folders below the pack, and there is no

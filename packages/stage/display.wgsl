@@ -21,13 +21,11 @@ fn vertex(@builtin(vertex_index) i : u32) -> Corner {
 
 @fragment
 fn fragment(in : Corner) -> @location(0) vec4<f32> {
-  let light = textureSampleLevel(picture, picture_sampler, in.uv, 0.0).rgb;
-  return vec4<f32>(to_srgb(tone(light)), 1.0);
+  return vec4<f32>(to_srgb(shown(in.uv, vec3<f32>(0.0))), 1.0);
 }
 
 @fragment
 fn fragment_bloom(in : Corner) -> @location(0) vec4<f32> {
-  let light = textureSampleLevel(picture, picture_sampler, in.uv, 0.0).rgb;
   let glow = textureSampleLevel(bloom, picture_sampler, in.uv, 0.0).rgb * (bloom_strength / 4.0);
-  return vec4<f32>(to_srgb(tone(light + glow)), 1.0);
+  return vec4<f32>(to_srgb(shown(in.uv, glow)), 1.0);
 }

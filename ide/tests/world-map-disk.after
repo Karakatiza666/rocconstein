@@ -1,0 +1,2 @@
+# The author kept his text, with the typed mark and the drag.
+sed -e '1i ## another program' -e 's/\[(236, 236), /[(241, 241), /' .Field.rocl | cmp - Field.rocl

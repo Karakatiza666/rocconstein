@@ -1,0 +1,5 @@
+# Bounds as in cases/core/bounds.txt: <name> <allocs> <bytes> <largest>. A turn of the check is 20
+# steps, so 10 turns of the match and one hash of all units. What it allocates is the bytes of the
+# messages, the same for each number of units.
+calm 72 2014 40
+orders 77 2501 424

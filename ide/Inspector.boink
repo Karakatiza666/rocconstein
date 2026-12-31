@@ -1,54 +1,12 @@
 <script lang="roc" component>
-import core.Input
-import dvui.Color
 import dvui.Dvui
 import session.Session
+import Cells
 import world.Fields
 import Scene
 
 # The values of the selected item. README.md, "The inspector", has the rules.
 Binds : { session : Session, fields : Fields, world : Scene.World }
-
-is_number : Fields.Field -> Bool
-is_number = |field|
-	match field.value {
-		Number(_) => True
-		_ => False
-	}
-
-is_code : Fields.Field -> Bool
-is_code = |field|
-	match field.value {
-		Code => True
-		_ => False
-	}
-
-is_color : Fields.Field -> Bool
-is_color = |field|
-	match field.value {
-		Color(_) => True
-		_ => False
-	}
-
-tags : Fields.Field -> List(Str)
-tags = |field|
-	match field.value {
-		Tag(all) => all
-		_ => []
-	}
-
-# The engine has red in the lowest byte. The screen shows the color without its transparency.
-rgba : Fields.Field -> Color
-rgba = |field| {
-	part = |c, by| c.shr_zf_wrap(by).bitwise_and(255).to_u8_wrap()
-	match field.value {
-		Color(c) => Rgba(part(c, 0), part(c, 8), part(c, 16), 255)
-		_ => Default
-	}
-}
-
-x_of : Input.PointerEvent -> F64
-x_of = |e| e.x
 </script>
 
 <column class="panel side inspector">
@@ -71,12 +29,12 @@ x_of = |e| e.x
 					<row class="values">
 						{#each group.fields as field (field.index.to_str())}
 							<row class="field" id="field-{field.index}">
-								{#if is_number(field)}
+								{#if Cells.is_number(field)}
 									<row class="value">
 										<label class="name pull" tooltip="Drag to change the number" cursor="move"
-											onpointerdown|capture={|e| fields = fields.grabbed(session, field, x_of(e), world.panel.snap)}
+											onpointerdown|capture={|e| fields = fields.grabbed(session, field, Cells.x_of(e), world.panel.snap)}
 											onpointermove={|e| if fields.is_dragging() {
-												session = fields.dragged(session, x_of(e))
+												session = fields.dragged(session, Cells.x_of(e))
 											}}
 											onpointerup={|_| fields = fields.released()}
 											onpointercancel={|_| fields = fields.released()}>{if (field.name == "") "value" else field.name}</label>
@@ -93,15 +51,20 @@ x_of = |e| e.x
 												session = changed
 											}} />
 									</row>
-								{:else if is_color(field)}
+								{:else if Cells.is_color(field)}
 									<row class="value">
 										<label class="name">{field.name}</label>
-										<button class="color" onclick={|_| fields = fields.toggled(field)}><row class="swatch" bg={rgba(field)} />{field.text}</button>
+										<button class="color" onclick={|_| fields = fields.toggled(field)}><row class="swatch" bg={Cells.rgba(field)} />{field.text}</button>
 										{#if fields.is_open(field)}
-											<color_picker value={rgba(field).to_wire()} onpointerup={|_| fields = fields.painted()} onchange={|c| session = fields.colored(session, field, c)} />
+											<color_picker value={Cells.rgba(field).to_wire()} onpointerdown={|_| fields = fields.painting()}
+											onpointerup={|_| fields = fields.painted()}
+											onpointermove={|e| if fields.is_painting and !e.buttons.primary {
+												fields = fields.painted()
+											}}
+											onchange={|c| session = fields.colored(session, field, c)} />
 										{/if}
 									</row>
-								{:else if is_code(field)}
+								{:else if Cells.is_code(field)}
 									<row class="value">
 										<label class="name">{field.name}</label>
 										<button class="code" tooltip="This value is code. Change it in line {field.line}." onclick={|_| {
@@ -114,7 +77,7 @@ x_of = |e| e.x
 									<row class="value">
 										<label class="name">{field.name}</label>
 										<select a11y="{group.name} {field.name}" selected={field.text} onchange={|tag| session = fields.picked(session, field, tag)}>
-											{#each tags(field) as tag (tag)}
+											{#each Cells.tags(field) as tag (tag)}
 												<option key={tag}>{tag}</option>
 											{/each}
 										</select>

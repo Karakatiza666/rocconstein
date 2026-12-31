@@ -5,12 +5,33 @@ import core.Writer
 import dvui.Dvui
 import session.Session
 import world.Panel
+import world.Plan
+import Previews
 import Rows
 import Scene
+import State
 
 # The world of the level in the active file. README.md, "The world panel", has the keys.
 # The canvas is there for the preview too, because each new canvas would make all GPU objects again.
-Binds : { session : Session, world : Scene.World, side : Str, root : Str }
+# Beside the table view it shows only the figure of a row.
+Binds : { session : Session, world : Scene.World, side : Str, root : Str, preview : Previews.State, packs : State.Packs }
+
+is_shown : Scene.World, Str, Previews.State, Session, State.Packs -> Bool
+is_shown = |world, side, preview, session, packs| Scene.is_drawn(world.focus) and (side != "table" or State.target(preview, session, packs) != Nothing)
+
+# The level or the map of the active file, which the canvas shows.
+level_shapes : Scene.World, Session -> List(Dvui.Shape)
+level_shapes = |world, session| if (world.plan.is_on) world.plan.shapes(session, world.panel.are_marks_on, world.panel.size) else world.panel.shapes(session)
+
+is_map : Scene.World -> Bool
+is_map = |world| world.plan.is_on
+
+go_in_map : Session, { text : Str, path : Str, at : [NoPlace, At(U64)] } -> Session
+go_in_map = |session, found|
+	match found.at {
+		At(at) => session.show(found.path).select(found.path, { anchor: at, caret: at })
+		NoPlace => session
+	}
 
 point : Input.PointerEvent -> Panel.Point
 point = |e| { x: e.local.x.to_f32_wrap(), y: e.local.y.to_f32_wrap() }
@@ -56,10 +77,11 @@ show_level! = |side, _, world| {
 }
 </script>
 
-<column class="panel" class:there={Scene.is_drawn(world.focus)} class:away={!Scene.is_drawn(world.focus)}>
+<column class="panel" class:there={is_shown(world, side, preview, session, packs)} class:away={!is_shown(world, side, preview, session, packs)}>
 	<boink:effect key={side} at={world} run={|io, w| show_level!(side, io, w)} />
 	<boink:effect key={""} at={world.scene} run={Scene.open!} />
 	<boink:effect key={Rows.key(session)} at={world.panel} run={|io, panel| Rows.read!(session, root, world.scene.known(), io, panel)} />
+	<boink:effect key={Rows.key(session)} at={world.plan} run={|io, plan| Rows.map!(session, root, io, plan)} />
 	{#if side == "world"}
 		{#if world.panel.jumps > 0}
 			<boink:effect key={world.panel.jumps.to_str()} do={|ctx| ctx.focus!("#editor")} />
@@ -67,24 +89,50 @@ show_level! = |side, _, world| {
 		<boink:key event="shortcut" keys="alt+1" on={|_| world.panel = world.panel.look(Front)} />
 		<boink:key event="shortcut" keys="alt+2" on={|_| world.panel = world.panel.look(Side)} />
 		<boink:key event="shortcut" keys="alt+3" on={|_| world.panel = world.panel.look(Top)} />
-		<boink:key event="shortcut" keys="f6" on={|_| world.panel = world.panel.fly_to(session)} />
+		<boink:key event="shortcut" keys="f6" on={|_| if is_map(world) {
+			world.plan = world.plan.fit(session, world.panel.size)
+		} else {
+			world.panel = world.panel.fly_to(session)
+		}} />
+		<boink:key event="shortcut" keys="alt+delete" on={|_| {
+			(plan, changed) = world.plan.without_point(session)
+			world.plan = plan
+			session = changed
+		}} />
 		<boink:key event="shortcut" keys="f7" on={|_| world.panel = world.panel.with_marks(!world.panel.are_marks_on)} />
 		<row class="bar">
-			<button id="look-front" tooltip="Alt+1" onclick={|_| world.panel = world.panel.look(Front)}>Front</button>
-			<button id="look-side" tooltip="Alt+2" onclick={|_| world.panel = world.panel.look(Side)}>Side</button>
-			<button id="look-top" tooltip="Alt+3" onclick={|_| world.panel = world.panel.look(Top)}>Top</button>
-			<button id="fly" tooltip="Fly to the selected item (F6)" onclick={|_| world.panel = world.panel.fly_to(session)}>Go to</button>
+			{#if is_map(world)}
+				<row class="tools">
+					<button id="fit" tooltip="Show the selected area, or the whole map (F6)" onclick={|_| world.plan = world.plan.fit(session, world.panel.size)}>Go to</button>
+					<button id="without-point" tooltip="Take the chosen point away (Alt+Delete)" onclick={|_| {
+						(plan, changed) = world.plan.without_point(session)
+						world.plan = plan
+						session = changed
+					}}>Remove point</button>
+				</row>
+			{:else}
+				<row class="tools">
+					<button id="look-front" tooltip="Alt+1" onclick={|_| world.panel = world.panel.look(Front)}>Front</button>
+					<button id="look-side" tooltip="Alt+2" onclick={|_| world.panel = world.panel.look(Side)}>Side</button>
+					<button id="look-top" tooltip="Alt+3" onclick={|_| world.panel = world.panel.look(Top)}>Top</button>
+					<button id="fly" tooltip="Fly to the selected item (F6)" onclick={|_| world.panel = world.panel.fly_to(session)}>Go to</button>
+				</row>
+			{/if}
 			<button id="marks" tooltip="Show or hide the markers and labels (F7)" onclick={|_| world.panel = world.panel.with_marks(!world.panel.are_marks_on)}>{if (world.panel.are_marks_on) "Labels on" else "Labels off"}</button>
 			<button id="snap" tooltip="The step of a drag" onclick={|_| world.panel = world.panel.with_snap(next_snap(world.panel.snap))}>{snap_name(world.panel.snap)}</button>
 		</row>
 	{/if}
-	<canvas id="world" class="world" gpu={Scene.canvas} a11y={if (is_level(world)) "The world of the level" else "The asset"} shapes={if (is_level(world)) Dvui.shapes_wire(world.panel.shapes(session)) else ""}
-		onpointerdown|capture={|e| if is_level(world) {
+	<canvas id="world" class="world" gpu={Scene.canvas} a11y={if (is_level(world)) "The world of the level" else "The asset"} shapes={if (is_level(world)) Dvui.shapes_wire(level_shapes(world, session)) else ""}
+		onpointerdown|capture={|e| if is_level(world) and is_map(world) {
+			world.plan = world.plan.pressed(session, button(e), e.mods.shift, point(e), world.panel.size)
+		} else if is_level(world) {
 			world.panel = world.panel.pressed(session, button(e), e.mods.shift, point(e))
 		} else {
 			world.focus = Scene.pressed(world.focus, point(e))
 		}}
-		onpointermove={|e| if is_level(world) {
+		onpointermove={|e| if is_level(world) and is_map(world) {
+			world.plan = world.plan.pointed(session, point(e), world.panel.snap, world.panel.size)
+		} else if is_level(world) {
 			(panel, moved) = world.panel.pointed(session, point(e))
 			# A write of the session refreshes the whole text.
 			if world.panel.is_dragging() {
@@ -94,27 +142,40 @@ show_level! = |side, _, world| {
 		} else {
 			world.focus = Scene.pointed(world.focus, point(e))
 		}}
-		onpointerup={|e| if is_level(world) {
+		onpointerup={|e| if is_level(world) and is_map(world) {
+			(plan, moved) = world.plan.released(session, point(e), world.panel.size)
+			world.plan = plan
+			session = moved
+		} else if is_level(world) {
 			(panel, moved) = world.panel.released(session, point(e))
 			world.panel = panel
 			session = moved
 		} else {
 			world.focus = Scene.released(world.focus)
 		}}
-		onpointercancel={|e| if is_level(world) {
+		onpointercancel={|e| if is_level(world) and is_map(world) {
+			world.plan = world.plan.canceled()
+		} else if is_level(world) {
 			(panel, moved) = world.panel.released(session, point(e))
 			world.panel = panel
 			session = moved
 		} else {
 			world.focus = Scene.released(world.focus)
 		}}
-		onwheel={|e| if is_level(world) {
+		onwheel={|e| if is_level(world) and is_map(world) {
+			world.plan = world.plan.zoomed(e.dy.to_f32_wrap() / 40, world.panel.size)
+		} else if is_level(world) {
 			world.panel = world.panel.zoomed(e.dy.to_f32_wrap() / 40)
 		} else {
 			world.focus = Scene.zoomed(world.focus, e.dy.to_f32_wrap() / 40)
 		}} />
 	{#if side == "world"}
-		{#if world.panel.trouble_note().is_ok()}
+		{#if is_map(world)}
+			<button id="area" class="sentence" onclick={|_| {
+				session = go_in_map(session, world.plan.note(session))
+				world.panel = world.panel.jumped()
+			}}>{world.plan.note(session).text}</button>
+		{:else if world.panel.trouble_note().is_ok()}
 			<button id="trouble" class="sentence" onclick={|_| {
 				session = go(session, world.panel.trouble_note())
 				world.panel = world.panel.jumped()

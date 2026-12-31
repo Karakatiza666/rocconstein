@@ -50,7 +50,6 @@ MUTANTS = [
     ("a row can own itself", "Level.roc", "Row(o) => o < i", "Row(o) => o <= i"),
     ("rows from outside have any number", "Level.roc", "if row.number != i {", "if Bool.False {"),
     ("rows from outside have any size", "Level.roc", "Body(spec) => Thing.is_solid(spec.shape)", "Body(_) => True"),
-    # Do.roc
     ("an action never gets older", "Do.roc", "Busy => (e2, o2, { ..cursor, t0: cursor.t0 + 1 })", "Busy => (e2, o2, cursor)"),
     ("the count of steps goes on in the next action", "Do.roc", "Done => hop(plan, { ..cursor, r0: next, t0: 0 }", "Done => hop(plan, { ..cursor, r0: next, t0: cursor.t0 }"),
     ("a failure goes on", "Do.roc", "Failed => hop(plan, { ..cursor, r0: fail,", "Failed => hop(plan, { ..cursor, r0: next,"),
@@ -109,4 +108,12 @@ MUTANTS = [
     ("the picture turns the long way", "Rig.roc", "if (Quat.dot(p.rot, q.rot) < 0) -1 else 1", "if (Quat.dot(p.rot, q.rot) < 0) 1 else 1"),
     ("the ropes are not drawn", "Rig.roc", "draw_ropes(rig, m, alpha, draw_parts(rig, m, alpha, out, 0, f), 0, f)", "draw_parts(rig, m, alpha, out, 0, f)"),
     ("the way of a part ignores its turn", "Rig.roc", "earlier = Pose.compose(Pose.of_flat(was), fixed)", "earlier = Pose.compose({ ..Pose.of_flat(was), rot: Pose.of_flat(at).rot }, fixed)"),
+    # Table.roc
+    ("a table forgets the line of a row", "Table.roc", "t.items.append({ ..item, line })", "t.items.append(item)"),
+    ("add drops the rows before", "Table.roc", "items: t.items.concat(more)", "items: more"),
+    ("a row keeps no owner", "Table.roc", "flatten(l, child, Row(number))", "flatten(l, child, owner)"),
+    ("of_rows takes an owner after its row", "Table.roc", "if owner >= i => Err", "if owner > i => Err"),
+    ("of_rows takes a name twice", "Table.roc", "item.name != \"\" and list.find_first_index", "item.name == \"?\" and list.find_first_index"),
+    ("a wrong name finds a row", "Table.roc", "find_first_index(|x| x.name == name).map_err(|_| Unknown)", "find_first_index(|x| x.name != name).map_err(|_| Unknown)"),
+    ("resolve keeps no name", "Table.roc", "{ name: x.name, line: x.line, owner: x.owner, value: f(x, |ref| number_of(known, ref, x.line)) }", "{ name: \"\", line: x.line, owner: x.owner, value: f(x, |ref| number_of(known, ref, x.line)) }"),
 ]

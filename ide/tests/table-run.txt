@@ -1,0 +1,32 @@
+# The author runs the strategy demo and changes the cost of a peasant in the table view. The page takes
+# it with no build (.page, from page.mjs).
+until 10000 expect count #editor 1
+key f5
+until 800000 expect text #run "Stop (runs)"
+click #show-table
+until 20000 expect texts "#table-tags button" "house" "unit" "lesson"
+click text "unit"
+expect attr "#cell-peasant-cost-food text_input" value "50"
+# A value that is code has its line, and no input.
+expect count "#cell-peasant-capture select" 1
+type "#cell-peasant-cost-food text_input" "60"
+submit "#cell-peasant-cost-food text_input"
+expect attr "#cell-peasant-cost-food text_input" value "60"
+key ctrl+z
+expect text #message "Undo: changed cost.food of `peasant` in Rules.rocl"
+expect attr "#cell-peasant-cost-food text_input" value "50"
+key ctrl+shift+z
+key ctrl+s
+until 100000 expect text #message "Saved Rules.rocl"
+expect text #run "Stop (runs)"
+# A wrong value is a problem at its line, and the game goes on.
+type "#cell-peasant-hp text_input" "0"
+submit "#cell-peasant-hp text_input"
+key ctrl+s
+until 200000 expect count "#problems .problem" 1
+expect text #run "Stop (failed)"
+key ctrl+z
+key ctrl+s
+until 200000 expect text #run "Stop (runs)"
+key shift+f5
+expect text #run "Run"

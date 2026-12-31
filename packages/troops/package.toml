@@ -1,0 +1,4 @@
+description = "Crowds of animated figures from baked clips, with levels of detail, and the fallen"
+tags = ["game", "render", "animation", "crowd"]
+license = "UPL-1.0"
+docs = "https://github.com/Karakatiza666/rocconstein/tree/main/packages/troops"

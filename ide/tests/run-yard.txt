@@ -1,0 +1,18 @@
+# The author runs a web game, moves a crate with the inspector, and sees it in the page (.page, from page.mjs).
+until 10000 expect count .file 5
+key f5
+until 200000 expect text #run "Stop (runs)"
+key f9
+until 130000 expect text #summary "No problems - boink check did not run: the crate is at 3"
+click text "Yard.rocl"
+until 5000 expect count #editor 1
+click .item @5
+until 20000 expect count #note 1
+expect attr "#field-3 text_input" value "3"
+type "#field-3 text_input" "5"
+submit "#field-3 text_input"
+key ctrl+s
+until 70000 expect text #summary "No problems - boink check did not run: the crate is at 5"
+expect text #run "Stop (runs)"
+key shift+f5
+expect text #run "Run"

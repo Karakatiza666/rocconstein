@@ -102,7 +102,7 @@ texture_of = |list| {
 	height: list.fold(0.U64, |h, s| h + s.height),
 	levels: One,
 	fill: 0,
-	parts: spots(list).map(|{ item, x, y }| { channels: 15, left: x, top: y, width: item.p.width, height: item.p.height, id: item.p.id, bytes: item.p.bytes }),
+	parts: spots(list).map(|{ item, x, y }| { channels: 15, left: x, top: y, width: item.p.width, height: item.p.height, edge: 0, id: item.p.id, bytes: item.p.bytes }),
 }
 
 # Tests.

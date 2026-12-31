@@ -34,6 +34,21 @@ tower : Thing(Kind)
 tower = Thing.wall(1, 3, 1).at(0, 3, 2)
 """
 
+# A function of one man, and the step that calls it.
+LIVE = """app [main] {}
+Part : { l : List(U32) }
+Eyes : { seed : U32, tick : U32, arms : List(U32), near : List(U32), n : Str }
+live : Man, Eyes -> Man
+live = |m, eyes| {
+	%s
+	%s
+}
+step = |men, eyes| men.map(|m| live(m, eyes))
+"""
+
+# Between two files of one source.
+OTHER = "# ---- the next file\n"
+
 # (path, source, the rules that find something)
 SOURCES = [
     ("app.roc", BODIES % "Game.run(\"rules\", rules)", ["L5"]),
@@ -72,6 +87,23 @@ SOURCES = [
     # A spec that the turn gets as a value.
     ("app.roc", "go = |spec, k, i| Kit.turn(spec, k, i)\n", []),
     ("app.roc", "loop = Kit.loop(Dots.spec, \"kit\", kit)\n", []),
+    ("app.roc", LIVE % ("dice = |salt| mix(eyes.seed, salt)", "{ ..m, x: dice(1) }"), ["L10"]),
+    # The lists of a record in the record count too.
+    ("app.roc", LIVE.replace("near : List(U32), ", "") % ("dice = |salt| mix(eyes.seed, salt)", "{ ..m, x: dice(1) }"), []),
+    ("app.roc", LIVE.replace("near : List(U32), ", "part : Part, ") % ("dice = |salt| mix(eyes.seed, salt)", "{ ..m, x: dice(1) }"), ["L10"]),
+    ("app.roc", LIVE % ("dice = |salt| mix(eyes.seed, salt)", "acted(m, dice, eyes)"), ["L10"]),
+    ("app.roc", LIVE % ("dice = |salt| mix(eyes.seed, salt)", "{ ..m, x: dice(1), arms: eyes.arms }"), ["L10"]),
+    # Another file has a type with the same name.
+    ("app.roc", LIVE % ("dice = |salt| mix(eyes.seed, salt)", "{ ..m, x: dice(1) }") + OTHER + "Eyes : { near : List(U32) }\n", ["L10"]),
+    # Numbers in names, and a function that a call gets directly.
+    ("app.roc", LIVE % ("seed = eyes.seed\n\tdice = |salt| mix(seed, salt)", "acted(m, dice, eyes)"), []),
+    ("app.roc", LIVE % ("x = drawn(|salt| mix(eyes.seed, salt))", "{ ..m, x }"), []),
+    ("app.roc", LIVE % ("# lint: ok, once a match\n\tdice = |salt| mix(eyes.seed, salt)", "{ ..m, x: dice(1) }"), []),
+    # The closure needs a list of the record.
+    ("app.roc", LIVE % ("dice = |i| eyes.arms.get(i) ?? 0", "{ ..m, x: dice(1) }"), []),
+    # Not for each item.
+    ("app.roc", (LIVE % ("dice = |salt| mix(eyes.seed, salt)", "{ ..m, x: dice(1) }")).replace("men.map(|m| live(m, eyes))", "live(men, eyes)"), []),
+    ("app.roc", (LIVE % ("dice = |salt| mix(eyes.seed, salt)", "{ ..m, x: dice(1) }")).replace("men.map(|m| live(m, eyes))", "{\n\tfor m in men {\n\t\tdbg live(m, eyes)\n\t}\n}"), ["L10"]),
     ("app.roc", PREFAB + "a = hut(3).turn(Y, 1).at(12, 0, 0)\n", ["L8"]),
     ("app.roc", PREFAB + "a = tower.turn(Y, 1).paint(7).at(12, 0, 0)\nb = Props.hut(2).turn(Y, 1).at(1, 0, 0)\n", ["L8", "L8"]),
     ("app.roc", "Yard :: [].{\n\thut : F32 -> Thing(Kind)\n\thut = |h| {\n\t\tvar $p = Thing.wall(h, h, h).at(0, h, 0)\n\t\t$p\n\t}\n\n"
@@ -115,9 +147,12 @@ def run():
         with tempfile.TemporaryDirectory() as tmp:
             file = os.path.join(tmp, path)
             os.makedirs(os.path.dirname(file), exist_ok=True)
-            with open(file, "w", encoding="utf-8") as f:
-                f.write(source)
-            found = [rule for _, _, rule, _ in lint.check([file])]
+            source, *others = source.split(OTHER)
+            files = {file: source} | {os.path.join(tmp, f"{k}.roc"): text for k, text in enumerate(others)}
+            for name, text in files.items():
+                with open(name, "w", encoding="utf-8") as f:
+                    f.write(text)
+            found = [rule for _, _, rule, _ in lint.check(list(files))]
         if found != rules:
             failed.append(f"source {n} ({path}): found {found}, not {rules}")
     for text in failed:

@@ -117,7 +117,7 @@ stepped = |a, _| {
 loaded : {} -> Library
 loaded = |{}| {
 	part = |len| { file: 0, at: 0, len, size: len, codec: Raw }
-	lod = |k| { first_index: 100 * k, index_count: 90 // (k + 1), error: 0.02 * k.to_f32() }
+	lod = |k| { first_index: 100 * k, index_count: 90 // (k + 1), error: 0.02 * k.to_f32(), hero_count: 0 }
 	model = |kind, sheet| { cx: 0, cy: 0, cz: 0, radius: 1, extent: 1, kind, sheet, first_vertex: 0, skinned: Bool.False, casts: Bool.True, first_material: 0, first_joint: 0, joints: 0, lods: [lod(0), lod(1), lod(2)], sockets: [] }
 	hero = { ..model(0, 0xFFFF_FFFF), skinned: Bool.True, joints: 24, sockets: [{ joint: 5, x: 1, y: 0, z: 0, qx: 0, qy: 0, qz: 0, qw: 1 }] }
 	clip = { seconds: 1, loops: Bool.True, joints: 24, keys_per_second: 10, first_key: 0, samples: 11, extent: 1, markers: [] }
@@ -127,7 +127,7 @@ loaded = |{}| {
 		ids: 0,
 		needs: [],
 		files: [{ variant: Any, path: "props", size: 8192 }],
-		blocks: [{ pool: Vertices, count: 100, section: part(2000) }, { pool: Indices, count: 300, section: part(1200) }, { pool: Materials, count: 1, section: part(48) }, { pool: Skinned, count: 100, section: part(2800) }, { pool: Joints, count: 24, section: part(1536) }, { pool: Keys, count: 264, section: part(4224) }],
+		blocks: [{ pool: Vertices, count: 100, section: part(2000) }, { pool: Indices, count: 300, section: part(1200) }, { pool: Materials, count: 1, section: part(64) }, { pool: Skinned, count: 100, section: part(2800) }, { pool: Joints, count: 24, section: part(1536) }, { pool: Keys, count: 264, section: part(4224) }],
 		sheets: [sheet, sheet],
 		models: List.repeat(model(0, 0), 20).concat(List.repeat(model(1, 1), 20)).append(model(2, 1)).append(hero),
 		images: [],

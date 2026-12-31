@@ -1,0 +1,3 @@
+[ "$(wc -l < .servers)" = 2 ]
+grep -q '# mine ' Same.roc
+printf 'http://127.0.0.1:8789/\nhttp://127.0.0.1:8789/\n' | cmp - .opened

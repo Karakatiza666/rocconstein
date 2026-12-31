@@ -64,9 +64,20 @@ Clips :: [].{
 		channels = $channels
 		seconds = $end
 		poses = joints.map_try(|j| column(scene, j, channels, { seconds, steps, loops }))?
-		reach = poses.fold(0.F64, |most, list| list.fold(most, |m, p| m.max(p.x.abs()).max(p.y.abs()).max(p.z.abs())))
-		extent = reach.to_f32_wrap()
+		extent = reach_of(poses)
 		Ok({ seconds: seconds.to_f32_wrap(), samples, extent, keys: keys_of(poses, samples, extent), poses })
+	}
+
+	## The keys of a clip for a crowd. Each joint is a root, and its key takes a vertex from the
+	## rest pose straight to the pose, so a shader needs no other joint and no rest pose.
+	flat : Clips.Clip, Bones -> { keys : List(U8), extent : F32 }
+	flat = |clip, bones| {
+		joints = bones.joints()
+		undo = joints.map(|j| Space.inverse(j.rest))
+		rows = List.repeat({}, clip.samples).map_with_index(|_, k| List.map2(places_at(clip, joints, k), undo, Space.compose))
+		poses = joints.map_with_index(|_, j| rows.map(|row| row.get(j) ?? Space.here))
+		extent = reach_of(poses)
+		{ keys: keys_of(poses, clip.samples, extent), extent }
 	}
 
 	## The largest distance of a vertex from the origin of the model in any pose.
@@ -331,6 +342,10 @@ number_at = |{ values, kind, times: _ }, i, c, { part, gap }| {
 		}
 	}
 }
+
+# The largest number in the places.
+reach_of : List(List(Place)) -> F32
+reach_of = |poses| poses.fold(0.F64, |most, list| list.fold(most, |m, p| m.max(p.x.abs()).max(p.y.abs()).max(p.z.abs()))).to_f32_wrap()
 
 keys_of : List(List(Place)), U64, F32 -> List(U8)
 keys_of = |poses, samples, extent| {

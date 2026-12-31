@@ -3,7 +3,7 @@
 ## draws them into a `stage` with one draw, with no gap between levels of detail. Its heights
 ## are the heights of the collider of `phys`. `Ground` puts these colliders into a physics world.
 package
-	[Ground, Terrain]
+	[Ground, Terrain, Water]
 	{
 		core: "../core/main.roc",
 		gpu: "../gpu/main.roc",

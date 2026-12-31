@@ -1,0 +1,23 @@
+# The author runs a web game with a map of `areas`, drags a wood to another place, and sees it in the page. An undo
+# brings it back (.page, from page.mjs).
+until 10000 expect count .file 6
+key f5
+until 200000 expect text #run "Stop (runs)"
+key f9
+until 130000 expect text #summary "No problems - boink check did not run: the wood is in the middle"
+click text "Field.rocl"
+until 5000 expect count #editor 1
+click text "    wood"
+until 20000 expect text #area "`wood`: Land.Wood, 4 points, round 4, soft 1, line 9"
+key f6
+# 21 m to the east and 25 m to the south, so the wood leaves (256, 256).
+drag #world 207 248 400 480
+until 5000 expect text ".tab.active .show" "Field.rocl"
+key f9
+until 70000 expect text #summary "No problems - boink check did not run: the wood is gone"
+key ctrl+z
+key f9
+until 70000 expect text #summary "No problems - boink check did not run: the wood is back"
+expect text #run "Stop (runs)"
+key shift+f5
+expect text #run "Run"

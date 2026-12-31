@@ -105,6 +105,11 @@ Forms :: [].{
 				}
 				$g
 			}),
+			Game.run("two stores in one go, for each item of a list", |g, _|
+				g.over(stores_of, |{ a, b }| {
+					(a1, b1) = [1.F32, 2, 3].fold((a, b), |(a2, b2), x| moved(a2, b2, x))
+					{ a: a1, b: b1 }
+				})),
 			Game.run("no change in some steps", |g, c| if (c.tick % 2 == 0) g else g.over(a_of, |s| s.each({}, |d, _| { ..d, hits: 0 }))),
 			Game.each("b", b_of, |d, _| if (d.dies < for_ever) { ..d, dies: 0 } else d),
 		],
@@ -216,6 +221,24 @@ base = {
 	huds: [],
 	merge: |a, _| a,
 }
+
+# Two stores as one part, so that one change has both.
+stores_of : Game.Lens(Forms.User, { a : Store(Forms.Dot), b : Store(Forms.Dot) }, r, c)
+stores_of = |w, r, f| {
+	(part, c) = f({ a: w.a, b: w.b }, r)
+	({ ..w, a: part.a, b: part.b }, c)
+}
+
+# The first dot of `b` goes to the place of the first dot of `a`, and that one goes on.
+moved : Store(Forms.Dot), Store(Forms.Dot), F32 -> (Store(Forms.Dot), Store(Forms.Dot))
+moved = |a, b, step|
+	match (a.find(|_| True), b.find(|_| True)) {
+		(Ok(at), Ok(id)) => {
+			x = a.get(at).map_ok(|d| d.x) ?? 0
+			(a.update(at, |d| { ..d, x: x + step }), b.update(id, |d| { ..d, x }))
+		}
+		_ => (a, b)
+	}
 
 a_of : Game.Lens(W, Store(Forms.Dot), b, c)
 a_of = |w, b, f| {

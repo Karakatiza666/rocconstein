@@ -10,23 +10,31 @@ for a picture, and packages for content, sound, saves and large worlds. roc-boin
 
 | Package | What changed |
 | --- | --- |
-| `stage` | new: the frame buffer, phases, camera, lights, shadows, fog, bloom and tone curve. The default curve keeps the hue (`KeepHue`) |
-| `text` | new: images, fonts and texts in a book, kerning, numbers with no new `Str` |
-| `assets` | new: asset packs, handles and the library that says what to load |
-| `gltf` | new: packs and a module of handles from `.glb`, PNG and sound files. The plugin `plugins/assets` runs it in a build |
+| `stage` | new: the frame buffer, phases, camera, lights, shadows, haze, bloom and tone curve. The default curve keeps the hue (`KeepHue`). `Config.veil` (`veil_over`) darkens the ground in cells, and `Config.haze` (`haze_over`) fades land and models into the sky. `Config.shine` (`sky_shine`) gives metal and smooth surfaces a reflection of the sky and the ground. `Config.through` (`light_through`) lets light through leaves, wax and skin. A game without them has no code of them. `Stage.above` is the config for a camera above the land, with a shadow cascade that follows the picture (`Ground`), and `Stage.light_above` is the same for phones. `write_texture` writes a texture of the app `Stage.sky_map` with `Stage.sky` lights the world with the map of a real sky. A picture has up to 256 lamps, and a pixel visits only those near it. |
+| `text` | new: images, fonts and texts in a book, kerning, numbers with no new `Str`. A book with no picture takes no page of 4 MB for pictures |
+| `assets` | new: asset packs, handles and the library that says what to load. Packs have format 4, so bake older ones again |
+| `gltf` | new: packs and a module of handles from `.glb`, PNG and sound files. The plugin `plugins/assets` runs it in a build. Nodes whose names end with "_lod1" to "_lod3" are levels of detail, and the option `crowd` makes the figures of `troops`. The vertex attributes `_TEAM`, `_OCCLUSION` and `_WIND` give the share of the team colour, the light of the sky and the wind. A map of one colour becomes a number of its material. Small textures share pages, and all models of a pack share them. `materials` gives a material the type `Leaf`, `Solid` or `Skin` for the light through it, and `set` with the plugin option `sets` names a set of textures and its kind. A `.hdr` panorama becomes the light of a sky for `stage` |
 | `anim` | new: clips with fades, an overlay, markers, paced walking and a pose kernel |
 | `sound` | new: cues, voices in 2D and 3D, music, buses and effects |
-| `scene` | new: levels, things, prefabs, scripted actions and rigs |
-| `save` | new: a save file of named sections, with the physics state of a world |
-| `stream` | new: worlds in cells near the camera and the players, and large worlds from files |
-| `terrain` | new: land with levels of detail and its colliders |
-| `debug` | new: a panel with allocations by phase, probes, knobs and groups |
-| `core` | breaking: `Game.Spec` has named `phases` in place of systems and `react`. Events, cues, `Out`, `Rewind`, `Timer`, `Near`, `Store.jumps` and loads of a save |
-| `draw` | breaking: `Draw` and `Pen` work on a `stage`. `Field`, `Sprites` and `Solid` are gone. New `Models`, `Streams`, `Gizmo`, labels over heads |
-| `input` | breaking: a bindings table (`Binding`), gamepads, touch areas, rebinding, menus, rumble. A map that leaves an action of its list without a binding is an error |
-| `game` | physics worlds as phases (`Bodies`, `Body`, `Owners`, `Loop`), `Chase`, `Stride`, `Reload`, `Replay` |
-| `phys`, `phys-cpu` | velocity at spawn, the grounded flag, walking rules, joints `Ball`, `Hinge` and `Rope`, geometry loaded in a step, the state of a world in a save |
-| `math` | `Camera.viewport` and `Camera.unproject`, `Camera.project_with` for many points, `Pose.flat` and `Pose.of_flat` |
+| `scene` | new: levels, things, prefabs, scripted actions, rigs and tables of game data (`Table`) |
+| `save` | new: a save file of named sections, with the physics state of a world, and `difference` to name the first section that two worlds write otherwise |
+| `stream` | new: worlds in cells near the camera and the players, and large worlds from files. `Cells.renew` changes the look of a world, such as snow, and no cell leaves the picture. `renew_in` does so in a few places |
+| `terrain` | new: land with levels of detail and its colliders. `painted` draws the ground with exact edges from a paint function, such as the areas of `areas`, with `repaint`. `Water` is lakes, rivers and the sea, and gives rules the height and the depth of the water. `reground` makes only the tiles again where the heights changed, and `height_drawn` is the height that the picture shows |
+| `areas` | new: maps as areas of free shape in layers (outlines, lines with a width, circles) with kinds of the game, written in `.rocl`. `at`, `each_at` and `edge`, an index of cells, `set`, `lay`, scatter, saves and outlines as polygons. `picture` draws them in a ground shader with exact and soft edges, patches of light and dark, and a layer from amounts such as snow. A game without it has no byte of it. `level`, `flat`, `cut` and `raise` shape the ground at an outline, and `heights` gives the result to the picture and to the rules. `examples/depot` |
+| `navgrid` | new: paths for crowds on the CPU, flow fields that are computed a limit of cells at a time, islands and stamps, layers of ground (kinds, steepness, areas, amounts) that give both the path cost and the pace of each class of unit, and what each side sees (`Sight`). For games in turns: cells (neighbours, distance, ring, disc, line), steps over sides only, the cells in reach and the path to one. `saved` and `restored` give a grid to a save |
+| `navmesh` | new: ways and speed for crowds on a map of free shapes. The polygons of `areas` become triangles, and houses of any shape are cut in and taken out while the game runs. Layers, snow, units of several widths, `step` along walls, fields for many goals that mend after a change, `path` for one unit, saves. For maps of cells take `navgrid` |
+| `ranks` | new: formations on a `navgrid` grid, blocks and hollow squares that march and pass gates. `step_up` closes the gap of one lost unit in place. `Desk` says who takes which place |
+| `troops` | new: crowds of thousands of animated figures with team colours, and a field that keeps the fallen |
+| `net` | new: rooms with seats, rooms with an owner for up to 16 players, lines that come back, the clock, hashes by entity, a start value of the game's own type, a player who goes on alone at his seat and the bytes of a replay |
+| `lockstep` | new: matches that send only orders, with a pause, replays and a report when two worlds differ. The program `relay` connects the players |
+| `snapshots` | new: matches that one machine runs, for up to 16 players. A state has only what changed and only what its player may see. The own figure moves at once, a shot counts by what the shooter saw, and players join while the match runs |
+| `debug` | new: a panel with allocations by phase, probes, knobs and groups. `Survey` shows the speed of the ground under the pointer, the layer that gives it, the triangles and a way |
+| `core` | breaking: `Game.Spec` has named `phases` in place of systems and `react`. Events, cues, `Out`, `Rewind`, `Timer`, `Near` (`Near.within` for a world with edges, with marks, nearest-first queries and the first entity on a straight way), `Store.jumps`, `Store.drop_if`, the number of the step in a hook (`Game.World.at_tick`) and loads of a save. Write `phases: [..]` in `Game.Spec`: `Game.each(name, lens, f)` for a system over one store and `Game.run(name, f)` for what `react` did |
+| `draw` | breaking: `Draw` and `Pen` work on a `stage`. `Field`, `Sprites` and `Solid` are gone. New `Models`, `Streams`, `Gizmo`, labels over heads. `Marks` for rings and frames on the ground, `Canvas` for a picture that the game writes, such as a minimap. `Buckets`, the sort of `Models` and `troops`. In place of `Sprites` write `Draw` with a `Book` of `text`. In place of `Solid` write `Models`, or `Streams` for draws from buffers of the GPU. In place of `Field` draw on a `Field` view of a `stage`, as `Dye.draw` of `fluid` does. `Kit.objects` of `rocco` makes its marks, pictures of the game, streams and lines, and `no_handles` draws nothing until then. `Floor` draws a 2D ground with a paint function |
+| `input` | `Gesture`: taps, a box, a pan and a pinch of a mouse or fingers. breaking: a bindings table (`Binding`), gamepads, touch areas, rebinding, menus, rumble. A map that leaves an action of its list without a binding is an error: bind the action, or bind it to `Unbound` until the player chooses a key. A phone starts with touch before any input (`Controls.touch_first`) |
+| `game` | physics worlds as phases (`Bodies`, `Body`, `Owners`, `Loop`), `Chase`, `Overhead` (a camera over the land, with picking), `Stride`, `Reload`, `Replay` |
+| `phys`, `phys-cpu` | velocity at spawn, the grounded flag, walking rules, joints `Ball`, `Hinge` and `Rope`, geometry loaded in a step, the state of a world in a save, `Sim.kind` |
+| `math` | `Random`, the random number of a key. `Math.sqrt` takes a fifth of the time, with the same bits. `Camera.viewport` and `Camera.unproject`, `Camera.project_with` for many points, `Pose.flat` and `Pose.of_flat` |
 | `gpu` | `Gfx`, the render types as data, and `Gen`, kernels from Roc functions |
 | `particles`, `cloth`, `fluid`, `crowd`, `cull` | they draw on a `stage`, and take the types of `gpu` |
 | `lint` | `lint.py`, a check of the source for the forms that copy the lists of a game |
@@ -37,10 +45,22 @@ for a picture, and packages for content, sound, saves and large worlds. roc-boin
 | --- | --- |
 | `dots` | new: a 2D game on `Kit` with sounds, texts in three languages, a gamepad and a touch screen |
 | `cove` | new: a 3D game on `Kit` with an animated knight, a raft, ropes, a level, saves, a town and a phone page |
+| `muster` | new: two armies with 10,000 figures of `troops` |
+| `banners` | new: a war of two towns against the computer, seen from above. Peasants, 13 buildings of two nations, training, lessons, a market and capture, squads with pikes and muskets, cannons and howitzers, 2 to 4 seats in teams, saves, and a war over `lockstep` in which a computer takes the seat of a player who left (in the tests, not yet in the program), a small map and a panel, in the browser and in a DVUI window. `battle.roc` is only a battle, with up to 10,000 men. The rules are tables in `.rocl` |
+| `herd` | new: a match in lockstep for up to 4 players |
 | `trek` | new: a walk over land that streams in |
+| `drove` | new: 10,000 sheep in 8 flocks on hills with a pass, a ford, a bridge, a swamp and snow. A dog, a wolf, thunder, rocks, a broken bridge, snow and new goals interrupt them |
+| `strait` | new: men, ships and hovercraft on one `navmesh`, with orders over the shore, a landing, a bridge and ice |
 | `crane` | new: rigs of `scene` |
-| `pile`, `prophunt`, `prophunt3d`, `solid`, `sparks` | on `Kit` |
+| `overhead` | new: a camera over 2,000 bodies with selection, a ghost of a building and a minimap |
+| `prophunt3d` | a match over the net with `snapshots`, in the browser, on the desktop and on phones. `effects.roc` is the program with the effects world. Its server mode is gone: the match takes its place |
+| `pile`, `prophunt`, `solid`, `sparks` | on `Kit` |
 | `rocks`, `fluid`, `smoke`, `cloth`, `crowd`, `rays`, `cull` | draw on `stage` |
+
+### Tools
+
+- `ide/`: a desktop app for the files of a game, built with roc-boink on DVUI: files, a code editor, an outline, problems, one history, the world of a `.rocl` level with handles, an inspector, a table view of the items of a `.rocl` file and a preview of assets. Run and Stop start and end the game under `boink dev`, with its errors and crashes in the list of problems ([README](ide/README.md)).
+- `ide/`: the world panel shows a map of `areas` from above. A drag moves an area or a point, and changes only those numbers of the file. The running game takes the file (`Live.areas`): `Areas.Built.changed`, `Terrain.repaint_in`, `Grid.relayer` and `Ground.taking` make again what changed.
 
 ### Other changes
 
@@ -48,7 +68,9 @@ for a picture, and packages for content, sound, saves and large worlds. roc-boin
 - `scene`: rigs. `Rig`, `Part` and `Rope` declare a crane, a door or a windmill as a tree of parts with hinges and slides. `Rig.phase` moves the parts to the values that the game sets, drives their kinematic bodies, and stops a joint that would crush a body. `scene` depends on `core` for this. `examples/crane` shows them.
 - `plugins/assets`, `gltf`, `stream`: the option `lands` bakes a PNG with 16 bits, or a folder of tiles, into the cells of a large world at each level, as `Packed` files that load by distance. `Kit.land` of the adapter takes the constant that it makes. The largest error of a height is 1/32 of `spacing`, or the `error` of the land. A land of real terrain at 1 m has 250 to 520 KB for each square kilometre at level 0. `stream` has `Land` for the index of such a world, and `Cells` has `has_next`, `has_only` and `edge`.
 - `gltf`, `plugins/assets`: the sounds of a pack are Opus, made by the tool `boink-sound` of roc-boink. WAV, FLAC, MP3 and Ogg files keep their exact length and their loop points. The encoder chooses the size of each sound with a measure of its quality, and the option `sounds` sets the quality of a single one. `Bake.pack` needs the output of a run for each sound.
+- `assets`, `draw`, `troops`: `Library.unwanted`, `Models.absent` and `Troops.absent` find a model that is drawn while nothing loads its pack. The kit of roc-boink names it in `boink dev`, with the new file `packs.names` of `plugins/assets`.
 - `assets`: a pack is ready with the small levels of its textures. `Library.next_detail` gives the large levels after that, a set of maps at a time, with `begin_detail`, `finish_detail` and `retry_detail`. A loader now gives the textures to `finish` (`Loaded.textures`), `Freed` has textures in place of sheet slots, and `NewSheet` and `Upload.Layer` have the `first` level. `Library.restart` starts a new library in which jobs of the old one end in the trash.
+- `assets`: a pack that changes in `boink dev` stays in the picture until the new one is complete, so no box shows.
 - `draw`: `Models.sheet_kit` takes a `blur`, and `Models.sheet_group` gives the group of a slot. `gpu`: `Gfx.Sampler` has an optional `lod_min`.
 - `gltf`, `plugins/assets`, `text`: the textures of a pack are `Packed` too, and the device makes the blocks of its GPU from them (BC7, BC5, ASTC, EAC). The textures of examples/cove have 79,192 bytes and had 208,200. Images for sprites have no loss. The bake reads JPEG and interlaced PNG files also where it scales textures or joins channels. `Bake.pack` needs the output of a run for each picture.
 - `gltf`, `plugins/assets`: the vertices, indices and keys of a pack are `Packed` sections, made by the encoders in the plugin runner of roc-boink. The packs of examples/cove with meshes and animations have 22,948 bytes and had 117,316. `Bake.pack` takes the outputs of the encoders for `Bake.runs` as its second argument. The `extent` of a model is 32,767 steps of a power of two.

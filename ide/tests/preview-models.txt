@@ -1,7 +1,7 @@
 # The models, their clips and the prefabs in the preview, and a model file that is damaged.
 until 5000 expect count .file 10
 click text "art/props/kit.glb"
-until 9000 expect texts "#models button" "floor" "wall" "pillar" "step" "crate" "raft" "lamp" "coin"
+until 9000 expect texts "#models button" "floor" "rim" "wall" "pillar" "step" "crate" "raft" "lamp" "coin"
 expect texts "#models .active" "floor"
 until 20000 expect count #no-picture 0
 expect attr #world a11y "The asset"

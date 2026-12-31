@@ -1,0 +1,4 @@
+# Bounds as in tests/copies/cases/core/bounds.txt: <name> <allocs> <bytes> <largest>.
+walk 0 0 0
+flee 0 0 0
+ground 0 0 0

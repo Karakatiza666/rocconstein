@@ -119,11 +119,16 @@ def check_all():
         path = os.path.join(ROOT, "packages", d, "package.toml")
         if os.path.isfile(path) and want not in open(path, encoding="utf-8").read().splitlines():
             bad.append(f"packages/{d}/package.toml: must have the line {want}")
+    # A release of roc-boink has the bundles of the plugins (its scripts/release-plugin.sh).
+    plugins = glob.glob(os.path.join(ROOT, "plugins", "*", "main.roc"))
+    for p in plugins:
+        rel = os.path.relpath(os.path.join(os.path.dirname(p), "package.toml"), ROOT)
+        bad += [f"{rel}: {b}" for b in check_file(os.path.join(ROOT, rel))]
     for b in bad:
         print(f"package-toml: {b}", file=sys.stderr)
     if bad:
         sys.exit(1)
-    print(f"package-toml: {len(folders())} package.toml files pass")
+    print(f"package-toml: {len(folders()) + len(plugins)} package.toml files pass")
 
 
 def self_test():

@@ -6,6 +6,7 @@ What a developer sees and changes in a running game: the counters of a turn, the
 | --- | --- |
 | `Debug` | the panel |
 | `Setting` | a number with a name and limits, for a knob of the panel or a setting of a menu |
+| `Survey` | the ground under the pointer for the author of a map: its speed, the layer that gives it, the triangles or cells, and a way between two clicks |
 
 ## Use
 
@@ -47,6 +48,17 @@ The game binds its own keys or buttons to these calls:
 | `toggle_group(debug, i)`, `shows(debug, i)` | debug drawing that the game does with `Gizmo` |
 
 Pause, one step and slow motion are `Game.set_mode`.
+
+## The ground under the pointer
+
+`Survey` asks the game for the facts, so it works with `navmesh`, `navgrid` or an own grid. The game keeps a `Survey`, calls `look` once in a frame (in `view` of `Kit`) and `paint` in the picture. Both go behind `DevMode.only` of `devmode`, so a release build has no byte of them. The game of `tests/live/field` in Boink shows all of it.
+
+| Color of a triangle | Speed |
+| --- | --- |
+| red | 0 % |
+| yellow | below 100 % |
+| green | 100 % |
+| blue | above 100 % |
 
 ## The phase that allocates
 

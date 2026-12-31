@@ -70,6 +70,19 @@ Do not put a raw `Phys.Body` or joint handle in a saved type: without the state 
 
 A game with a physics world loads with `Reload.game` of `game`. Its README says how a save holds the state of the physics world and what differs without it.
 
+## Which part differs
+
+For a test of a load, or of two machines that have the sections:
+
+```roc
+match Save.difference(sections({}), world, loaded) {
+	Same => ..
+	Differs({ part, piece }) => ..     # the section, and in a store the entity in its order
+}
+```
+
+It writes both worlds in pieces and stops at the first that differs.
+
 ## Large worlds
 
 Measured with `--opt=speed` on wasm32 in Node, on a desktop machine, with entities of 9 fields (about 100 bytes each in the file):

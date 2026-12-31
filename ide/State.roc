@@ -6,8 +6,10 @@ import rocco.RoccoAssets
 import session.Check
 import session.Document
 import session.Outline
+import session.Play
 import session.Session
 import world.Fields
+import world.Grid
 import Previews
 import Scene
 
@@ -22,9 +24,12 @@ State :: [].{
 	## | `files`, `dirs` | its `.rocl` and `.roc` files, and the folders to watch, from `root` |
 	## | `lost` | unsaved texts of the last run that the author has not decided about |
 	## | `others` | the reports of `boink check` about files that are not open |
+	## | `play` | the game that runs |
+	## | `faults` | why its last build failed, and its crashes since |
 	## | `side` | the panel at the right: `world` or `preview` |
 	## | `world` | the world panel: its picture and its state |
 	## | `fields` | the values of the selected item for the inspector |
+	## | `grid` | the table view |
 	## | `preview` | what the preview shows |
 	## | `packs` | the names of the assets in the packs, why the packs are not readable, and the loads that run |
 	## | `message` | the last thing that the IDE did or could not do |
@@ -37,11 +42,14 @@ State :: [].{
 		lost : List(Lost),
 		check : Progress,
 		others : List(Check.Report),
+		play : Play,
+		faults : List(Check.Report),
 		panes : Panes,
 		side : Str,
 		world : Scene.World,
 		outline : List(Outline.Row),
 		fields : Fields,
+		grid : Grid.State,
 		preview : Previews.State,
 		packs : Packs,
 		message : Str,
@@ -76,11 +84,14 @@ State :: [].{
 		lost: [],
 		check: NotRun,
 		others: [],
+		play: Play.stopped,
+		faults: [],
 		panes: { left: 0.18, files: 0.4, center: 0.6, upper: 0.78 },
 		side: "world",
 		world: Scene.world({}),
 		outline: [],
 		fields: Fields.none,
+		grid: Grid.start,
 		preview: Previews.start,
 		packs: { names: [], trouble: "", branches: [] },
 		message: "",
@@ -167,9 +178,10 @@ State :: [].{
 	outline : Session -> List(Outline.Row)
 	outline = |session| session.active().map_ok(|d| d.outline) ?? []
 
-	## The problems of the open files, then those of `boink check` in other files.
-	problems : Session, List(Check.Report) -> List(Problem)
-	problems = |session, others| {
+	## The problems of the open files, then those of `boink check` in other files, then those of the
+	## game that runs which the check did not find.
+	problems : Session, List(Check.Report), List(Check.Report) -> List(Problem)
+	problems = |session, others, faults| {
 		var $rows = []
 		for d in session.documents() {
 			reader = d.reader.len()
@@ -181,16 +193,19 @@ State :: [].{
 				$i = $i + 1
 			}
 		}
-		for r in others {
-			$rows = $rows.append({ key: "", path: r.path, line: r.line, col: r.col, len: r.len, message: "${r.title}: ${r.text}", is_error: r.is_error, is_old: Bool.False })
+		for r in others.concat(faults) {
+			row = { key: "", path: r.path, line: r.line, col: r.col, len: r.len, message: "${r.title}: ${r.text}", is_error: r.is_error, is_old: Bool.False }
+			if !$rows.any(|other| other.path == row.path and other.line == row.line and other.message == row.message) {
+				$rows = $rows.append(row)
+			}
 		}
 		$rows.take_first(most_problems).map_with_index(|r, i| { ..r, key: i.to_str() })
 	}
 
 	## "3 errors", with what `boink check` does.
-	summary : Session, List(Check.Report), Progress -> Str
-	summary = |session, others, progress| {
-		count = State.problems(session, others).len()
+	summary : Session, List(Check.Report), List(Check.Report), Progress -> Str
+	summary = |session, others, faults, progress| {
+		count = State.problems(session, others, faults).len()
 		found = if (count == 0) "No problems" else if (count == 1) "1 problem" else "${count.to_str()} problems"
 		check = match progress {
 			NotRun => ""

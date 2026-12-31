@@ -9,10 +9,10 @@
 ## steps makes the same batches.
 import math.Camera
 import math.Math
+import math.Random
 import math.Vec3
 import phys.Phys
 import phys.Sim
-import phys.Snapshot
 import phys.Wire
 import cpu.Inline
 
@@ -170,14 +170,6 @@ Hunt3 :: [].{
 	play : Sim(b), Hunt3.Roles, Hunt3.Score, Hunt3.Pad, Hunt3.Pad -> (Sim(b), Hunt3.Score)
 	play = |s, rs, sc, h, d| Hunt3.play_at(s, s.view_step(), rs, sc, h, d)
 
-	## A predicted step of a client: its own hunter from its pad, the hider placed where the
-	## server last said. The score is the client's guess; the server's verdict counts.
-	predict : Sim(b), Hunt3.Roles, Hunt3.Score, Hunt3.Pad, Phys.Pose -> (Sim(b), Hunt3.Score)
-	predict = |s, rs, sc, h, there| {
-		shot = if (Hunt3.can_fire(sc, h)) Hunt3.shoot(s, s.view_step(), rs, h, s.pose(rs.hunter) ?? Phys.identity) else NoShot
-		(walk(s, rs, h).drive(rs.hider, Place(there)), Hunt3.score(sc, h, shot))
-	}
-
 	## May the hunter fire in this step.
 	can_fire : Hunt3.Score, Hunt3.Pad -> Bool
 	can_fire = |sc, pad| pad.fire and sc.cool == 0
@@ -248,10 +240,6 @@ Hunt3 :: [].{
 		{ ..Hunt3.idle, fwd: if (near) 0 else 1, yaw: Math.atan2({ x: dz, y: dx }), jump: tick % 83 == 0 and !near, lock: near and phase % 2 == 0 }
 	}
 
-	## The pose of `body` in the bytes of a snapshot (`Snapshot` words).
-	snapshot_pose : List(U8), Phys.Body -> Try(Phys.Pose, [Missing])
-	snapshot_pose = |bytes, body| find_body(bytes, body, 0, Wire.word_at(bytes, 12).to_u64())
-
 	## A book of the pads of `capacity` steps, by step.
 	book : U64 -> List(Hunt3.Entry)
 	book = |capacity| List.repeat(empty_entry(0), capacity.max(1))
@@ -296,17 +284,6 @@ pi = 3.14159265
 
 empty_entry : U64 -> Hunt3.Entry
 empty_entry = |step| { step, hunter: Hunt3.idle, hider: Hunt3.idle, got_hunter: False, got_hider: False }
-
-find_body : List(U8), Phys.Body, U64, U64 -> Try(Phys.Pose, [Missing])
-find_body = |bytes, body, i, count|
-	if i >= count {
-		Err(Missing)
-	} else {
-		match Snapshot.body_at(bytes, 16 + i * Snapshot.body_words * 4) {
-			Ok(b) => if (b.slot == body.slot() and b.gen == body.gen()) Ok(b.pose) else find_body(bytes, body, i + 1, count)
-			Err(_) => Err(Missing)
-		}
-	}
 
 fixed : F32, F32, F32, F32, F32, F32 -> Phys.Spec
 fixed = |x, y, z, hx, hy, hz| { kind: Static, shape: Box({ hx, hy, hz }), material: 0, layer: 4, mask: 7, report: False, bullet: False, at: { ..Phys.identity, x, y, z } }
@@ -377,12 +354,7 @@ hider_drive = |s, hider, d, shot, found|
 
 # A number from 0 to 1 for `n`, the same on every target.
 noise : U64 -> F32
-noise = |n| {
-	a = n.to_u32_wrap().times_wrap(2654435761).bitwise_xor(0x9E3779B9)
-	b = a.bitwise_xor(a.shr_zf_wrap(15)).times_wrap(2246822519)
-	c = b.bitwise_xor(b.shr_zf_wrap(13)).times_wrap(3266489917)
-	c.bitwise_xor(c.shr_zf_wrap(16)).shr_zf_wrap(8).to_f32() / 16777216
-}
+noise = |n| Random.at({ seed: 0, key: n.to_u32_wrap(), salt: 1 }).unit()
 
 # Tests: the arena in an inline CPU world of the demo's config.
 
@@ -670,16 +642,6 @@ expect {
 	a.shots == 1 and a.wrong == 0 and !a.burst
 }
 
-# predict places the hider where the server said and walks the hunter.
-expect {
-	(s0, rs) = settled
-	there = { ..Phys.identity, x: -2.0, y: 3.0, z: 5.0 }
-	s1 = steps(s0, 4, |s| Hunt3.predict(s, rs, Hunt3.start_score, { ..Hunt3.idle, fwd: 1 }, there).0)
-	p = s1.pose(rs.hider) ?? Phys.identity
-	h = s1.pose(rs.hunter) ?? Phys.identity
-	about(p.x, -2.0, 0.01) and about(p.z, 5.0, 0.01) and p.y < 3.0 and p.y > 2.8 and h.z > -8.0
-}
-
 # The book keeps the pads of a step; a later step of the same place clears the old one.
 expect {
 	b = Hunt3.put(Hunt3.book(4), 1, Hunter, { ..Hunt3.idle, fwd: 1 })
@@ -689,13 +651,6 @@ expect {
 	(e5, both5) = Hunt3.entry(Hunt3.put(b2, 5, Hunter, Hunt3.idle), 5)
 	(e1b, _) = Hunt3.entry(b2, 5)
 	e1.hunter.fwd == 1 and !both1 and both2 and e2.hunter.fwd == 1 and e5.hunter.fwd == 0 and !both5 and e1b.step == 5 and !e1b.got_hunter
-}
-
-# A snapshot gives the pose of a body; a body that is not in it is missing.
-expect {
-	pose = { ..Phys.identity, x: 1, y: 2, z: 3, qy: 0.6, qw: 0.8 }
-	bytes = Snapshot.encode({ step: 7, bodies: [{ slot: 12, gen: 0, kind: Character, shape: Capsule({ r: 0.35, half: 0.5 }), material: 0, layer: 2, mask: 7, report: True, bullet: False, pose, walk: Phys.walk, velocity: { vx: 0, vy: 0, vz: 0, wx: 0, wy: 0, wz: 0 }, asleep: False }], private: NoPrivate, geometry: [], joints: [] })
-	Hunt3.snapshot_pose(bytes, Hunt3.roles.hunter) == Ok(pose) and Hunt3.snapshot_pose(bytes, Hunt3.roles.hider) == Err(Missing)
 }
 
 # A world with a ramp that goes down toward z+ by 0.35 radians, the hunter over it, and the crate

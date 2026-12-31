@@ -591,6 +591,95 @@ def _named_specs(f):
         yield f.line[i], f"Kit.{f.at(i + 2)}", name
 
 
+def _record_types(files):
+    """What a file finds under the name of a record type: (number of its fields that hold a list, its number
+    fields). Two files can have a type of one name, and then each uses its own."""
+    bodies = {}
+    for f in files:
+        for name, first, last in f.top_defs():
+            if name[0].isupper() and f.at(first + 1) in (":", ":=", "::") and f.at(first + 2) == "{":
+                fields = {f.at(i): _type_head(f, i + 2) for i in range(first + 3, f.closing.get(first + 2, last))
+                          if f.at(i + 1) == ":" and f.parent.get(i) == first + 2}
+                bodies.setdefault(name, {})[f] = fields
+
+    def fields_of(f, name):
+        known = bodies.get(name, {})
+        return known.get(f) or next(iter(known.values()), None)
+
+    def lists(f, name, seen):
+        fields = None if name in seen else fields_of(f, name)
+        if fields is None:
+            return int(name in CONTAINERS)
+        return sum(lists(f, t, seen | {name}) for t in fields.values())
+
+    def look(f, name):
+        fields = fields_of(f, name) or {}
+        return lists(f, name, frozenset()), {field for field, head in fields.items() if head in NUMBERS}
+
+    return look
+
+
+def _argument_types(f, name):
+    """The type name of each argument in the annotation of `name`, "" for one that is no name."""
+    for i, t in enumerate(f.toks):
+        if t != name or f.at(i + 1) != ":" or f.col[i] != 1:
+            continue
+        types, depth, start = [], 0, i + 2
+        for j in range(i + 2, len(f.toks)):
+            t = f.toks[j]
+            if depth == 0 and t in (",", "->", "=>"):
+                types.append(_type_head(f, start) if f.at(start)[:1].isupper() else "")
+                start = j + 1
+                if t != ",":
+                    return types
+            depth += (t in OPEN) - (t in OPEN.values())
+    return []
+
+
+def _runs_for_each(files, name):
+    """Whether a function or a loop body inside a function calls `name`: then it runs for each item."""
+    for f in files:
+        loops = [(i, f.block(i)) for i, t in enumerate(f.toks) if t in ("for", "while")]
+        for i, t in enumerate(f.toks):
+            if t != name or f.at(i + 1) != "(" or f.is_test(i):
+                continue
+            around = [a for a, b in f.lambdas if a < i <= b]
+            in_argument = any(f.at(a - 1) in ("(", ",") for a in around)
+            if in_argument or any(a < i <= b for a, b in loops):
+                return True
+    return False
+
+
+def _statement_end(f, first, last):
+    """The last token before `last` of the statement that starts at `first`: the next one starts at its margin."""
+    for i in range(first + 1, last + 1):
+        if f.line[i] != f.line[i - 1] and f.col[i] <= f.col[first] and f.at(i) not in OPEN.values():
+            return i - 1
+    return last
+
+
+def _captured_records(files):
+    """Rule L10: (file, line, closure, record, lists) of each closure with a name that reads only
+    numbers of a record with two or more lists, in a function that runs for each item."""
+    types = _record_types(files)
+    for f in files:
+        for name, first, last in f.top_defs():
+            span = next(((a, b) for a, b in f.lambdas if a == first + 2), None)
+            if span is None or f.at(first + 1) != "=" or not name[0].islower():
+                continue
+            for record, kind in zip(_params(f, span[0]), _argument_types(f, name)):
+                lists, numbers = types(f, kind)
+                if lists < 2:
+                    continue
+                for a, b in f.lambdas:
+                    if not (span[0] < a <= span[1] and f.at(a - 1) == "=" and f.at(a - 2)[:1].islower()):
+                        continue
+                    uses = [i for i in range(a, _statement_end(f, a - 2, b) + 1) if f.at(i) == record and f.at(i - 1) != "."]
+                    reads = all(f.at(i + 1) == "." and f.at(i + 2) in numbers for i in uses)
+                    if uses and reads and _runs_for_each(files, name):
+                        yield f, f.line[a], f.at(a - 2), record, lists
+
+
 def _idle_bodies(project):
     """Rule L5: an app with entities that have bodies, and neither phase that connects them."""
     used = set()
@@ -731,6 +820,10 @@ def check_project(files):
             report(f, line, "L9", f"a `match` on two reads of `{name}` in a function that has a `return`: `{name}` "
                                   "can stay held to the end of the function, and then a later change copies it. "
                                   "Write one `match` for each read, one inside the other")
+    for f, line, closure, record, lists in _captured_records(files):
+        report(f, line, "L10", f"the closure `{closure}` holds the record `{record}` for its numbers, and the record has {lists} lists: "
+                               "each call counts the references of all of them, 7 to 30 ns for each item. "
+                               f"Write: bind the numbers to names before `{closure}` (`seed = {record}.seed`)")
     prefabs = _placed_prefabs(files)
     for f in files:
         for line, name in _early_turns(f, prefabs):

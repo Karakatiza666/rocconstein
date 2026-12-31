@@ -1,0 +1,1 @@
+for p in /proc/[0-9]*; do case $(readlink "$p/exe") in "$PWD"/*) echo "the app is there" >&2 ;; esac; done; exit 1
